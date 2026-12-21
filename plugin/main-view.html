@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Level Workbench</title>
+  <link rel="stylesheet" href="/lib/workbench.css">
+  <link rel="stylesheet" href="/main-view.css">
+</head>
+<body>
+  <header class="wb-header wb-v12-header">
+    <div class="wb-brand">
+      <strong class="wb-brand-title" data-i18n="appTitle">白盒图台</strong>
+      <nav class="wb-workflow-nav" role="tablist" aria-label="Workflow Modes">
+        <button id="navBrowseBtn" type="button" class="wb-wf-btn active" aria-pressed="true" data-i18n="navBrowse">① 浏览看图</button>
+        <button id="navBuildBtn" type="button" class="wb-wf-btn" aria-pressed="false" data-i18n="navBuild">② 编辑搭建</button>
+        <button id="navWalkBtn" type="button" class="wb-wf-btn" aria-pressed="false" data-i18n="navWalk">③ 3D 漫游</button>
+        <button id="aiGenToggleBtn" type="button" class="wb-wf-btn wb-ai-trigger" aria-expanded="false" data-i18n="aiBtn">④ 💬 AI 共创</button>
+      </nav>
+      <span id="sessionLinkBadge" class="wb-session-badge" hidden></span>
+      <span id="saveStateBadge" class="wb-save-badge" data-save-state="idle" hidden></span>
+      <button id="saveRetryBtn" type="button" class="wb-save-retry" hidden>重试保存</button>
+    </div>
+    <div class="wb-head-actions">
+      <button id="jumpSessionBtn" type="button" class="wb-jump-session" hidden data-i18n="jumpSession">↗ 回到共创对话</button>
+      <button id="guideToggleBtn" type="button" class="wb-guide-toggle" data-i18n="guideToggle" title="显示或隐藏新手上手指南">新手指南</button>
+      <button id="copyLinkBtn" type="button" data-i18n="copyLink">复制链接</button>
+      <label class="wb-file"><span data-i18n="importJson">导入 JSON</span><input id="fileInput" type="file" accept="application/json,.json" hidden></label>
+      <div class="wb-export" id="exportMenu">
+        <button id="exportMenuBtn" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n="exportMenu">导出 ▾</button>
+        <div class="wb-export-list" id="exportList" role="menu" hidden>
+          <button id="exportBtn" type="button" role="menuitem" data-i18n="exportSvg">SVG 平面图</button>
+          <button id="exportUnityBtn" type="button" role="menuitem" data-i18n="exportUnity">Unity 白盒包 (.json)</button>
+          <button id="exportGlbBtn" type="button" role="menuitem" data-i18n="exportGlb">3D 白盒模型 (.glb)</button>
+          <button id="exportUeBtn" type="button" role="menuitem" data-i18n="exportUe">UE 白盒包 (.json)</button>
+          <button id="exportJsonBtn" type="button" role="menuitem" data-i18n="exportJson">当前地图 JSON</button>
+          <button id="exportCopyJsonBtn" type="button" role="menuitem" data-i18n="exportCopyJson">📋 复制当前地图 JSON</button>
+          <button id="exportRevealBtn" type="button" role="menuitem" data-i18n="exportReveal">📂 在文件夹中查看最近导出</button>
+        </div>
+      </div>
+      <div class="wb-head-icons" role="group" aria-label="Interface">
+        <button id="themeBtn" type="button" aria-label="Toggle theme"><svg class="wb-ico-moon" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 11.6A7 7 0 0 1 8.4 3.5a7 7 0 1 0 8.1 8.1Z"/></svg><svg class="wb-ico-sun" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/></svg></button>
+        <button id="helpBtn" type="button" aria-label="Shortcuts">?</button>
+      </div>
+    </div>
+  </header>
+
+  <div id="saveConflictBar" class="wb-save-conflict-bar" hidden role="alert">
+    <span id="saveConflictMsg"></span>
+    <div class="wb-save-conflict-actions">
+      <button id="saveConflictLoadBtn" type="button">载入最新版</button>
+      <button id="saveConflictForceBtn" type="button" class="wb-btn-danger-sm">用本地修改覆盖</button>
+    </div>
+  </div>
+
+  <section id="buildBar" class="wb-build-bar" hidden aria-label="Visual Level Editor Palette">
+    <div class="wb-build-group">
+      <span class="wb-build-label" data-i18n="grpAdd">添加元素</span>
+      <button type="button" class="wb-pal-btn" data-place="room" data-i18n="addRoom" title="点击地图放置新房间（默认 8×6m，放置后可拖蓝点缩放）">＋ 房间</button>
+      <button type="button" class="wb-pal-btn" data-place="door" data-i18n="addDoor" title="点击房间墙边 4m 内自动贴墙放门">＋ 门</button>
+      <button type="button" class="wb-pal-btn" data-place="window" data-i18n="addWindow" title="点击房间墙边 4m 内自动贴墙放窗户（静态建筑开口：窗台以下与窗楣以上保留墙体，不改变碰撞）">＋ 窗户</button>
+      <button type="button" class="wb-pal-btn" data-place="cover" data-i18n="addCover" title="放置 2×1m 实体掩体（参与交火遮挡与 3D 碰撞）">＋ 掩体</button>
+      <button type="button" class="wb-pal-btn" data-place="interaction" data-i18n="addSwitch" title="放置机关开关/控制台，3D 漫游走近按 F 键交互触发">＋ 开关</button>
+      <button type="button" class="wb-pal-btn" data-place="trigger-zone" data-i18n="addTriggerZone" title="放置地面触发区，支持进入绊线或占点读条">＋ 触发区</button>
+      <button type="button" class="wb-pal-btn" data-place="pressure-plate" data-i18n="addPlate" title="放置压板（支持持续按压 / 一次性锁存 / 切换模式，识别玩家与可移动箱子）">＋ 压板</button>
+      <button type="button" class="wb-pal-btn" data-place="crate-light" data-i18n="addCrateLight" title="放置 1×1×1m 轻型箱子（10kg：可推、可搬运 G、可攀爬 E、可压压板与堆叠）">＋ 轻箱</button>
+      <button type="button" class="wb-pal-btn" data-place="crate-heavy" data-i18n="addCrateHeavy" title="放置重型箱子（40kg：仅可推动不可搬运，可压重压板与辅助攀爬）">＋ 重箱</button>
+      <button type="button" class="wb-pal-btn" data-place="platform" data-i18n="addPlatform" title="放置 2m 高台（超出 1.2m 直接攀爬上限，可用 1m 箱子辅助攀爬）">＋ 高台</button>
+      <button type="button" class="wb-pal-btn" data-place="gate" data-i18n="addGate" title="放置自带关闭/打开双状态的闸门，支持机关控制">＋ 闸门</button>
+      <button type="button" class="wb-pal-btn" data-place="loot" data-i18n="addLoot" title="放置补给点或宝箱">＋ 补给</button>
+      <button type="button" class="wb-pal-btn" data-place="enemy" data-i18n="addEnemy" title="点击已有房间内部放置敌人">＋ 敌人</button>
+      <button type="button" class="wb-pal-btn" data-place="stairs" data-i18n="addStairs" title="放置楼梯连接上下楼层（单层地图会自动新建 2F，支持 8 角度 45° 旋转）">＋ 楼梯</button>
+      <button type="button" class="wb-pal-btn" data-place="ladder" data-i18n="addLadder" title="放置竖直梯子（小尺寸地板开口，支持 3D 漫游上下攀爬）">＋ 梯子</button>
+      <button type="button" class="wb-pal-btn" data-place="extract" data-i18n="addExtract" title="放置撤离点">＋ 撤离点</button>
+    </div>
+    <div class="wb-build-sep" aria-hidden="true"></div>
+    <div class="wb-build-group">
+      <span class="wb-build-label" data-i18n="grpModify">摆放与连线</span>
+      <button id="buildDragBtn" type="button" class="wb-pal-btn wb-pal-mode" data-i18n="btnDragResize" title="拖动房间/物件/敌人/门/楼梯移动，拖动四角蓝点调整大小">✋ 拖动/缩放</button>
+      <button id="buildLinkBtn" type="button" class="wb-pal-btn wb-pal-link" data-i18n="btnLink" title="第 1 步点击触发源（开关/敌人/房间），第 2 步点击目标（门/闸门）">🔗 机关连线</button>
+    </div>
+    <div class="wb-build-sep" aria-hidden="true"></div>
+    <div class="wb-build-group">
+      <button id="buildUndoBtn" type="button" class="wb-pal-btn" disabled data-i18n="btnUndo" title="撤销上一步修改（Ctrl+Z）">↩ 撤销</button>
+      <button id="buildDeleteBtn" type="button" class="wb-pal-btn wb-pal-danger" disabled data-i18n="btnDeleteSel" title="删除当前选中的元素（Delete）">🗑 删除选中</button>
+    </div>
+  </section>
+
+  <section id="aiGenBar" class="wb-ai-bar" hidden>
+    <div class="wb-ai-row">
+      <div class="wb-ai-mode" role="group" aria-label="Co-design workflow">
+        <button id="aiStyleDiscussBtn" type="button" class="active" aria-pressed="true" data-i18n="styleDiscuss">💬 沟通先行（先对齐方案再出图）</button>
+        <button id="aiStyleDraftBtn" type="button" aria-pressed="false" data-i18n="styleDraft">⚡ 先出初版白盒再迭代</button>
+      </div>
+      <button id="aiModelPickBtn" type="button" class="wb-model-btn" data-i18n-prefix="modelPrefix">模型与思考强度：跟随默认 ▾</button>
+      <label class="wb-ai-attach"><input id="aiAttachMapChk" type="checkbox"> <span data-i18n="attachCurrent">附带当前图与批注</span></label>
+      <span id="aiFocusBadge" class="wb-ai-focus" hidden></span>
+    </div>
+    <div class="wb-ai-input-row">
+      <input id="aiBriefInput" type="text" class="wb-ai-input" placeholder="输入关卡想法或本轮修改意见，先与大模型沟通再实时出图迭代…">
+      <button id="aiContinueBtn" type="button" class="wb-ai-run wb-ai-continue" hidden data-i18n="continueSession">💬 发回当前会话继续聊</button>
+      <button id="aiStartBtn" type="button" class="wb-ai-run" data-i18n="startSession">🚀 开启 Cindy 共创对话</button>
+      <button id="aiCopyCtxBtn" type="button" class="wb-ai-secondary" hidden data-i18n="copyToChat">📋 复制给左侧聊天</button>
+      <button id="aiOfflineSeedBtn" type="button" class="wb-ai-secondary" data-i18n="offlineSeed">离线起底图</button>
+    </div>
+    <div class="wb-ai-presets" id="aiPresets">
+      <button type="button" class="wb-ai-chip" data-brief="我想设计一个单层仓库搜打撤关卡，先聊聊房间动线、掩体交火区和撤离环路方案" data-i18n="chip1">仓库撤离（沟通先行）</button>
+      <button type="button" class="wb-ai-chip" data-brief="我想设计一个双层遗迹副本，二楼高台俯瞰、开关解锁闸门、Boss 决战与崖边撤离，先对齐方案" data-i18n="chip2">双层机关 Boss（沟通先行）</button>
+      <button type="button" class="wb-ai-chip" data-brief="三层地下神殿，含 B1 秘库、1F 主大厅与 2F 俯瞰回廊，先沟通节奏与空间结构" data-i18n="chip3">三层立体神殿</button>
+      <span id="aiStatusText" class="wb-ai-status"></span>
+    </div>
+    <div class="wb-ai-v15-bar" id="aiV15Bar">
+      <span id="aiRevBadge" class="wb-v15-rev">rev —</span>
+      <button id="aiRollbackBtn" type="button" class="wb-ai-secondary" disabled title="回滚到上一已保存版本">↶ 回滚上一版</button>
+      <select id="aiCriticModeSel" class="wb-v15-sel" aria-label="Critic mode">
+        <option value="light_self_review">评审模式 1：轻量自审</option>
+        <option value="independent_agent">评审模式 2：独立 Agent 评审</option>
+        <option value="deep_review">评审模式 3：深度评审（3D截图+试玩记录）</option>
+      </select>
+      <button id="aiRunCriticBtn" type="button" class="wb-ai-secondary">🔍 发起 Design Critic</button>
+      <button id="aiSkillAuditBtn" type="button" class="wb-ai-secondary">📚 知识库审计</button>
+    </div>
+    <pre id="aiAuditOutput" class="wb-v15-audit" hidden></pre>
+  </section>
+
+  <section id="quickGuideCard" class="wb-quick-guide" aria-label="Quick Start Guide">
+    <div class="wb-qg-grid">
+      <div class="wb-qg-item">
+        <strong data-i18n="qgTitle1">1. 增删与摆放</strong>
+        <p data-i18n="qgBody1">点「② 编辑搭建」选房间/门/掩体/敌人/楼梯，点击地图放置；选中后拖动移动、拖四角蓝点缩放，Delete 删除（Ctrl+Z 撤销）。</p>
+      </div>
+      <div class="wb-qg-item">
+        <strong data-i18n="qgTitle2">2. 7 种触发方式 × 7 种事件</strong>
+        <p data-i18n="qgBody2">选中开关/触发区/敌人/房间，在右侧设置按 F 交互、进入绊线、踩压踏板、击杀/清房、占点读条或潜行视锥，绑定开关门、NPC 移动/警戒、伏击刷怪或传送。</p>
+      </div>
+      <div class="wb-qg-item">
+        <strong data-i18n="qgTitle3">3. 3D 实机交互漫游 &amp; AI 共创</strong>
+        <p data-i18n="qgBody3">点「③ 3D 漫游」第一人称试玩：走近开关或敌人按 F 键实时触发机关/模拟击杀，支持踩踏板、潜行躲视锥、点小地图爬楼梯与「↺ 重置试玩」。</p>
+      </div>
+    </div>
+    <button id="dismissGuideBtn" type="button" class="wb-qg-close" data-i18n="qgDismiss">知道了，收起</button>
+  </section>
+
+  <main class="wb-main">
+    <aside class="wb-side">
+      <details class="wb-panel" open>
+        <summary class="wb-panel-head"><h2 data-i18n="panelMaps">地图列表</h2><span id="mapCount"></span></summary>
+        <div class="wb-panel-body">
+          <div id="mapList" class="wb-map-list"></div>
+          <p class="wb-hint" data-i18n="mapsHint">点击切换内置示例或草稿；也可以点上方「④ 💬 AI 共创」让 Cindy 边聊边生成新地图。</p>
+          <details class="wb-paste">
+            <summary data-i18n="pasteJson">粘贴 AI 输出的 JSON</summary>
+            <textarea id="pasteInput" rows="5" placeholder='{"schemaVersion":1, ...}'></textarea>
+            <label class="wb-snap-opt"><input id="autoSnapChk" type="checkbox"> <span data-i18n="autoSnap">导入时自动吸附修正</span></label>
+            <button id="pasteBtn" type="button" data-i18n="importPasted">导入这段 JSON</button>
+          </details>
+        </div>
+      </details>
+
+      <details class="wb-panel" open>
+        <summary class="wb-panel-head"><h2 data-i18n="panelLayers">显示图层</h2></summary>
+        <div class="wb-panel-body">
+          <p class="wb-hint wb-side-tip" data-i18n="layersTip">勾选可开关画布元素；打开「机关连线」查看紫色控制箭头，打开「能力可达」查看动态可达性。</p>
+          <div id="layerList" class="wb-layers"></div>
+        </div>
+      </details>
+
+      <details id="playerMetricsPanel" class="wb-panel">
+        <summary class="wb-panel-head"><h2 data-i18n="panelPlayerMetrics">玩家能力与度量</h2><span id="pmJumpBadge" class="wb-pill">跳:关</span></summary>
+        <div class="wb-panel-body wb-pm-body">
+          <div class="wb-pm-sec">
+            <strong>基础尺度 (Player Metrics)</strong>
+            <div class="wb-edit-grid">
+              <label for="pmHeight">身高(m)</label><input id="pmHeight" type="number" min="0.8" max="3.0" step="0.05" value="1.8">
+              <label for="pmRadius">半径(m)</label><input id="pmRadius" type="number" min="0.15" max="1.0" step="0.05" value="0.35">
+              <label for="pmEye">眼高(m)</label><input id="pmEye" type="number" min="0.5" max="2.8" step="0.05" value="1.65">
+              <label for="pmWalkSpd">步速(m/s)</label><input id="pmWalkSpd" type="number" min="1" max="15" step="0.2" value="4.0">
+              <label for="pmRunSpd">跑速(m/s)</label><input id="pmRunSpd" type="number" min="1" max="20" step="0.2" value="5.8">
+              <label for="pmStepH">跨步高(m)</label><input id="pmStepH" type="number" min="0" max="0.6" step="0.05" value="0.25">
+            </div>
+          </div>
+          <div class="wb-pm-sec">
+            <strong>攀爬配置（E 键 / 翻越）</strong>
+            <div class="wb-edit-checks">
+              <label><input id="pmClimbOn" type="checkbox" checked>启用攀爬</label>
+              <label><input id="pmClimbChain" type="checkbox" checked>允许连续攀爬</label>
+              <label><input id="pmClimbGeneric" type="checkbox" checked>允许普通障碍</label>
+              <label><input id="pmClimbTagOnly" type="checkbox">仅攀爬标记物体</label>
+            </div>
+            <div class="wb-edit-grid">
+              <label for="pmClimbMin">最小高(m)</label><input id="pmClimbMin" type="number" min="0.1" max="2" step="0.1" value="0.3">
+              <label for="pmClimbMax">最大高(m)</label><input id="pmClimbMax" type="number" min="0.3" max="4" step="0.1" value="1.2">
+              <label for="pmClimbDist">检测距(m)</label><input id="pmClimbDist" type="number" min="0.2" max="2" step="0.1" value="0.6">
+              <label for="pmClimbDur">耗时(s)</label><input id="pmClimbDur" type="number" min="0.1" max="2" step="0.05" value="0.45">
+              <label for="pmClimbDepth">落脚深(m)</label><input id="pmClimbDepth" type="number" min="0.2" max="2" step="0.05" value="0.55">
+              <label for="pmClimbHead">头顶净空(m)</label><input id="pmClimbHead" type="number" min="0.8" max="3" step="0.1" value="1.8">
+              <label for="pmClimbMode">触发方式</label><select id="pmClimbMode"><option value="manual">手动按键 (E)</option><option value="auto">自动检测</option></select>
+            </div>
+          </div>
+          <div class="wb-pm-sec">
+            <strong>跳跃配置（默认关闭 · Space）</strong>
+            <div class="wb-edit-checks">
+              <label><input id="pmJumpOn" type="checkbox">启用跳跃</label>
+              <label><input id="pmJumpRun" type="checkbox" checked>奔跑跳</label>
+              <label><input id="pmJumpVar" type="checkbox" checked>可变跳高</label>
+              <label><input id="pmJumpDbl" type="checkbox">二段跳</label>
+            </div>
+            <div class="wb-edit-grid">
+              <label for="pmJumpPrimary">主控参数</label><select id="pmJumpPrimary"><option value="targetHeight">目标跳高优先</option><option value="initialVelocity">垂直初速优先</option></select>
+              <label for="pmJumpH">目标高(m)</label><input id="pmJumpH" type="number" min="0.2" max="5" step="0.1" value="0.8">
+              <label for="pmJumpV0">初速(m/s)</label><input id="pmJumpV0" type="number" min="1" max="25" step="0.2" value="3.96">
+              <label for="pmJumpG">重力(m/s²)</label><input id="pmJumpG" type="number" min="1" max="40" step="0.5" value="9.81">
+              <label for="pmJumpFallM">下落重力倍率</label><input id="pmJumpFallM" type="number" min="0.5" max="4" step="0.1" value="1.6">
+              <label for="pmJumpAir">空中控制</label><input id="pmJumpAir" type="number" min="0" max="1" step="0.05" value="0.75">
+              <label for="pmJumpMaxFall">最大下落速</label><input id="pmJumpMaxFall" type="number" min="2" max="40" step="1" value="18">
+              <label for="pmJumpBuf">跳跃缓冲(s)</label><input id="pmJumpBuf" type="number" min="0" max="0.4" step="0.02" value="0.12">
+              <label for="pmJumpCoyote">土狼时间(s)</label><input id="pmJumpCoyote" type="number" min="0" max="0.4" step="0.02" value="0.10">
+            </div>
+          </div>
+          <div id="pmJumpMeasureBox" class="wb-pm-measure"></div>
+        </div>
+      </details>
+
+      <details id="exitPanel" class="wb-panel" hidden>
+        <summary class="wb-panel-head"><h2 data-i18n="panelExits">撤离点</h2><span id="exitSummary"></span></summary>
+        <div class="wb-panel-body"><div id="exitList" class="wb-exits"></div></div>
+      </details>
+
+      <details id="notesSection" class="wb-panel" hidden>
+        <summary class="wb-panel-head"><h2 data-i18n="panelNotes">评审批注</h2><span id="notesCount"></span></summary>
+        <div class="wb-panel-body">
+          <div id="notesList" class="wb-notes-list"></div>
+          <div class="wb-notes-actions">
+            <button id="notesExport" type="button" data-i18n="notesExport">导出 JSON</button>
+            <button id="notesCopy" type="button" data-i18n="notesCopy">复制给 AI</button>
+            <button id="notesClear" type="button" data-i18n="notesClear">清空</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="wb-panel">
+        <summary class="wb-panel-head"><h2 data-i18n="panelOutline">元素大纲</h2><span id="outlineCount"></span></summary>
+        <div class="wb-panel-body">
+          <input id="outlineSearch" class="wb-search" type="search" placeholder="搜索房间、敌人、物件、门…">
+          <div id="outline" class="wb-outline"></div>
+        </div>
+      </details>
+
+      <details class="wb-panel">
+        <summary class="wb-panel-head"><h2 data-i18n="panelHealth">结构校验</h2><span id="healthBadge" class="wb-pill"></span></summary>
+        <div class="wb-panel-body"><div id="health" class="wb-health"></div></div>
+      </details>
+    </aside>
+
+    <section class="wb-stage">
+      <button id="railLeftBtn" class="wb-rail-btn wb-rail-left" type="button" aria-expanded="true" aria-label="Toggle left panel"><svg viewBox="0 0 12 20" aria-hidden="true"><path d="M7.5 5 3 10l4.5 5"/></svg></button>
+      <button id="railRightBtn" class="wb-rail-btn wb-rail-right" type="button" aria-expanded="true" aria-label="Toggle right panel"><svg viewBox="0 0 12 20" aria-hidden="true"><path d="M4.5 5 9 10l-4.5 5"/></svg></button>
+      <div class="wb-map-head">
+        <div>
+          <h1 id="mapTitle">—</h1>
+          <p id="mapSubtitle"></p>
+        </div>
+        <div id="mapBadges" class="wb-badges"></div>
+      </div>
+      <div class="wb-toolbar">
+        <div class="wb-floors" id="floorBar" role="group" aria-label="Floors"></div>
+        <div class="wb-tools">
+          <div class="wb-mode" role="group" aria-label="View">
+            <button id="view2dBtn" type="button" class="active" aria-pressed="true">2D</button>
+            <button id="view3dBtn" type="button" aria-pressed="false">3D</button>
+          </div>
+          <div id="tray2d" class="wb-tool-tray">
+            <div class="wb-tool-tray-inner">
+              <div id="style2d" class="wb-mode" role="group" aria-label="2D Style">
+                <button id="styleSchemaBtn" type="button" class="active" aria-pressed="true" data-i18n="styleSchema">示意</button>
+                <button id="stylePlanBtn" type="button" aria-pressed="false" data-i18n="stylePlan">平面图</button>
+              </div>
+              <div id="tools2d" class="wb-tools2d" role="group" aria-label="2D Tools">
+                <button id="editBtn" type="button" class="wb-toggle" aria-pressed="false" data-i18n="toolEdit">编辑</button>
+                <button id="linkBtn" type="button" class="wb-toggle" aria-pressed="false" data-i18n="toolLink">连线</button>
+                <button id="undoBtn" type="button" data-i18n="toolUndo" hidden>撤销</button>
+                <button id="measureBtn" type="button" class="wb-toggle" aria-pressed="false" data-i18n="toolMeasure">测量</button>
+                <button id="noteBtn" type="button" class="wb-toggle" aria-pressed="false" data-i18n="toolNote">批注</button>
+                <button id="compareBtn" type="button" class="wb-toggle" aria-pressed="false" aria-expanded="false" data-i18n="toolCompare">对比</button>
+                <button id="statsBtn" type="button" data-i18n="toolStats">统计</button>
+              </div>
+            </div>
+          </div>
+          <div id="tray3d" class="wb-tool-tray" inert>
+            <div class="wb-tool-tray-inner">
+              <div id="tools3d" class="wb-3d-tools">
+                <div class="wb-mode" role="group" aria-label="3D View">
+                  <button id="viewPerspBtn" type="button" class="active" aria-pressed="true" data-i18n="viewPersp">透视</button>
+                  <button id="viewIsoBtn" type="button" aria-pressed="false" data-i18n="viewIso">俯览</button>
+                  <button id="viewWalkBtn" type="button" aria-pressed="false" data-i18n="viewWalk">漫游</button>
+                </div>
+                <button id="walkAutoBtn" type="button" class="wb-toggle" aria-pressed="false" hidden data-i18n="walkAuto" title="沿主线自动跨层第一人称巡游（按 WASD 随时接管）">▶ 巡游</button>
+                <button id="walkResetBtn" type="button" hidden data-i18n="walkReset" title="重置试玩状态（还原门、闸门、敌人与警戒）">↺ 重置试玩</button>
+                <button id="rotLeftBtn" type="button" aria-label="Rotate left">⟲</button>
+                <button id="rotRightBtn" type="button" aria-label="Rotate right">⟳</button>
+                <button id="cutBtn" type="button" class="wb-toggle active" aria-pressed="true" data-i18n="toggleCut">剖切</button>
+                <button id="isoWallsBtn" type="button" class="wb-toggle active" aria-pressed="true" data-i18n="toggleIsoWalls" title="俯览模式下显示/隐藏墙体（只影响显示，不改地图数据、不影响碰撞和漫游）" hidden>显示墙体</button>
+                <button id="shadowBtn" type="button" class="wb-toggle active" aria-pressed="true" data-i18n="toggleShadow">阴影</button>
+                <button id="lodBtn" type="button" class="wb-toggle active" aria-pressed="true" data-i18n="toggleLod">远景简化</button>
+                <button id="miniBtn" type="button" class="wb-toggle active" aria-pressed="true" data-i18n="toggleMini">小地图</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="guideBanner" class="wb-guide-banner" role="status" aria-live="polite">
+        <span id="guideBannerText">💡 当前：浏览模式 · 点击地图元素在右侧查看/编辑属性，或点上方「② 编辑搭建」增删元素与设置机关连线。</span>
+        <button id="guideExitToolBtn" type="button" class="wb-guide-exit" hidden data-i18n="exitTool">退出当前工具 (Esc)</button>
+      </div>
+      <div class="wb-canvas" id="canvasWrap">
+        <svg id="map" xmlns="http://www.w3.org/2000/svg" tabindex="0" role="img" aria-label="Level Map"></svg>
+        <div class="wb-gl" id="gl3d" tabindex="0" role="img" aria-label="Level 3D View" hidden></div>
+        <div class="wb-gl-hint" id="gl3dHint" hidden></div>
+        <div class="wb-gl-banner" id="gl3dBanner" hidden role="status" aria-live="polite"></div>
+        <button class="wb-gl-prompt" id="gl3dPrompt" type="button" hidden></button>
+        <div class="wb-gl-speed" id="gl3dSpeed" hidden></div>
+        <canvas class="wb-gl-mini" id="gl3dMini" hidden aria-label="3D Minimap"></canvas>
+        <div class="wb-view-float">
+          <div class="wb-scale" id="scaleBar" hidden><i></i><span></span></div>
+          <div class="wb-zoom">
+            <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
+            <span id="zoomLabel">100%</span>
+            <button id="zoomIn" type="button" aria-label="Zoom in">＋</button>
+            <button id="fitBtn" type="button" data-i18n="fitAll">全图</button>
+          </div>
+        </div>
+        <div class="wb-compare-pop" id="comparePop" hidden>
+          <div class="wb-compare">
+            <label for="compareSelect" data-i18n="compareBase">对比基准</label>
+            <select id="compareSelect"><option value="">—</option></select>
+            <label class="wb-compare-file"><span data-i18n="compareImport">导入…</span><input id="compareFile" type="file" accept="application/json,.json" hidden></label>
+          </div>
+          <div id="diffPanel" class="wb-diff-panel" hidden></div>
+        </div>
+        <div class="wb-map-tip" id="mapTip" hidden></div>
+        <div class="wb-measure-readout" id="measureReadout" hidden></div>
+        <div class="wb-note-editor" id="noteEditor" hidden>
+          <textarea id="noteText" rows="3" placeholder="写下评审意见，Enter 保存…"></textarea>
+          <div><small id="noteTarget"></small><button id="noteSave" type="button" data-i18n="save">保存</button><button id="noteCancel" type="button" data-i18n="cancel">取消</button></div>
+        </div>
+        <div class="wb-empty" id="empty" hidden>Empty</div>
+      </div>
+      <div class="wb-stage-foot">
+        <div id="legend" class="wb-legend"></div>
+        <div id="mapMeta" class="wb-map-meta"></div>
+      </div>
+      <section class="wb-pacing" id="pacingPanel">
+        <div class="wb-pacing-head">
+          <h2 data-i18n="panelPacing">压力节奏</h2>
+          <span id="pacingSummary"></span>
+          <button id="paceOcclusionBtn" type="button" class="wb-toggle active wb-pace-occ" aria-pressed="true" data-i18n="paceOcc">墙体遮挡</button>
+          <button id="pacingToggle" type="button" aria-expanded="true" data-i18n="collapse">收起</button>
+        </div>
+        <svg id="pacingChart" viewBox="0 0 1000 150" role="img" aria-label="Pacing chart"></svg>
+        <p id="pacingNote" class="wb-pacing-note"></p>
+      </section>
+    </section>
+
+    <aside class="wb-inspector">
+      <div id="summary" class="wb-summary"></div>
+      <details id="inspectorPanel" class="wb-panel" open>
+        <summary class="wb-panel-head"><h2 data-i18n="panelSelected">属性与机关</h2><button id="clearBtn" type="button" data-i18n="clear">清除</button></summary>
+        <div class="wb-panel-body">
+          <div id="inspector" class="wb-inspector-body">
+            <p class="wb-hint" data-i18n="inspectorHint">点击地图上的房间、物件、敌人、门或楼梯，即可在此修改属性、设置机关连线、3D 漫游至此或删除。</p>
+          </div>
+        </div>
+      </details>
+      <details id="mapNotesPanel" class="wb-panel">
+        <summary class="wb-panel-head"><h2 data-i18n="panelMapInfo">地图说明</h2></summary>
+        <div class="wb-panel-body wb-map-notes">
+          <div id="mapInfo" class="wb-map-info"></div>
+          <section id="kindLegendPanel" hidden><h3 data-i18n="kindLegend">种类说明</h3><div id="kindLegend" class="wb-map-info wb-kind-legend"></div></section>
+          <section><h3 data-i18n="levelsTitle">竖向分层</h3><div id="levelsPanel" class="wb-levels"></div></section>
+          <section><h3 data-i18n="designNotesTitle">设计说明</h3><div id="designNotes" class="wb-notes"></div></section>
+        </div>
+      </details>
+    </aside>
+  </main>
+
+  <div id="dropHint" class="wb-drop" hidden><div data-i18n="dropHint">松开即导入地图 JSON</div></div>
+  <div id="helpPanel" class="wb-modal" hidden role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <div class="wb-modal-card">
+      <div class="wb-modal-head"><h2 id="helpTitle" data-i18n="shortcuts">操作指南与快捷键</h2><button type="button" data-close-modal aria-label="Close">×</button></div>
+      <div class="wb-help-grid">
+        <section>
+          <h3>2D 编辑与连线</h3>
+          <p><kbd>E</kbd> 拖动/缩放模式 · 拖房间会连带移动屋内敌人 · 拖四角蓝点调整大小</p>
+          <p><kbd>L</kbd> 机关连线模式（第 1 步点触发源，第 2 步点门/闸门）</p>
+          <p><kbd>Delete</kbd> 删除选中元素 · <kbd>Ctrl+Z</kbd> 撤销 · 按住 <kbd>Shift</kbd> 精细对齐或连续放置</p>
+          <p><kbd>M</kbd> 测量 · <kbd>N</kbd> 批注 · <kbd>T</kbd> 房间统计 · <kbd>Esc</kbd> 退出当前工具</p>
+        </section>
+        <section>
+          <h3>3D 漫游、实机交互与跨层寻路</h3>
+          <p><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 第一人称步行或自由飞行 · <kbd>Shift</kbd> 疾跑</p>
+          <p><kbd>F</kbd>（漫游模式）：走近开关/机关按 F 交互触发，走近敌人按 F 模拟击杀（非漫游模式下按 F 聚焦）</p>
+          <p>支持踩入触发区、踩压踏板复位、占点读条、实墙遮挡潜行视锥、NPC 跨房移动、伏击刷怪与传送</p>
+          <p>点击右上角<b>小地图</b>自动跨层 A* 爬楼梯 · 点击 <b>▶ 巡游</b> 沿主线巡游 · 点击 <b>↺ 重置试玩</b> 还原关卡</p>
+        </section>
+      </div>
+    </div>
+  </div>
+  <div id="statsPanel" class="wb-modal" hidden role="dialog" aria-modal="true" aria-labelledby="statsTitle">
+    <div class="wb-modal-card wb-stats-card">
+      <div class="wb-modal-head"><h2 id="statsTitle" data-i18n="toolStats">统计</h2><button type="button" data-close-modal aria-label="Close">×</button></div>
+      <div id="statsBody"></div>
+    </div>
+  </div>
+  <div id="live" class="sr-only" aria-live="polite"></div>
+  <div id="toast" class="wb-toast" role="status"></div>
+
+  <script src="/vendor/three.min.js"></script>
+  <script src="/lib/maps.js"></script>
+  <script src="/lib/core.js"></script>
+  <script src="/lib/workbench-3d.js"></script>
+  <script src="/lib/workbench.js"></script>
+  <script src="/main-view.js"></script>
+</body>
+</html>

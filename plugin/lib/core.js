@@ -1,0 +1,11901 @@
+/* === map-geometry.js === */
+/* Plan geometry shared by the 2D plan style, the 3D view and the analysis layers.
+   Pure functions on AI_MAP_SPEC data (no DOM, no three.js); works as a browser
+   global (window.WorkbenchGeometry) and as a Node module for tests. */
+(root => {
+  'use strict';
+
+  const SQRT1_2 = Math.SQRT1_2;
+  const DIR8_ORDER = ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE'];
+  const DIR8_VEC = {
+    E: [1, 0],
+    NE: [SQRT1_2, SQRT1_2],
+    N: [0, 1],
+    NW: [-SQRT1_2, SQRT1_2],
+    W: [-1, 0],
+    SW: [-SQRT1_2, -SQRT1_2],
+    S: [0, -1],
+    SE: [SQRT1_2, -SQRT1_2],
+  };
+  const OPPOSITE = { N: 'S', S: 'N', E: 'W', W: 'E', NE: 'SW', SW: 'NE', NW: 'SE', SE: 'NW' };
+  const dir8Vector = side => (DIR8_VEC[side] ? [...DIR8_VEC[side]] : null);
+  const rotateDir8 = (side, deltaSteps = 1) => {
+    const idx = DIR8_ORDER.indexOf(side);
+    const base = idx >= 0 ? idx : 4; // default 'W'
+    return DIR8_ORDER[((base + deltaSteps) % 8 + 8) % 8];
+  };
+  // Default block height per object kind (metres) when objects[].height is missing.
+  const OBJECT_HEIGHT = {
+    hero: 1.3, case: 1, display: 1, artifact: .9, altar: 1.1, column: 3, pier: 3, bench: .45, couch: .5,
+    table: .75, desk: .8, planter: .8, rope: .9, sign: 1.8, relief: 2, supply: .6, hearth: .8, fountain: .6,
+    mosaic: .04, dome: .04, spawn: .04, cover: 1.1, object: .8, 'trigger-zone': .08, 'pressure-plate': .12,
+    'movable-crate': 1.0, crate: 1.0, platform: 2.0, ledge: 1.5, ladder: 3.5,
+  };
+  const defaultHeight = kind => (Object.prototype.hasOwnProperty.call(OBJECT_HEIGHT, kind) ? OBJECT_HEIGHT[kind] : .8);
+  const NEAR_FACTOR = 1.25;
+  const EPS = 1e-9;
+
+  function pointInPolygon(point, polygon) {
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      const [xi, zi] = polygon[i], [xj, zj] = polygon[j];
+      if ((zi > point[1]) !== (zj > point[1]) && point[0] < (xj - xi) * (point[1] - zi) / ((zj - zi) || 1e-9) + xi) inside = !inside;
+    }
+    return inside;
+  }
+
+  function segmentDistance(point, a, b) {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const length = dx * dx + dz * dz;
+    const t = length ? Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dz) / length)) : 0;
+    return Math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dz);
+  }
+
+  function boxOf(points) {
+    return {
+      minX: Math.min(...points.map(p => p[0])), maxX: Math.max(...points.map(p => p[0])),
+      minZ: Math.min(...points.map(p => p[1])), maxZ: Math.max(...points.map(p => p[1])),
+    };
+  }
+
+  function boxToPolygonPoints(box) {
+    return [
+      [box.minX, box.minZ], [box.maxX, box.minZ],
+      [box.maxX, box.maxZ], [box.minX, box.maxZ],
+    ];
+  }
+
+  function pointToBoxDistance(pt, box) {
+    if (!box) return Infinity;
+    const dx = Math.max(0, Math.max(box.minX - pt[0], pt[0] - box.maxX));
+    const dz = Math.max(0, Math.max(box.minZ - pt[1], pt[1] - box.maxZ));
+    return Math.hypot(dx, dz);
+  }
+
+  function segmentsIntersect2D(a, b, c, d) {
+    const orient = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    const onSeg = (p, q, r) =>
+      Math.min(p[0], r[0]) - 1e-7 <= q[0] && q[0] <= Math.max(p[0], r[0]) + 1e-7 &&
+      Math.min(p[1], r[1]) - 1e-7 <= q[1] && q[1] <= Math.max(p[1], r[1]) + 1e-7;
+    const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+    if (((o1 > 1e-9 && o2 < -1e-9) || (o1 < -1e-9 && o2 > 1e-9)) &&
+        ((o3 > 1e-9 && o4 < -1e-9) || (o3 < -1e-9 && o4 > 1e-9))) return true;
+    if (Math.abs(o1) <= 1e-9 && onSeg(a, c, b)) return true;
+    if (Math.abs(o2) <= 1e-9 && onSeg(a, d, b)) return true;
+    if (Math.abs(o3) <= 1e-9 && onSeg(c, a, d)) return true;
+    if (Math.abs(o4) <= 1e-9 && onSeg(c, b, d)) return true;
+    return false;
+  }
+
+  function closestPointOnSegment(pt, a, b) {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const lenSq = dx * dx + dz * dz;
+    const t = lenSq > 1e-12 ? Math.max(0, Math.min(1, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dz) / lenSq)) : 0;
+    const x = a[0] + t * dx, z = a[1] + t * dz;
+    return { x, z, t, dist: Math.hypot(pt[0] - x, pt[1] - z) };
+  }
+
+  function closestPointOnPolygonEdge(pt, poly) {
+    let best = { x: pt[0], z: pt[1], dist: Infinity, edgeIdx: -1, nx: 0, nz: 0, tx: 1, tz: 0 };
+    if (!Array.isArray(poly) || poly.length < 3) return best;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      const cp = closestPointOnSegment(pt, a, b);
+      if (cp.dist < best.dist - 1e-9) {
+        const edx = b[0] - a[0], edz = b[1] - a[1];
+        const eLen = Math.hypot(edx, edz) || 1;
+        const tx = edx / eLen, tz = edz / eLen;
+        let nx = -tz, nz = tx;
+        // Verify inward normal via pointInPolygon probe (works for CW, CCW, and concave polygons!)
+        const probeEps = Math.min(0.04, eLen * 0.2);
+        const midX = (a[0] + b[0]) * 0.5, midZ = (a[1] + b[1]) * 0.5;
+        if (!pointInPolygon([midX + nx * probeEps, midZ + nz * probeEps], poly) &&
+            pointInPolygon([midX - nx * probeEps, midZ - nz * probeEps], poly)) {
+          nx = -nx;
+          nz = -nz;
+        }
+        best = { x: cp.x, z: cp.z, dist: cp.dist, edgeIdx: i, nx, nz, tx, tz };
+      }
+    }
+    return best;
+  }
+
+  function polygonEdgeDistance(pt, poly) {
+    if (!Array.isArray(poly) || poly.length < 3) return Infinity;
+    let best = Infinity;
+    for (let i = 0; i < poly.length; i++) {
+      const d = segmentDistance(pt, poly[i], poly[(i + 1) % poly.length]);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  // Exact Euclidean distance from point to filled polygon (0 when inside; exact edge distance when outside).
+  function pointToPolygonDistance(pt, poly, boxHint = null) {
+    if (!Array.isArray(poly) || poly.length < 3) return Infinity;
+    if (boxHint) {
+      const bd = pointToBoxDistance(pt, boxHint);
+      if (bd > 0) return closestPointOnPolygonEdge(pt, poly).dist;
+    }
+    if (pointInPolygon(pt, poly)) return 0;
+    return closestPointOnPolygonEdge(pt, poly).dist;
+  }
+
+  // Exact polygon-to-polygon overlap or proximity check (AABB used strictly as O(1) coarse filter).
+  function polygonsOverlapOrNear(polyA, polyB, margin = 0, boxA = null, boxB = null) {
+    if (!Array.isArray(polyA) || polyA.length < 3 || !Array.isArray(polyB) || polyB.length < 3) return false;
+    const bA = boxA || boxOf(polyA);
+    const bB = boxB || boxOf(polyB);
+    if (bA.maxX < bB.minX - margin || bB.maxX < bA.minX - margin ||
+        bA.maxZ < bB.minZ - margin || bB.maxZ < bA.minZ - margin) {
+      return false;
+    }
+    for (const p of polyA) if (pointInPolygon(p, polyB)) return true;
+    for (const p of polyB) if (pointInPolygon(p, polyA)) return true;
+    for (let i = 0; i < polyA.length; i++) {
+      const a1 = polyA[i], a2 = polyA[(i + 1) % polyA.length];
+      for (let j = 0; j < polyB.length; j++) {
+        const b1 = polyB[j], b2 = polyB[(j + 1) % polyB.length];
+        if (segmentsIntersect2D(a1, a2, b1, b2)) return true;
+      }
+    }
+    if (margin > 0) {
+      for (const p of polyA) {
+        for (let j = 0; j < polyB.length; j++) {
+          if (segmentDistance(p, polyB[j], polyB[(j + 1) % polyB.length]) <= margin) return true;
+        }
+      }
+      for (const p of polyB) {
+        for (let i = 0; i < polyA.length; i++) {
+          if (segmentDistance(p, polyA[i], polyA[(i + 1) % polyA.length]) <= margin) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Find a genuine interior landing point on an arbitrary (possibly concave/L-shaped) polygon.
+  // Never uses AABB as final containment/distance/depth truth!
+  function findValidPolygonLandingSpot(px, pz, poly, { playerRadius = 0.35, minLedgeDepth = 0.55, detectDistance = 0.6, boxHint = null } = {}) {
+    if (!Array.isArray(poly) || poly.length < 3) {
+      return { ok: false, edgeGapM: Infinity, exactEdgeDist: Infinity, landX: px, landZ: pz, ledgeDepthM: 0, inscribedRadiusM: 0, insideAlready: false };
+    }
+    const box = boxHint || boxOf(poly);
+    const insideAlready = pointInPolygon([px, pz], poly);
+    const edge = closestPointOnPolygonEdge([px, pz], poly);
+    const exactEdgeDist = insideAlready ? 0 : edge.dist;
+    const edgeGapM = Number(Math.max(0, exactEdgeDist - playerRadius).toFixed(3));
+    const minInscribedR = Math.min(minLedgeDepth * 0.5, Math.max(0.18, minLedgeDepth * 0.48));
+    const maxLandReachFromEdge = Math.max(playerRadius * 2.4, minLedgeDepth * 1.25, 0.9);
+
+    // Exact O(1) analytic solution for axis-aligned 4-vertex rectangles (99% of crates & platforms).
+    // Concave / L-shaped / rotated polygons fall through to the exact interior polygon sampler below.
+    if (isAxisAlignedRectPolygon(poly, 0.02)) {
+      const spanX = box.maxX - box.minX;
+      const spanZ = box.maxZ - box.minZ;
+      const minSpan = Math.min(spanX, spanZ);
+      const targetInset = Math.min(minSpan * 0.5, Math.max(minInscribedR, Math.min(playerRadius, minLedgeDepth * 0.6)));
+      const lx = Math.max(box.minX + targetInset, Math.min(box.maxX - targetInset, px));
+      const lz = Math.max(box.minZ + targetInset, Math.min(box.maxZ - targetInset, pz));
+      const insR = Math.min(lx - box.minX, box.maxX - lx, lz - box.minZ, box.maxZ - lz);
+      const ok = minSpan >= minLedgeDepth - 0.015 && insR >= minInscribedR - 0.015;
+      return {
+        ok,
+        edgeGapM,
+        exactEdgeDist,
+        landX: lx,
+        landZ: lz,
+        ledgeDepthM: Number((insR * 2).toFixed(3)),
+        inscribedRadiusM: Number(insR.toFixed(3)),
+        insideAlready,
+        edgePt: [edge.x, edge.z],
+      };
+    }
+
+    const candidates = [];
+    const seen = new Set();
+    const pushCand = (cx, cz) => {
+      const k = `${Math.round(cx * 20)}:${Math.round(cz * 20)}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      if (cx < box.minX - 1e-4 || cx > box.maxX + 1e-4 || cz < box.minZ - 1e-4 || cz > box.maxZ + 1e-4) return;
+      if (!pointInPolygon([cx, cz], poly)) return;
+      const distFromEdge = Math.hypot(cx - edge.x, cz - edge.z);
+      if (!insideAlready && distFromEdge > maxLandReachFromEdge) return;
+      const insR = polygonEdgeDistance([cx, cz], poly);
+      candidates.push({ x: cx, z: cz, insR, span: insR * 2, distToPlayer: Math.hypot(cx - px, cz - pz) });
+    };
+
+    if (insideAlready) pushCand(px, pz);
+    // 1) Ray probes inward from nearest actual polygon boundary edge (plus lateral tangent offsets for concave corners)
+    const depths = [
+      Math.min(playerRadius * 0.8, minLedgeDepth * 0.5),
+      minLedgeDepth * 0.5,
+      playerRadius,
+      minLedgeDepth * 0.75,
+      minLedgeDepth,
+      playerRadius + 0.35,
+    ];
+    for (const d of depths) {
+      for (const lat of [0, -0.25, 0.25, -0.5, 0.5]) {
+        pushCand(edge.x + edge.nx * d + edge.tx * lat, edge.z + edge.nz * d + edge.tz * lat);
+      }
+    }
+    // 2) Local interior grid around nearest boundary point clipped strictly to polygon
+    const searchRad = Math.min(maxLandReachFromEdge, 1.2);
+    const step = 0.2;
+    const minGX = Math.max(box.minX + 0.05, edge.x - searchRad);
+    const maxGX = Math.min(box.maxX - 0.05, edge.x + searchRad);
+    const minGZ = Math.max(box.minZ + 0.05, edge.z - searchRad);
+    const maxGZ = Math.min(box.maxZ - 0.05, edge.z + searchRad);
+    for (let gx = minGX; gx <= maxGX + 1e-6; gx += step) {
+      for (let gz = minGZ; gz <= maxGZ + 1e-6; gz += step) {
+        pushCand(gx, gz);
+      }
+    }
+
+    let bestValid = null;
+    let bestAny = null;
+    for (const c of candidates) {
+      if (!bestAny || c.insR > bestAny.insR) bestAny = c;
+      if (c.span >= minLedgeDepth - 0.015 && c.insR >= minInscribedR - 0.015) {
+        if (!bestValid || c.distToPlayer < bestValid.distToPlayer - 0.05 ||
+            (Math.abs(c.distToPlayer - bestValid.distToPlayer) <= 0.05 && c.insR > bestValid.insR)) {
+          bestValid = c;
+        }
+      }
+    }
+    const chosen = bestValid || bestAny;
+    if (!chosen) {
+      return {
+        ok: false,
+        edgeGapM,
+        exactEdgeDist,
+        landX: edge.x,
+        landZ: edge.z,
+        ledgeDepthM: 0,
+        inscribedRadiusM: 0,
+        insideAlready,
+        edgePt: [edge.x, edge.z],
+      };
+    }
+    return {
+      ok: Boolean(bestValid),
+      edgeGapM,
+      exactEdgeDist,
+      landX: chosen.x,
+      landZ: chosen.z,
+      ledgeDepthM: Number(chosen.span.toFixed(3)),
+      inscribedRadiusM: Number(chosen.insR.toFixed(3)),
+      insideAlready,
+      edgePt: [edge.x, edge.z],
+    };
+  }
+
+  // An object as it stands in its current state: the state's fields override the
+  // object's own. overrides maps object id → state id (else initialState, else states[0]).
+  function resolveObject(object, overrides = {}, data = null) {
+    const current = {
+      points: object.points,
+      solid: object.solid,
+      baseHeight: object.baseHeight ?? 0,
+      height: object.height,
+      floorId: object.floorId,
+      walkable: object.walkable,
+      climbable: object.climbable,
+      slopeDeg: object.slopeDeg,
+      present: object.present !== false,
+      stateId: null,
+    };
+    const states = Array.isArray(object.states) ? object.states : [];
+    if (!states.length) {
+      if (data && object.kind === 'wall') current.height = resolveIndependentWallHeight(data, object, current);
+      return current;
+    }
+    const stateId = overrides[object.id] ?? object.initialState ?? states[0].id;
+    current.stateId = stateId;
+    const chosen = states.find(item => item.id === stateId);
+    if (chosen) {
+      for (const key of ['points', 'solid', 'baseHeight', 'height', 'floorId', 'walkable', 'climbable', 'slopeDeg']) {
+        if (chosen[key] !== undefined) current[key] = chosen[key];
+      }
+      if (chosen.present === false) current.present = false;
+      else if (chosen.present === true) current.present = true;
+    }
+    if (data && object.kind === 'wall') current.height = resolveIndependentWallHeight(data, object, current);
+    return current;
+  }
+
+  const NON_STANDABLE_OBJECT_KINDS = new Set([
+    'floor-finish', 'floor-inlay', 'combat-space', 'trigger-zone',
+    'pressure-plate', 'roof', 'loot', 'interaction', 'extract',
+  ]);
+
+  // Unified authoritative runtime object resolver for BOTH stateful objects (states[] + overrides)
+  // AND live movable crates (opts.liveCrates). Every physics/climb/headroom/collision/support query
+  // reads from this single source of truth so stale static positions never linger after state changes.
+  // === v1.5.3 Unified RuntimeEntity, Capability Registry & Multi-Capability Composition ===
+  // Single authoritative precedence order shared across Runtime, Validator, Solver & Agent:
+  //   1. Existence gate: active state (states[] + overrides) `present === false` disables ALL capabilities
+  //      (collision, climbing, standing, push/carry, plate activation, nav blocking) even when liveCrates exists.
+  //   2. Active state overrides (`solid`, `walkable`, `climbable`, `height`, `baseHeight`, `points`, `movable`)
+  //      compose ON TOP of base object + movable defaults.
+  //   3. Live runtime pose (`liveCrates`) supplies dynamic (x, z, baseY, floorId, carried) WITHOUT overriding
+  //      state existence or explicit state flags.
+  const MOVABLE_INCOMPATIBLE_KINDS = new Set([
+    'pressure-plate', 'trigger-zone', 'combat-space', 'floor-finish', 'floor-inlay', 'roof', 'extract', 'goal',
+  ]);
+
+  const CAPABILITY_REGISTRY = {
+    version: '1.5.3',
+    precedenceOrder: [
+      'existence(states.present)',
+      'carried_exclusion(liveCrate.carried)',
+      'active_state_overrides(solid,walkable,climbable,height,baseHeight,points,movable)',
+      'live_pose(liveCrates.x,z,baseY,floorId)',
+      'base_object_and_movable_defaults',
+    ],
+    components: {
+      stateful: { description: 'Multi-state object (states[] + initialState + runtime overrides)', composesWith: ['movable', 'solid', 'standable', 'climbable', 'pressure_plate', 'interactable', 'goal'] },
+      movable: { description: 'Pushable/carryable/stackable/plate-activating rigid box (axis-aligned 4-vertex rectangle)', composesWith: ['stateful', 'solid', 'standable', 'climbable'] },
+      solid: { description: 'Blocks player/crate horizontal movement & navigation', composesWith: ['stateful', 'movable', 'standable', 'climbable'] },
+      standable: { description: 'Provides vertical top-surface support for player & stackable crates', composesWith: ['stateful', 'movable', 'solid', 'climbable'] },
+      climbable: { description: 'Allows mantle/climb transition onto top surface', composesWith: ['stateful', 'movable', 'solid', 'standable'] },
+      pressure_plate: { description: 'Spatial trigger volume responding to player/crate weight', composesWith: ['stateful'] },
+      interactable: { description: 'F-key interaction source (switch/lever/console)', composesWith: ['stateful', 'goal'] },
+      goal: { description: 'Level completion target (extract / goal)', composesWith: ['stateful', 'interactable'] },
+    },
+    incompatibleCombinations: [
+      {
+        code: 'object-capability-incompatible',
+        rule: 'movable.enabled cannot be combined with non-physical/volume/goal kinds (pressure-plate, trigger-zone, combat-space, floor-finish, floor-inlay, roof, extract, goal)',
+      },
+      {
+        code: 'object-capability-incompatible',
+        rule: 'movable.enabled requires an axis-aligned 4-vertex rectangular footprint and positive dimensions/weight (rotated or concave movable bodies are not supported by crate box physics)',
+      },
+    ],
+  };
+
+  function isAxisAlignedRectPolygon(pts, tol = 0.02) {
+    if (!Array.isArray(pts) || pts.length !== 4) return false;
+    const b = boxOf(pts);
+    if (b.maxX - b.minX < 0.05 || b.maxZ - b.minZ < 0.05) return false;
+    return pts.every(p =>
+      Array.isArray(p) && p.length >= 2 &&
+      (Math.abs(p[0] - b.minX) <= tol || Math.abs(p[0] - b.maxX) <= tol) &&
+      (Math.abs(p[1] - b.minZ) <= tol || Math.abs(p[1] - b.maxZ) <= tol)
+    );
+  }
+
+  function validateEntityCapabilities(data) {
+    const errors = [];
+    if (!data || !Array.isArray(data.objects)) return errors;
+    for (const obj of data.objects) {
+      if (!obj || typeof obj !== 'object') continue;
+      const oid = obj.id || '(unnamed)';
+      const rawMv = obj.movable && typeof obj.movable === 'object' ? obj.movable : null;
+      const mvEnabled = rawMv ? rawMv.enabled === true : (obj.kind === 'movable-crate');
+      if (!mvEnabled) continue;
+      if (MOVABLE_INCOMPATIBLE_KINDS.has(obj.kind)) {
+        errors.push({
+          code: 'object-capability-incompatible',
+          id: oid,
+          msg: `物件 ${oid}: movable.enabled 不能与 kind="${obj.kind}" 组合（该类型不支持刚体箱子移动能力）`,
+        });
+      }
+      if (rawMv && rawMv.weight !== undefined && (!Number.isFinite(Number(rawMv.weight)) || Number(rawMv.weight) <= 0)) {
+        errors.push({
+          code: 'object-capability-incompatible',
+          id: oid,
+          msg: `物件 ${oid}: movable.weight 必须是大于 0 的数字`,
+        });
+      }
+      if (Array.isArray(obj.points) && obj.points.length >= 3 && !isAxisAlignedRectPolygon(obj.points)) {
+        errors.push({
+          code: 'object-capability-incompatible',
+          id: oid,
+          msg: `物件 ${oid}: movable 刚体目前仅支持轴对齐 4 顶点矩形多边形（暂不支持凹多边形或斜多边形移动箱）`,
+        });
+      }
+    }
+    return errors;
+  }
+
+  // Unified authoritative runtime entity state resolver (used by Runtime, Validator, Solver & Agent).
+  // Composes base declaration + active states[]/overrides + liveCrates pose with explicit precedence.
+  function resolveRuntimeObject(data, object, opts = {}) {
+    if (!object) {
+      return {
+        id: null, present: false, existsInState: false, inWorld: false, carried: false, isLiveCrate: false, stateId: null,
+        floorId: null, floorElev: 0, points: null, box: null, center: null, width: 0, depth: 0,
+        baseHeight: 0, baseY: 0, height: 0, topY: 0,
+        solid: false, walkable: false, climbable: false, isStandable: false, slopeDeg: 0,
+        stateMovableOverride: null,
+      };
+    }
+    const floors = data?.floors || [];
+    const elevOf = fid => {
+      const f = floors.find(fl => fl.id === fid);
+      return Number.isFinite(f?.elevation) ? f.elevation : 0;
+    };
+
+    // 1) ALWAYS resolve states[] + overrides FIRST — active state existence (`present`) has highest precedence!
+    const overrides = opts.overrides || {};
+    const resolved = opts.resolvedObj || resolveObject(object, overrides);
+    const stateId = resolved.stateId ?? null;
+    const activeStateObj = Array.isArray(object.states) && stateId !== null
+      ? (object.states.find(s => s.id === stateId) || null)
+      : null;
+    const existsInState = resolved.present !== false;
+    const movable = normalizeMovableObject(object);
+    const liveCrates = opts.liveCrates;
+    const liveCrate = liveCrates instanceof Map
+      ? liveCrates.get(object.id)
+      : (liveCrates && typeof liveCrates === 'object' ? liveCrates[object.id] : null);
+
+    // Existence gate: if active state hides/disables this object (`present === false`), ALL capabilities disable!
+    if (!existsInState) {
+      const floorId = resolved.floorId ?? object.floorId ?? null;
+      const floorElev = elevOf(floorId);
+      return {
+        id: object.id || null,
+        present: false,
+        existsInState: false,
+        inWorld: false,
+        carried: false,
+        isLiveCrate: Boolean(liveCrate),
+        stateId,
+        floorId,
+        floorElev,
+        points: null,
+        box: null,
+        center: null,
+        width: 0,
+        depth: 0,
+        baseHeight: 0,
+        baseY: floorElev,
+        height: 0,
+        topY: floorElev,
+        solid: false,
+        walkable: false,
+        climbable: false,
+        isStandable: false,
+        slopeDeg: 0,
+        stateMovableOverride: activeStateObj?.movable && typeof activeStateObj.movable === 'object' ? activeStateObj.movable : null,
+      };
+    }
+
+    // 2) Active state explicit flag overrides compose ON TOP of base/movable defaults
+    const stateMovableOverride = activeStateObj?.movable && typeof activeStateObj.movable === 'object'
+      ? activeStateObj.movable
+      : null;
+    const hasStateSolid = activeStateObj && activeStateObj.solid !== undefined;
+    const hasStateWalkable = activeStateObj && activeStateObj.walkable !== undefined;
+    const hasStateClimbable = activeStateObj && activeStateObj.climbable !== undefined;
+    const hasStateHeight = activeStateObj && (object.kind === 'wall'
+      ? archNum(activeStateObj.height) && activeStateObj.height >= 0
+      : Number.isFinite(Number(activeStateObj.height)) && Number(activeStateObj.height) > 0);
+    const hasStatePoints = activeStateObj && Array.isArray(activeStateObj.points) && activeStateObj.points.length >= 3;
+    const hasStateBaseH = activeStateObj && Number.isFinite(Number(activeStateObj.baseHeight));
+
+    // 3) Live crate pose composition (composes WITH active state, NEVER discards stateId or state flags!)
+    if (liveCrate) {
+      const floorId = liveCrate.floorId ?? resolved.floorId ?? object.floorId ?? null;
+      const floorElev = elevOf(floorId);
+      if (liveCrate.carried) {
+        return {
+          id: object.id || null,
+          present: false,
+          existsInState: true,
+          inWorld: false,
+          carried: true,
+          isLiveCrate: true,
+          stateId,
+          floorId,
+          floorElev,
+          points: null,
+          box: null,
+          center: [liveCrate.x ?? 0, liveCrate.z ?? 0],
+          width: liveCrate.width ?? movable.width,
+          depth: liveCrate.depth ?? movable.depth,
+          baseHeight: (liveCrate.baseY ?? floorElev) - floorElev,
+          baseY: liveCrate.baseY ?? floorElev,
+          height: object.kind === 'wall' ? resolveIndependentWallHeight(data, object, { height: activeStateObj?.height, floorId }) : (hasStateHeight ? Number(activeStateObj.height) : (liveCrate.height ?? movable.height)),
+          topY: liveCrate.baseY ?? floorElev,
+          solid: false,
+          walkable: false,
+          climbable: false,
+          isStandable: false,
+          slopeDeg: 0,
+          stateMovableOverride,
+        };
+      }
+      const cfg = liveCrate.cfg || movable;
+      let box = opts.overrideBox || {
+        minX: liveCrate.x - liveCrate.width / 2,
+        maxX: liveCrate.x + liveCrate.width / 2,
+        minZ: liveCrate.z - liveCrate.depth / 2,
+        maxZ: liveCrate.z + liveCrate.depth / 2,
+      };
+      let points = Array.isArray(opts.overridePoints) && opts.overridePoints.length >= 3
+        ? opts.overridePoints
+        : boxToPolygonPoints(box);
+      const baseY = opts.overrideBaseY !== undefined
+        ? opts.overrideBaseY
+        : (Number.isFinite(liveCrate.baseY) ? liveCrate.baseY : (floorElev + (hasStateBaseH ? Number(activeStateObj.baseHeight) : cfg.baseHeight)));
+      const height = object.kind === 'wall' ? resolveIndependentWallHeight(data, object, { height: activeStateObj?.height, floorId }) : hasStateHeight
+        ? Number(activeStateObj.height)
+        : (Number.isFinite(liveCrate.height) && liveCrate.height > 0 ? liveCrate.height : defaultHeight(object.kind || 'movable-crate'));
+      const solid = object.kind === 'wall' && height === 0 ? false : (hasStateSolid ? activeStateObj.solid !== false : (cfg.solid !== false));
+      const walkable = hasStateWalkable ? activeStateObj.walkable !== false : (cfg.walkable !== false);
+      const climbable = hasStateClimbable ? activeStateObj.climbable !== false : (cfg.climbable !== false);
+      const slopeDeg = Number.isFinite(Number(resolved.slopeDeg ?? object.slopeDeg)) ? Number(resolved.slopeDeg ?? object.slopeDeg) : 0;
+      const width = Number((box.maxX - box.minX).toFixed(4));
+      const depth = Number((box.maxZ - box.minZ).toFixed(4));
+      return {
+        id: object.id || null,
+        present: true,
+        existsInState: true,
+        inWorld: true,
+        carried: false,
+        isLiveCrate: true,
+        stateId,
+        floorId,
+        floorElev,
+        points,
+        box,
+        center: [(box.minX + box.maxX) * 0.5, (box.minZ + box.maxZ) * 0.5],
+        width,
+        depth,
+        baseHeight: baseY - floorElev,
+        baseY,
+        height,
+        topY: baseY + height,
+        solid,
+        walkable,
+        climbable,
+        isStandable: walkable,
+        slopeDeg,
+        stateMovableOverride,
+      };
+    }
+
+    // 4) Static / Solver / Preview pose composition (composes base + active state + canonical movable.initialPosition)
+    const floorId = resolved.floorId ?? object.floorId ?? null;
+    const floorElev = elevOf(floorId);
+    let points = Array.isArray(resolved.points) && resolved.points.length >= 3
+      ? resolved.points
+      : (Array.isArray(object.points) && object.points.length >= 3 ? object.points : null);
+    let box = points ? boxOf(points) : null;
+    if (Array.isArray(opts.overridePoints) && opts.overridePoints.length >= 3) {
+      points = opts.overridePoints;
+      box = opts.overrideBox || boxOf(points);
+    } else if (opts.overrideBox) {
+      box = opts.overrideBox;
+      points = boxToPolygonPoints(box);
+    }
+    let baseHeight = Number.isFinite(resolved.baseHeight)
+      ? resolved.baseHeight
+      : (Number.isFinite(object.baseHeight) ? object.baseHeight : 0);
+    let height = object.kind === 'wall' ? resolveIndependentWallHeight(data, object, resolved) : Number.isFinite(resolved.height) && resolved.height > 0
+      ? resolved.height
+      : (Number.isFinite(object.height) && object.height > 0 ? object.height : defaultHeight(object.kind || 'object'));
+    // Unify initial movable-crate pose between 3D Runtime, Validator & Solver when liveCrates is omitted
+    // (if the active state explicitly overrides `points`, active state geometry takes precedence!)
+    if (movable.enabled && !opts.overrideBox && !opts.overridePoints && !opts.resolvedObj && !hasStatePoints && Array.isArray(movable.initialPosition)) {
+      const cx = movable.initialPosition[0], cz = movable.initialPosition[1];
+      const hw = movable.width / 2, hd = movable.depth / 2;
+      box = { minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd };
+      points = boxToPolygonPoints(box);
+      if (!hasStateBaseH && Number.isFinite(movable.initialPosition[2])) baseHeight = movable.initialPosition[2];
+      if (!hasStateHeight && object.kind !== 'wall') height = movable.height;
+    }
+    const baseY = opts.overrideBaseY !== undefined ? opts.overrideBaseY : (floorElev + baseHeight);
+    const solid = object.kind === 'wall' && height === 0 ? false : hasStateSolid
+      ? activeStateObj.solid !== false
+      : (resolved.solid !== undefined ? resolved.solid : (movable.enabled ? movable.solid : object.solid));
+    const walkable = hasStateWalkable
+      ? activeStateObj.walkable !== false
+      : (resolved.walkable !== undefined ? resolved.walkable : (movable.enabled ? movable.walkable : object.walkable));
+    const climbable = hasStateClimbable
+      ? activeStateObj.climbable !== false
+      : (resolved.climbable !== undefined ? resolved.climbable : (movable.enabled ? movable.climbable : object.climbable));
+    const slopeDeg = resolved.slopeDeg !== undefined ? resolved.slopeDeg : object.slopeDeg;
+    const isStandable = Boolean(
+      walkable === true ||
+      (walkable !== false && !NON_STANDABLE_OBJECT_KINDS.has(object.kind) &&
+        ((movable.enabled && movable.walkable) || object.kind === 'platform' || object.kind === 'ledge' || solid !== false))
+    );
+    const width = box ? Number((box.maxX - box.minX).toFixed(4)) : 0;
+    const depth = box ? Number((box.maxZ - box.minZ).toFixed(4)) : 0;
+    return {
+      id: object.id || null,
+      present: true,
+      existsInState: true,
+      inWorld: true,
+      carried: false,
+      isLiveCrate: false,
+      stateId,
+      floorId,
+      floorElev,
+      points,
+      box,
+      center: box ? [(box.minX + box.maxX) * 0.5, (box.minZ + box.maxZ) * 0.5] : null,
+      width,
+      depth,
+      baseHeight,
+      baseY,
+      height,
+      topY: baseY + height,
+      solid,
+      walkable,
+      climbable,
+      isStandable,
+      slopeDeg: Number.isFinite(Number(slopeDeg)) ? Number(slopeDeg) : 0,
+      stateMovableOverride,
+    };
+  }
+
+  // Unified Gameplay Framework: single authoritative capability resolver shared by Runtime, Validator & Solver.
+  function getObjectCapabilities(data, object, opts = {}) {
+    const rt = resolveRuntimeObject(data, object, opts);
+    const baseMv = normalizeMovableObject(object);
+    const stMv = rt.stateMovableOverride;
+    const mv = stMv ? { ...baseMv, ...stMv, enabled: stMv.enabled !== undefined ? stMv.enabled === true : baseMv.enabled } : baseMv;
+    const pm = normalizePlayerMetrics(data?.meta?.player);
+    const cc = pm.climb;
+    const active = Boolean(rt.present && !rt.carried);
+    const explicitClimb = typeof rt.climbable === 'boolean' ? rt.climbable : (mv.enabled ? mv.climbable : null);
+    const canClimb = Boolean(
+      active && rt.isStandable && cc.enabled &&
+      (cc.requireClimbableTag
+        ? explicitClimb === true
+        : (explicitClimb !== false && (explicitClimb === true || cc.allowGenericObstacles)))
+    );
+    const canPush = Boolean(active && mv.enabled && mv.pushable);
+    const canCarry = Boolean(active && mv.enabled && mv.carryable);
+    const canMove = canPush || canCarry;
+    const width = rt.width > 0 ? rt.width : (mv.enabled ? mv.width : 0);
+    const depth = rt.depth > 0 ? rt.depth : (mv.enabled ? mv.depth : 0);
+    const minDim = Math.min(width, depth);
+    const maxDim = Math.max(width, depth);
+    const components = [];
+    if (Array.isArray(object?.states) && object.states.length) components.push('stateful');
+    if (mv.enabled) components.push('movable');
+    if (active && rt.solid !== false && !NON_STANDABLE_OBJECT_KINDS.has(object?.kind)) components.push('solid');
+    if (active && rt.isStandable) components.push('standable');
+    if (canClimb) components.push('climbable');
+    if (object?.kind === 'pressure-plate') components.push('pressure_plate');
+    if (object?.kind === 'interaction') components.push('interactable');
+    if (object?.kind === 'extract' || object?.kind === 'goal') components.push('goal');
+
+    return {
+      id: object?.id || null,
+      stateId: rt.stateId,
+      present: rt.present,
+      existsInState: rt.existsInState,
+      carried: rt.carried,
+      rt,
+      movableCfg: mv,
+      components,
+      isStateful: Array.isArray(object?.states) && object.states.length > 0,
+      isMovable: mv.enabled,
+      canPush,
+      canCarry,
+      canMove,
+      canStack: Boolean(active && mv.enabled && mv.stackable),
+      canPressPlate: Boolean(active && mv.enabled && mv.activatesPressurePlate),
+      canStandOn: Boolean(active && rt.isStandable),
+      canClimb,
+      blocksNav: Boolean(active && rt.solid !== false && !NON_STANDABLE_OBJECT_KINDS.has(object?.kind)),
+      weight: mv.enabled ? mv.weight : 0,
+      width,
+      depth,
+      halfW: width * 0.5,
+      halfD: depth * 0.5,
+      height: rt.height,
+      minDim,
+      maxDim,
+      // Real swept clearance for axis-aligned rectangular crates uses half-dimensions cleanly
+      clearanceRadius: mv.enabled ? minDim * 0.5 + 0.025 : 0,
+      initialPosition: mv.enabled ? mv.initialPosition : null,
+      resetPosition: mv.enabled ? mv.resetPosition : null,
+    };
+  }
+
+  /* === Architecture semantics: ONE authoritative resolver for walls, edges, door/window openings
+     and roof cover. Every consumer (2D plan, 3D view, walk collision, pacing / proximity occlusion,
+     UE / Unity / GLB export, validation) reads these results instead of re-deriving its own rules.
+     floors[].height       storey height (floor-to-floor space); the DEFAULT full wall height.
+     rooms[].wallHeight    the room's default perimeter wall height. Absent → floor height (fallback 3 m);
+                           0 → no perimeter walls (legacy open-air room).
+     rooms[].openEdges     legacy list of edges without any wall (still honoured).
+     rooms[].edgeOverrides per-edge { edgeIndex, type: wall|low_wall|railing|open, height? }; wins over
+                           wallHeight / openEdges for that edge only.
+     rooms[].spaceType     indoor | outdoor | semi_outdoor (what the space is).
+     rooms[].roofCoverage  open | covered | partial (whether something is overhead).
+     rooms[].ceilingHeight declared clear height under the ceiling / roof; the roof GEOMETRY itself stays
+                           in objects[].kind="roof" or the slab of an upper-floor room (never duplicated).
+     windows[]             static wall openings { points:[a,b], width, sillHeight, height } cut into a
+                           room-boundary wall; purely visual — collision and passability never change. */
+  const SPACE_TYPES = ['indoor', 'outdoor', 'semi_outdoor'];
+  const ROOF_COVERAGES = ['open', 'covered', 'partial'];
+  const EDGE_TYPES = ['wall', 'low_wall', 'railing', 'open'];
+  const WALL_STYLES = ['wall', 'low_wall', 'railing'];
+  const ARCH_DEFAULTS = Object.freeze({
+    fallbackFloorHeight: 3,
+    lowWallHeight: 1.0,
+    railingHeight: 1.05,
+    doorClearHeight: 2.4,
+    windowSillHeight: 0.9,
+    windowHeight: 1.2,
+    wallThickness: .2,
+    // Editing previews (persp / iso) section every wall at this height; walk shows true heights.
+    previewCutHeight: 1.2,
+  });
+  const EDGE_TYPE_RANK = { railing: 1, low_wall: 2, wall: 3 };
+  const archNum = value => typeof value === 'number' && Number.isFinite(value);
+
+  // Storey height of a floor (floors[].height > 0), fallback 3 m.
+  function floorHeightIn(data, floorId) {
+    const floor = (data?.floors || []).find(item => item.id === floorId);
+    return floor && archNum(floor.height) && floor.height > 0 ? floor.height : ARCH_DEFAULTS.fallbackFloorHeight;
+  }
+
+  function resolveIndependentWallType(object) {
+    return WALL_STYLES.includes(object?.wallType) ? object.wallType : 'wall';
+  }
+
+  function resolveIndependentWallHeight(data, object, resolved = object) {
+    if (archNum(resolved?.height) && resolved.height >= 0) return resolved.height;
+    if (archNum(object?.height) && object.height >= 0) return object.height;
+    const type = resolveIndependentWallType(object);
+    if (type === 'low_wall') return ARCH_DEFAULTS.lowWallHeight;
+    if (type === 'railing') return ARCH_DEFAULTS.railingHeight;
+    return floorHeightIn(data, resolved?.floorId ?? object?.floorId);
+  }
+
+  function signedPlanArea(points) {
+    return points.reduce((sum, point, index) => {
+      const next = points[(index + 1) % points.length];
+      return sum + point[0] * next[1] - next[0] * point[1];
+    }, 0) / 2;
+  }
+
+  function validSimplePlanPolygon(points) {
+    if (!Array.isArray(points) || points.length < 3 || !points.every(point => Array.isArray(point) && archNum(point[0]) && archNum(point[1]))) return false;
+    if (!Number.isFinite(signedPlanArea(points)) || Math.abs(signedPlanArea(points)) <= 1e-7) return false;
+    for (let index = 0; index < points.length; index++) {
+      const start = points[index], end = points[(index + 1) % points.length];
+      const dx = end[0] - start[0], dz = end[1] - start[1];
+      if (!Number.isFinite(Math.hypot(dx, dz)) || Math.hypot(dx, dz) <= 1e-7) return false;
+      const next = points[(index + 2) % points.length];
+      const nx = next[0] - end[0], nz = next[1] - end[1];
+      if (Math.abs(dx * nz - dz * nx) <= 1e-9 && dx * nx + dz * nz < 0) return false;
+      for (let other = index + 2; other < points.length; other++) {
+        if (index === 0 && other === points.length - 1) continue;
+        if (segmentsIntersect2D(start, end, points[other], points[(other + 1) % points.length])) return false;
+      }
+    }
+    return true;
+  }
+
+  function orderedPlanSegment(start, end) {
+    return start[0] < end[0] || (start[0] === end[0] && start[1] <= end[1]) ? { p: start, q: end } : { p: end, q: start };
+  }
+
+  function rectangularLongAxis(points) {
+    if (points.length !== 4) return null;
+    const edges = points.map((point, index) => [points[(index + 1) % 4][0] - point[0], points[(index + 1) % 4][1] - point[1]]);
+    const lengths = edges.map(edge => Math.hypot(...edge));
+    if (lengths.some(length => length <= 1e-7)) return null;
+    if (edges.some((edge, index) => {
+      const next = edges[(index + 1) % 4];
+      const nextLength = lengths[(index + 1) % 4];
+      return Math.abs(edge[0] * next[0] + edge[1] * next[1]) > Math.max(.02 * lengths[index] * nextLength, .02 * Math.max(lengths[index], nextLength));
+    })) return null;
+    const centers = points.map((point, index) => [(point[0] + points[(index + 1) % 4][0]) / 2, (point[1] + points[(index + 1) % 4][1]) / 2]);
+    const axes = [orderedPlanSegment(centers[0], centers[2]), orderedPlanSegment(centers[1], centers[3])];
+    const length = segment => Math.hypot(segment.q[0] - segment.p[0], segment.q[1] - segment.p[1]);
+    axes.sort((left, right) => Math.abs(length(right) - length(left)) > 1e-7 ? length(right) - length(left)
+      : left.p[0] - right.p[0] || left.p[1] - right.p[1] || left.q[0] - right.q[0] || left.q[1] - right.q[1]);
+    return axes[0];
+  }
+
+  function resolveIndependentRailingSegments(points) {
+    if (!validSimplePlanPolygon(points)) return [];
+    const axis = rectangularLongAxis(points);
+    if (axis) return [axis];
+    return points.map((point, index) => orderedPlanSegment(point, points[(index + 1) % points.length]));
+  }
+
+  function railingPostPositions(segment) {
+    const length = Math.hypot(segment.q[0] - segment.p[0], segment.q[1] - segment.p[1]);
+    const count = Math.max(2, Math.round(length / 1.2) + 1);
+    return Array.from({ length: count }, (_, index) => [
+      segment.p[0] + (segment.q[0] - segment.p[0]) * index / (count - 1),
+      segment.p[1] + (segment.q[1] - segment.p[1]) * index / (count - 1),
+    ]);
+  }
+
+  function segmentWithinPlanPolygon(start, end, polygon) {
+    const dx = end[0] - start[0], dz = end[1] - start[1];
+    const lengthSquared = dx * dx + dz * dz;
+    const parameters = [0, 1];
+    for (let index = 0; index < polygon.length; index++) {
+      const a = polygon[index], b = polygon[(index + 1) % polygon.length];
+      if (!segmentsIntersect2D(start, end, a, b)) continue;
+      const ex = b[0] - a[0], ez = b[1] - a[1];
+      const cross = dx * ez - dz * ex;
+      if (Math.abs(cross) > 1e-9) {
+        const value = ((a[0] - start[0]) * ez - (a[1] - start[1]) * ex) / cross;
+        parameters.push(Math.max(0, Math.min(1, value)));
+      } else {
+        for (const point of [a, b]) parameters.push(Math.max(0, Math.min(1, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dz) / lengthSquared)));
+      }
+    }
+    parameters.sort((left, right) => left - right);
+    for (let index = 1; index < parameters.length; index++) {
+      if (parameters[index] - parameters[index - 1] <= 1e-9) continue;
+      const middle = (parameters[index] + parameters[index - 1]) / 2;
+      const point = [start[0] + dx * middle, start[1] + dz * middle];
+      if (!pointInPolygon(point, polygon) && polygonEdgeDistance(point, polygon) > 1e-7) return false;
+    }
+    return true;
+  }
+
+  function roomRoofFootprint(points, partial) {
+    if (!validSimplePlanPolygon(points)) return { ok: false, reason: '房间轮廓无效（非有限坐标、自交或零面积）' };
+    if (!partial) return { ok: true, points: points.map(point => [...point]) };
+    const axis = rectangularLongAxis(points);
+    const box = boxOf(points);
+    const direction = axis ? [axis.q[0] - axis.p[0], axis.q[1] - axis.p[1]] : (box.maxX - box.minX >= box.maxZ - box.minZ ? [1, 0] : [0, 1]);
+    const length = Math.hypot(...direction);
+    const normal = direction.map(value => value / length);
+    const center = axis ? [(axis.p[0] + axis.q[0]) / 2, (axis.p[1] + axis.q[1]) / 2] : [(box.minX + box.maxX) / 2, (box.minZ + box.maxZ) / 2];
+    const distance = point => (center[0] - point[0]) * normal[0] + (center[1] - point[1]) * normal[1];
+    const clipped = [];
+    const append = point => {
+      const last = clipped[clipped.length - 1];
+      if (!last || Math.hypot(point[0] - last[0], point[1] - last[1]) > 1e-7) clipped.push([...point]);
+    };
+    let previous = points[points.length - 1], previousDistance = distance(previous);
+    for (const point of points) {
+      const currentDistance = distance(point);
+      if ((previousDistance < 0 && currentDistance > 0) || (previousDistance > 0 && currentDistance < 0)) {
+        const ratio = previousDistance / (previousDistance - currentDistance);
+        append([previous[0] + (point[0] - previous[0]) * ratio, previous[1] + (point[1] - previous[1]) * ratio]);
+      }
+      if (currentDistance >= -1e-9) append(point);
+      previous = point;
+      previousDistance = currentDistance;
+    }
+    if (clipped.length > 1 && Math.hypot(clipped[0][0] - clipped[clipped.length - 1][0], clipped[0][1] - clipped[clipped.length - 1][1]) <= 1e-7) clipped.pop();
+    if (!validSimplePlanPolygon(clipped) || Math.abs(signedPlanArea(clipped)) >= Math.abs(signedPlanArea(points)) - 1e-7 || !clipped.every((point, index) => segmentWithinPlanPolygon(point, clipped[(index + 1) % clipped.length], points))) {
+      return { ok: false, reason: '局部屋顶裁切产生断开的区域或无效轮廓，请手动绘制' };
+    }
+    return { ok: true, points: clipped };
+  }
+
+  // Default perimeter wall height of a room: explicit wallHeight first, otherwise the storey height.
+  function resolveRoomWallHeight(room, floorHeight) {
+    if (archNum(room?.wallHeight) && room.wallHeight >= 0) return room.wallHeight;
+    return floorHeight > 0 ? floorHeight : ARCH_DEFAULTS.fallbackFloorHeight;
+  }
+
+  // Valid edgeOverrides keyed by edgeIndex (malformed / out-of-range entries are ignored here and
+  // reported by the validator).
+  function edgeOverrideMap(room) {
+    const map = new Map();
+    const n = room?.points?.length || 0;
+    for (const ov of Array.isArray(room?.edgeOverrides) ? room.edgeOverrides : []) {
+      if (!ov || typeof ov !== 'object' || !Number.isInteger(ov.edgeIndex) || ov.edgeIndex < 0 || ov.edgeIndex >= n) continue;
+      if (ov.type !== undefined && !EDGE_TYPES.includes(ov.type)) continue;
+      map.set(ov.edgeIndex, ov);
+    }
+    return map;
+  }
+  const overrideIsBarrier = ov => (ov.type ?? 'wall') !== 'open' && !(archNum(ov.height) && ov.height <= 0);
+  const roomHasBarrierOverride = room => [...edgeOverrideMap(room).values()].some(overrideIsBarrier);
+
+  // Per-edge structure of one room: { index, a, b, type: wall|low_wall|railing|open, height, source }.
+  // baseHeight (optional) replaces the room default height (used by legacy wallRuns(heightOf) callers).
+  function resolveRoomEdges(room, floorHeight, baseHeight) {
+    const pts = room?.points || [];
+    const n = pts.length;
+    if (n < 2) return [];
+    const fullH = floorHeight > 0 ? floorHeight : ARCH_DEFAULTS.fallbackFloorHeight;
+    const base = archNum(baseHeight) ? baseHeight : resolveRoomWallHeight(room, fullH);
+    const open = new Set(Array.isArray(room.openEdges) ? room.openEdges : []);
+    const overrides = edgeOverrideMap(room);
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      const a = pts[i], b = pts[(i + 1) % n];
+      const ov = overrides.get(i);
+      let type = 'wall', height = base, source = 'room';
+      if (ov) {
+        type = ov.type ?? 'wall';
+        const fallback = type === 'wall' ? (base > 0 ? base : fullH)
+          : type === 'low_wall' ? ARCH_DEFAULTS.lowWallHeight
+          : type === 'railing' ? ARCH_DEFAULTS.railingHeight : 0;
+        height = type === 'open' ? 0 : (archNum(ov.height) && ov.height >= 0 ? ov.height : fallback);
+        source = 'edgeOverrides';
+      } else if (open.has(i)) {
+        type = 'open'; height = 0; source = 'openEdges';
+      } else if (!(base > 0)) {
+        type = 'open'; height = 0; source = 'wallHeight';
+      }
+      if (!(height > 0)) { type = 'open'; height = 0; }
+      edges.push({ index: i, a, b, type, height, source });
+    }
+    return edges;
+  }
+
+  // Edge indices with no barrier at all — the drop-in replacement for reading room.openEdges in
+  // passability / overlook analysis. Legacy maps resolve exactly to their openEdges list; a
+  // wallHeight:0 room that carries barrier overrides (e.g. a railing) lists every other edge.
+  function roomOpenEdgeList(room) {
+    const n = room?.points?.length || 0;
+    const overrides = edgeOverrideMap(room);
+    const set = new Set();
+    for (const i of Array.isArray(room?.openEdges) ? room.openEdges : []) {
+      if (Number.isInteger(i) && i >= 0 && i < n && !(overrides.has(i) && overrideIsBarrier(overrides.get(i)))) set.add(i);
+    }
+    for (const [i, ov] of overrides) if (!overrideIsBarrier(ov)) set.add(i);
+    if (room?.wallHeight === 0 && roomHasBarrierOverride(room)) {
+      for (let i = 0; i < n; i++) if (!(overrides.has(i) && overrideIsBarrier(overrides.get(i)))) set.add(i);
+    }
+    return [...set].sort((a, b) => a - b);
+  }
+
+  // True when the room has no perimeter barrier on any edge (legacy `wallHeight === 0` semantics).
+  const roomIsWallless = room => room?.wallHeight === 0 && !roomHasBarrierOverride(room);
+
+  // Collinear room edges on one floor merged into continuous wall runs.
+  // heightOf(room) → the room's default wall height (0 = open room); per-edge type / height comes
+  // from resolveRoomEdges (openEdges + edgeOverrides). Overlapping edges of neighbouring rooms are
+  // merged once: the stronger structure wins (wall > low_wall > railing), then the taller one, so a
+  // shared boundary never produces two walls. Runs: { a, b, height, type, rooms }.
+  function wallRuns(rooms, heightOf = () => 1, opts = {}) {
+    const lines = new Map();
+    for (const room of rooms) {
+      if (!room.points?.length) continue;
+      const base = heightOf(room);
+      const floorH = typeof opts.floorHeightOf === 'function' ? opts.floorHeightOf(room) : (archNum(opts.floorHeight) ? opts.floorHeight : base);
+      for (const edge of resolveRoomEdges(room, floorH, archNum(base) ? base : undefined)) {
+        if (edge.type === 'open') continue;
+        const { a, b } = edge;
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (length < .15) continue;
+        let angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        if (angle < 0) angle += Math.PI;
+        if (angle >= Math.PI - 1e-6) angle -= Math.PI;
+        const ux = Math.cos(angle), uz = Math.sin(angle);
+        const offset = -a[0] * uz + a[1] * ux;
+        const key = `${angle.toFixed(3)}|${offset.toFixed(2)}`;
+        const t1 = a[0] * ux + a[1] * uz, t2 = b[0] * ux + b[1] * uz;
+        if (!lines.has(key)) lines.set(key, { ux, uz, offset, spans: [] });
+        lines.get(key).spans.push({ s: Math.min(t1, t2), e: Math.max(t1, t2), height: edge.height, type: edge.type, room: room.id });
+      }
+    }
+    const runs = [];
+    const better = (m, n) => !n || (EDGE_TYPE_RANK[m.type] - EDGE_TYPE_RANK[n.type] || m.height - n.height) > 0;
+    for (const { ux, uz, offset, spans } of lines.values()) {
+      const at = t => [t * ux - offset * uz, t * uz + offset * ux];
+      // Elementary intervals between every span endpoint; each takes its dominant span.
+      const cuts = [...new Set(spans.flatMap(sp => [sp.s, sp.e]))].sort((m, n) => m - n);
+      const pieces = [];
+      for (let i = 0; i + 1 < cuts.length; i++) {
+        const s = cuts[i], e = cuts[i + 1];
+        if (e - s < 1e-6) continue;
+        const mid = (s + e) / 2;
+        let best = null;
+        const roomIds = [];
+        for (const sp of spans) {
+          if (sp.s - 1e-6 > mid || sp.e + 1e-6 < mid) continue;
+          if (better(sp, best)) best = sp;
+          if (sp.room && !roomIds.includes(sp.room)) roomIds.push(sp.room);
+        }
+        if (best) pieces.push({ s, e, height: best.height, type: best.type, rooms: roomIds });
+      }
+      let current = null;
+      const flush = () => current && runs.push({ a: at(current.s), b: at(current.e), height: current.height, type: current.type, rooms: current.rooms });
+      for (const piece of pieces) {
+        if (current && piece.s <= current.e + .05 && piece.type === current.type && Math.abs(piece.height - current.height) < 1e-6) {
+          current.e = Math.max(current.e, piece.e);
+          for (const id of piece.rooms) if (!current.rooms.includes(id)) current.rooms.push(id);
+        } else {
+          flush();
+          current = { ...piece, rooms: [...piece.rooms] };
+        }
+      }
+      flush();
+    }
+    return runs;
+  }
+
+  // Openings (doors or windows) lying on run a→b, as [start, end, item] distances along it.
+  // Doors and windows share this single locator so their cut positions can never disagree.
+  function doorCuts(a, b, doors) {
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (length < .15) return { length, cuts: [] };
+    const ux = (b[0] - a[0]) / length, uz = (b[1] - a[1]) / length;
+    const offset = p => Math.abs((p[0] - a[0]) * uz - (p[1] - a[1]) * ux);
+    const along = p => (p[0] - a[0]) * ux + (p[1] - a[1]) * uz;
+    const cuts = [];
+    for (const door of doors) {
+      const [p, q] = door.points;
+      if (offset(p) > .35 || offset(q) > .35) continue;
+      let t1 = Math.min(along(p), along(q)), t2 = Math.max(along(p), along(q));
+      if (t2 - t1 < (door.width || 0)) {
+        const mid = (t1 + t2) / 2;
+        t1 = mid - door.width / 2;
+        t2 = mid + door.width / 2;
+      }
+      if (t2 > 0 && t1 < length) cuts.push([Math.max(0, t1), Math.min(length, t2), door]);
+    }
+    return { length, cuts: cuts.sort((m, n) => m[0] - n[0]) };
+  }
+  const openingCuts = doorCuts;
+
+  // Door clear height: doors[].height (capped by the host wall), default 2.4 m.
+  function resolveDoorClearHeight(door, wallHeight) {
+    const h = archNum(door?.height) && door.height > 0 ? door.height : ARCH_DEFAULTS.doorClearHeight;
+    return wallHeight > 0 ? Math.min(h, wallHeight) : h;
+  }
+
+  // Window vertical band { sill, head, height } clamped into its host wall height.
+  function resolveWindowBand(win, wallHeight) {
+    const sill = Math.max(0, archNum(win?.sillHeight) ? win.sillHeight : ARCH_DEFAULTS.windowSillHeight);
+    const height = archNum(win?.height) && win.height > 0 ? win.height : ARCH_DEFAULTS.windowHeight;
+    const top = wallHeight > 0 ? wallHeight : sill + height;
+    const s = Math.min(sill, top);
+    const head = Math.min(top, sill + height);
+    return { sill: s, head, height: Math.max(0, head - s), exceeds: sill + height > top + .02 };
+  }
+
+  // Vertical pieces of ONE wall run after cutting its doors (full opening + lintel above the clear
+  // height) and windows (solid sill below + glass band + solid head above). Windows only cut solid
+  // walls (wall / low_wall); a window overlapping a door is ignored (the door wins).
+  // pieces: { part: wall|lintel|sill|head, p, q, bottom, top }
+  // openings: { kind: door|window, item, p, q, bottom, top }
+  function wallRunPieces(run, doors = [], windows = []) {
+    const { a, b, height } = run;
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (length < .15) return { length, pieces: [], openings: [] };
+    const ux = (b[0] - a[0]) / length, uz = (b[1] - a[1]) / length;
+    const at = t => [a[0] + ux * t, a[1] + uz * t];
+    const doorList = openingCuts(a, b, doors).cuts.map(([s, e, item]) => ({ s, e, item, kind: 'door' }));
+    const winList = (run.type === 'railing' ? [] : openingCuts(a, b, windows).cuts)
+      .map(([s, e, item]) => ({ s, e, item, kind: 'window' }))
+      .filter(w => !doorList.some(d => w.s < d.e - .05 && w.e > d.s + .05));
+    const cuts = [...doorList, ...winList].filter(c => c.e - c.s > .05).sort((m, n) => m.s - n.s);
+    const pieces = [], openings = [];
+    let t = 0;
+    for (const cut of cuts) {
+      if (cut.s - t > .1) pieces.push({ part: 'wall', p: at(t), q: at(cut.s), bottom: 0, top: height });
+      t = Math.max(t, cut.e);
+    }
+    if (length - t > .1) pieces.push({ part: 'wall', p: at(t), q: at(length), bottom: 0, top: height });
+    for (const cut of cuts) {
+      const p = at(cut.s), q = at(cut.e);
+      if (cut.kind === 'door') {
+        const clear = resolveDoorClearHeight(cut.item, height);
+        if (clear < height - .02) pieces.push({ part: 'lintel', p, q, bottom: clear, top: height, doorId: cut.item.id });
+        openings.push({ kind: 'door', item: cut.item, p, q, bottom: 0, top: clear });
+      } else {
+        const band = resolveWindowBand(cut.item, height);
+        if (band.sill > .02) pieces.push({ part: 'sill', p, q, bottom: 0, top: band.sill, windowId: cut.item.id });
+        if (band.head < height - .02) pieces.push({ part: 'head', p, q, bottom: band.head, top: height, windowId: cut.item.id });
+        if (band.height > .02) openings.push({ kind: 'window', item: cut.item, p, q, bottom: band.sill, top: band.head });
+      }
+    }
+    return { length, pieces, openings };
+  }
+
+  // Whole-floor wall layout: typed runs + vertical pieces + door / window openings, from the
+  // unified height rules. hostHeight maps door / window id → the wall height it sits in.
+  function buildWallLayout(data, floorId, opts = {}) {
+    const floorHeight = floorHeightIn(data, floorId);
+    const rooms = (opts.rooms || (data?.rooms || []).filter(room => room.floorId === floorId)).filter(room => room.points?.length >= 3);
+    const doors = opts.doors || (data?.doors || []).filter(door => door.floorId === floorId && door.points?.length === 2);
+    const windows = opts.windows || (data?.windows || []).filter(win => win.floorId === floorId && win.points?.length === 2);
+    const runs = wallRuns(rooms, room => resolveRoomWallHeight(room, floorHeight), { floorHeight });
+    const pieces = [], openings = [], hostHeight = new Map(), hostType = new Map();
+    runs.forEach((run, runIndex) => {
+      const res = wallRunPieces(run, doors, windows);
+      for (const piece of res.pieces) pieces.push({ ...piece, runIndex, type: run.type, runHeight: run.height });
+      for (const opening of res.openings) {
+        openings.push({ ...opening, runIndex, type: run.type, runHeight: run.height });
+        if (!hostHeight.has(opening.item.id) || hostHeight.get(opening.item.id) < run.height) {
+          hostHeight.set(opening.item.id, run.height);
+          hostType.set(opening.item.id, run.type);
+        }
+      }
+    });
+    const unplacedWindows = windows.filter(win => !hostHeight.has(win.id)).map(win => win.id);
+    return { floorId, floorHeight, runs, pieces, openings, hostHeight, hostType, unplacedWindows };
+  }
+
+  // How much of a room's footprint is overhead-covered, and by what: roof objects (objects[].kind
+  // "roof" present in their active state) and the floor slab of any room on a higher floor.
+  // Returns { ratio, roofRatio, slabRatio, ceilingY, ceilingHeight, roofIds, upperRoomIds }.
+  function resolveRoomCover(data, room, opts = {}) {
+    const pts = room?.points;
+    const empty = { ratio: 0, roofRatio: 0, slabRatio: 0, ceilingY: null, ceilingHeight: null, roofIds: [], upperRoomIds: [] };
+    if (!Array.isArray(pts) || pts.length < 3) return empty;
+    const elevOf = id => {
+      const f = (data?.floors || []).find(item => item.id === id);
+      return f && archNum(f.elevation) ? f.elevation : 0;
+    };
+    const elev = elevOf(room.floorId);
+    const floorH = floorHeightIn(data, room.floorId);
+    const roofs = [];
+    for (const obj of data?.objects || []) {
+      if (obj.kind !== 'roof' || !Array.isArray(obj.points) || obj.points.length < 3) continue;
+      const cur = resolveObject(obj, opts.overrides || {});
+      if (cur.present === false || !cur.points?.length) continue;
+      const baseY = elevOf(cur.floorId ?? obj.floorId) + (archNum(cur.baseHeight) ? cur.baseHeight : 0);
+      if (baseY <= elev + .3) continue;
+      roofs.push({ id: obj.id, points: cur.points, box: boxOf(cur.points), baseY });
+    }
+    const uppers = (data?.rooms || []).filter(other => other.id !== room.id && Array.isArray(other.points) && other.points.length >= 3 && elevOf(other.floorId) > elev + .3)
+      .map(other => ({ id: other.id, points: other.points, box: boxOf(other.points), baseY: elevOf(other.floorId) }));
+    const box = boxOf(pts);
+    const w = Math.max(.5, box.maxX - box.minX), d = Math.max(.5, box.maxZ - box.minZ);
+    const step = Math.max(.4, Math.min(2, Math.sqrt(w * d) / 14));
+    let inside = 0, covered = 0, byRoof = 0, bySlab = 0;
+    const roofIds = new Set(), upperIds = new Set();
+    // Height of the nearest overhead element at each sample → the dominant one is the room ceiling
+    // (a double-height hall with a mezzanine keeps its main roof as the ceiling).
+    const heightVotes = new Map();
+    const hit = (list, p) => list.filter(item => p[0] >= item.box.minX && p[0] <= item.box.maxX && p[1] >= item.box.minZ && p[1] <= item.box.maxZ && pointInPolygon(p, item.points));
+    for (let x = box.minX + step / 2; x < box.maxX; x += step) {
+      for (let z = box.minZ + step / 2; z < box.maxZ; z += step) {
+        const p = [x, z];
+        if (!pointInPolygon(p, pts)) continue;
+        inside += 1;
+        const r = hit(roofs, p), u = hit(uppers, p);
+        if (r.length) byRoof += 1;
+        if (u.length) bySlab += 1;
+        if (r.length || u.length) covered += 1;
+        for (const item of r) roofIds.add(item.id);
+        for (const item of u) upperIds.add(item.id);
+        for (const item of [...r, ...u]) {
+          const key = Math.round((item.baseY - elev) * 20) / 20;
+          heightVotes.set(key, (heightVotes.get(key) || 0) + 1);
+        }
+      }
+    }
+    if (!inside) return empty;
+    let ceilingHeight = null, bestVotes = -1;
+    for (const [height, votes] of [...heightVotes].sort((m, n) => m[0] - n[0])) {
+      if (votes > bestVotes) { bestVotes = votes; ceilingHeight = height; }
+    }
+    return {
+      ratio: Number((covered / inside).toFixed(3)),
+      roofRatio: Number((byRoof / inside).toFixed(3)),
+      slabRatio: Number((bySlab / inside).toFixed(3)),
+      ceilingY: ceilingHeight === null ? null : Number((elev + ceilingHeight).toFixed(3)),
+      ceilingHeight,
+      overheadHeights: [...heightVotes.keys()].sort((m, n) => m - n),
+      floorHeight: floorH,
+      roofIds: [...roofIds],
+      upperRoomIds: [...upperIds],
+    };
+  }
+
+  // Architectural summary of a room for editors / AI / export: declared semantics + resolved geometry.
+  function resolveRoomArchitecture(data, room, opts = {}) {
+    const floorHeight = floorHeightIn(data, room?.floorId);
+    const edges = resolveRoomEdges(room, floorHeight);
+    const cover = opts.cover === false ? null : resolveRoomCover(data, room, opts);
+    const counts = { wall: 0, low_wall: 0, railing: 0, open: 0 };
+    for (const edge of edges) counts[edge.type] += 1;
+    return {
+      id: room?.id,
+      spaceType: SPACE_TYPES.includes(room?.spaceType) ? room.spaceType : null,
+      roofCoverage: ROOF_COVERAGES.includes(room?.roofCoverage) ? room.roofCoverage : null,
+      declared: Boolean(room?.spaceType || room?.roofCoverage),
+      floorHeight,
+      wallHeight: resolveRoomWallHeight(room, floorHeight),
+      ceilingHeight: archNum(room?.ceilingHeight) ? room.ceilingHeight : (cover?.ceilingHeight ?? null),
+      ceilingDeclared: archNum(room?.ceilingHeight),
+      edges,
+      edgeCounts: counts,
+      cover,
+    };
+  }
+
+  // Wall pieces left on run a→b after cutting out every door lying on it.
+  function wallSpans(a, b, doors) {
+    const { length, cuts } = doorCuts(a, b, doors);
+    if (length < .15) return [];
+    const ux = (b[0] - a[0]) / length, uz = (b[1] - a[1]) / length;
+    const spans = [];
+    let t = 0;
+    for (const [c1, c2] of cuts) {
+      if (c1 - t > .1) spans.push([t, c1]);
+      t = Math.max(t, c2);
+    }
+    if (length - t > .1) spans.push([t, length]);
+    return spans.map(([s, e]) => [[a[0] + ux * s, a[1] + uz * s], [a[0] + ux * e, a[1] + uz * e]]);
+  }
+
+  // Which direction the stair climbs toward (its "to" end), supporting 8 compass angles (45° steps).
+  // stairs[].bottom wins; otherwise the side touching a room on the target floor; otherwise the long axis.
+  function stairSide(stair, box, roomsByFloor, elevationOf) {
+    const cx = (box.minX + box.maxX) / 2, cz = (box.minZ + box.maxZ) / 2;
+    const makeSide = dir => {
+      const [ux, uz] = DIR8_VEC[dir];
+      const isDiagonal = Math.abs(ux) > 0.1 && Math.abs(uz) > 0.1;
+      const axis = Math.abs(ux) >= Math.abs(uz) ? 'x' : 'z';
+      const sign = axis === 'x' ? (ux >= 0 ? 1 : -1) : (uz >= 0 ? 1 : -1);
+      return { axis, sign, ux, uz, dir, isDiagonal };
+    };
+    if (DIR8_VEC[stair.bottom]) {
+      const climbsUp = elevationOf(stair.toFloorId) >= elevationOf(stair.fromFloorId);
+      return makeSide(climbsUp ? OPPOSITE[stair.bottom] : stair.bottom);
+    }
+    const cardinalProbes = [
+      { dir: 'E', probe: [box.maxX + .6, cz] },
+      { dir: 'W', probe: [box.minX - .6, cz] },
+      { dir: 'N', probe: [cx, box.maxZ + .6] },
+      { dir: 'S', probe: [cx, box.minZ - .6] },
+    ];
+    const touches = (floorId, p) => (roomsByFloor.get(floorId) || []).some(room => pointInPolygon(p, room.points));
+    let bestDir = null, bestScore = 0;
+    for (const item of cardinalProbes) {
+      const score = (touches(stair.toFloorId, item.probe) ? 2 : 0) - (touches(stair.fromFloorId, item.probe) ? 1 : 0);
+      if (score > bestScore) { bestDir = item.dir; bestScore = score; }
+    }
+    return makeSide(bestDir || (box.maxX - box.minX >= box.maxZ - box.minZ ? 'E' : 'N'));
+  }
+
+  // Rotate a stair's rectangular footprint cleanly to align its length with the new 8-direction `bottom`,
+  // preserving center, length, and width without AABB drift.
+  function rotateStairPoints(stair, newBottom, oldBottom = null, overrideLen = null, overrideWid = null) {
+    if (!stair || !Array.isArray(stair.points) || stair.points.length < 3) return null;
+    if (!DIR8_VEC[newBottom]) return null;
+    const pts = stair.points;
+    let cx = 0, cz = 0;
+    for (const p of pts) { cx += p[0]; cz += p[1]; }
+    cx /= pts.length;
+    cz /= pts.length;
+    const prevSide = DIR8_VEC[oldBottom] ? oldBottom : (DIR8_VEC[stair.bottom] ? stair.bottom : null);
+    let len = Number(overrideLen), wid = Number(overrideWid);
+    if (!Number.isFinite(len) || !Number.isFinite(wid) || len <= 0 || wid <= 0) {
+      if (prevSide) {
+        const [oux, ouz] = DIR8_VEC[OPPOSITE[prevSide]];
+        const ovx = -ouz, ovz = oux;
+        let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+        for (const p of pts) {
+          const u = (p[0] - cx) * oux + (p[1] - cz) * ouz;
+          const v = (p[0] - cx) * ovx + (p[1] - cz) * ovz;
+          if (u < uMin) uMin = u;
+          if (u > uMax) uMax = u;
+          if (v < vMin) vMin = v;
+          if (v > vMax) vMax = v;
+        }
+        if (!Number.isFinite(len) || len <= 0) len = Math.max(0.8, uMax - uMin);
+        if (!Number.isFinite(wid) || wid <= 0) wid = Math.max(0.6, vMax - vMin);
+      } else {
+        const b = boxOf(pts);
+        const dx = b.maxX - b.minX, dz = b.maxZ - b.minZ;
+        if (!Number.isFinite(len) || len <= 0) len = Math.max(0.8, Math.max(dx, dz));
+        if (!Number.isFinite(wid) || wid <= 0) wid = Math.max(0.6, Math.min(dx, dz));
+      }
+    }
+    const [nux, nuz] = DIR8_VEC[OPPOSITE[newBottom]];
+    const nvx = -nuz, nvz = nux;
+    const hl = len / 2, hw = wid / 2;
+    const r2 = v => Number(v.toFixed(2));
+    return [
+      [r2(cx - nux * hl - nvx * hw), r2(cz - nuz * hl - nvz * hw)],
+      [r2(cx + nux * hl - nvx * hw), r2(cz + nuz * hl - nvz * hw)],
+      [r2(cx + nux * hl + nvx * hw), r2(cz + nuz * hl + nvz * hw)],
+      [r2(cx - nux * hl + nvx * hw), r2(cz - nuz * hl + nvz * hw)],
+    ];
+  }
+
+  /* Walking distance to the nearest source over a grid of the floor.
+     Walkable = inside a room and not inside a solid object. Moving between two
+     different rooms is only allowed where a door is; inside a room you move freely
+     (8-neighbour Dijkstra). Result rows run north→south (row 0 = bounds.maxZ).
+     dist: -1 = not walkable, Infinity = walkable but no path to any source. */
+  function distanceField({ rooms, doors = [], solids = [], sources = [], bounds, cell }) {
+    const nx = Math.max(1, Math.ceil((bounds.maxX - bounds.minX) / cell));
+    const nz = Math.max(1, Math.ceil((bounds.maxZ - bounds.minZ) / cell));
+    const roomBoxes = rooms.map(room => ({ points: room.points, box: boxOf(room.points) }));
+    const solidBoxes = solids.map(solid => ({ points: solid.points, box: boxOf(solid.points) }));
+    const inside = (list, x, z) => list.findIndex(item => x >= item.box.minX && x <= item.box.maxX && z >= item.box.minZ && z <= item.box.maxZ && pointInPolygon([x, z], item.points));
+    const centre = (i, j) => [bounds.minX + (i + .5) * cell, bounds.maxZ - (j + .5) * cell];
+    const roomAt = new Int32Array(nx * nz).fill(-1);
+    for (let j = 0; j < nz; j++) {
+      for (let i = 0; i < nx; i++) {
+        const [x, z] = centre(i, j);
+        const room = inside(roomBoxes, x, z);
+        if (room >= 0 && inside(solidBoxes, x, z) < 0) roomAt[j * nx + i] = room;
+      }
+    }
+    const reach = Math.max(cell * .8, .35);
+    const viaDoor = (p, q) => {
+      const mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+      return doors.some(door => door.points?.length === 2 && segmentDistance(mid, door.points[0], door.points[1]) <= reach);
+    };
+    const dist = new Float64Array(nx * nz).fill(Infinity);
+    for (let k = 0; k < dist.length; k++) if (roomAt[k] < 0) dist[k] = -1;
+
+    // Binary heap of [distance, index].
+    const heap = [];
+    const push = (d, k) => {
+      heap.push([d, k]);
+      for (let n = heap.length - 1; n > 0;) {
+        const parent = (n - 1) >> 1;
+        if (heap[parent][0] <= heap[n][0]) break;
+        [heap[parent], heap[n]] = [heap[n], heap[parent]];
+        n = parent;
+      }
+    };
+    const pop = () => {
+      const top = heap[0], last = heap.pop();
+      if (heap.length) {
+        heap[0] = last;
+        for (let n = 0; ;) {
+          const l = n * 2 + 1, r = l + 1;
+          let m = n;
+          if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+          if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+          if (m === n) break;
+          [heap[m], heap[n]] = [heap[n], heap[m]];
+          n = m;
+        }
+      }
+      return top;
+    };
+
+    // Seed: every walkable cell inside a source polygon, else the nearest walkable cell.
+    // A source may carry a starting distance `d` (e.g. a stair coming from another floor).
+    const seeded = [];
+    let start = 0;
+    const seed = k => { if (start < dist[k]) { dist[k] = start; push(start, k); } };
+    for (const source of sources) {
+      let any = false;
+      start = source.d || 0;
+      if (source.points?.length >= 3) {
+        const box = boxOf(source.points);
+        for (let j = 0; j < nz; j++) {
+          for (let i = 0; i < nx; i++) {
+            const [x, z] = centre(i, j);
+            if (roomAt[j * nx + i] < 0 || x < box.minX || x > box.maxX || z < box.minZ || z > box.maxZ) continue;
+            if (pointInPolygon([x, z], source.points)) { seed(j * nx + i); any = true; }
+          }
+        }
+      }
+      if (!any) {
+        const target = source.point || (source.points?.length ? [
+          source.points.reduce((sum, p) => sum + p[0], 0) / source.points.length,
+          source.points.reduce((sum, p) => sum + p[1], 0) / source.points.length,
+        ] : null);
+        if (!target) continue;
+        let best = -1, bestD = cell * 4;
+        for (let k = 0; k < dist.length; k++) {
+          if (roomAt[k] < 0) continue;
+          const [x, z] = centre(k % nx, Math.floor(k / nx));
+          const d = Math.hypot(x - target[0], z - target[1]);
+          if (d < bestD) { bestD = d; best = k; }
+        }
+        if (best >= 0) { seed(best); any = true; }
+      }
+      seeded.push(any);
+    }
+
+    const steps = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]];
+    while (heap.length) {
+      const [d, k] = pop();
+      if (d > dist[k]) continue;
+      const i = k % nx, j = Math.floor(k / nx);
+      for (const [di, dj, cost] of steps) {
+        const ni = i + di, nj = j + dj;
+        if (ni < 0 || nj < 0 || ni >= nx || nj >= nz) continue;
+        const n = nj * nx + ni;
+        if (roomAt[n] < 0) continue;
+        if (di && dj && (roomAt[j * nx + ni] < 0 || roomAt[nj * nx + i] < 0)) continue; // no corner cutting
+        if (roomAt[n] !== roomAt[k] && !viaDoor(centre(i, j), centre(ni, nj))) continue;
+        const next = d + cost * cell;
+        if (next < dist[n]) { dist[n] = next; push(next, n); }
+      }
+    }
+    let max = 0, unreachable = 0, walkable = 0;
+    for (const d of dist) {
+      if (d < 0) continue;
+      walkable += 1;
+      if (d === Infinity) unreachable += 1;
+      else if (d > max) max = d;
+    }
+    return { nx, nz, cell, bounds: { minX: bounds.minX, maxX: bounds.minX + nx * cell, minZ: bounds.maxZ - nz * cell, maxZ: bounds.maxZ }, dist, max, walkable, unreachable, seeded };
+  }
+
+  // Smallest reachable distance inside a polygon (else at the cell nearest its centroid).
+  function minInPolygon(field, polygon) {
+    const box = boxOf(polygon);
+    let best = Infinity;
+    for (let j = 0; j < field.nz; j++) {
+      const z = field.bounds.maxZ - (j + .5) * field.cell;
+      if (z < box.minZ || z > box.maxZ) continue;
+      for (let i = 0; i < field.nx; i++) {
+        const x = field.bounds.minX + (i + .5) * field.cell;
+        if (x < box.minX || x > box.maxX || !pointInPolygon([x, z], polygon)) continue;
+        const d = field.dist[j * field.nx + i];
+        if (d >= 0 && d < best) best = d;
+      }
+    }
+    if (best < Infinity) return best;
+    const cx = polygon.reduce((sum, p) => sum + p[0], 0) / polygon.length, cz = polygon.reduce((sum, p) => sum + p[1], 0) / polygon.length;
+    for (let ring = 0; ring <= 4 && best === Infinity; ring++) {
+      for (const [ox, oz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const d = sampleField(field, cx + ox * ring * field.cell, cz + oz * ring * field.cell);
+        if (d !== null && d < best) best = d;
+      }
+    }
+    return best;
+  }
+
+  // Distance at a plan point (nearest cell), or null outside the grid / not walkable.
+  function sampleField(field, x, z) {
+    const i = Math.floor((x - field.bounds.minX) / field.cell), j = Math.floor((field.bounds.maxZ - z) / field.cell);
+    if (i < 0 || j < 0 || i >= field.nx || j >= field.nz) return null;
+    const d = field.dist[j * field.nx + i];
+    return d < 0 ? null : d;
+  }
+
+  /* meta.proximity: which nodes of each rule are connected (same rules as the spec's
+     "邻近规则" section and its Python reference implementation):
+     anchor = footprint centroid at floor elevation + baseHeight + height / 2 (enemies:
+     centre at floor elevation + player height / 2); connected when the 3D distance is
+     ≤ radius and, with lineOfSight, the plan segment crosses no wall of either end's
+     floor (per room edge; open doors cut, closed doors count as wall) and no solid,
+     present non-node object whose vertical range overlaps the anchors' height range.
+     near = pairs within radius × 1.25 that are not connected ('gap' or 'blocked').
+     overrides maps object id → state id and door id → 'open' / 'closed'. */
+  const strictCross = (a, b, c, d) => {
+    const cross = (o, p, q) => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+    const d1 = cross(c, d, a), d2 = cross(c, d, b), d3 = cross(a, b, c), d4 = cross(a, b, d);
+    return ((d1 > EPS && d2 < -EPS) || (d1 < -EPS && d2 > EPS)) && ((d3 > EPS && d4 < -EPS) || (d3 < -EPS && d4 > EPS));
+  };
+
+  function insidePolygon(p, pts) {
+    let inside = false;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
+    }
+    return inside;
+  }
+
+  const segmentHitsPolygon = (a, b, pts) =>
+    pts.some((p, i) => strictCross(a, b, p, pts[(i + 1) % pts.length])) || insidePolygon(a, pts) || insidePolygon(b, pts);
+
+  function proximityWalls(data, overrides) {
+    const floorHeight = new Map((data.floors || []).map(floor => [floor.id, floor.height]));
+    const out = new Map();
+    const add = (floorId, segment) => {
+      if (!out.has(floorId)) out.set(floorId, []);
+      out.get(floorId).push(segment);
+    };
+    for (const room of data.rooms || []) {
+      const floorId = room.floorId;
+      // Same per-edge resolution as the 3D view / walk collision (wallHeight + openEdges + edgeOverrides).
+      const edges = resolveRoomEdges(room, floorHeight.get(floorId) > 0 ? floorHeight.get(floorId) : ARCH_DEFAULTS.fallbackFloorHeight);
+      for (const edge of edges) {
+        if (edge.type === 'open') continue;
+        const { a, b } = edge;
+        const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (length < .15) continue;
+        const ux = (b[0] - a[0]) / length, uz = (b[1] - a[1]) / length;
+        const cuts = [];
+        for (const door of data.doors || []) {
+          if (door.floorId !== floorId || (overrides[door.id] ?? door.initial ?? 'open') !== 'open') continue;
+          const [p, q] = door.points;
+          if ([p, q].some(pt => Math.abs((pt[0] - a[0]) * uz - (pt[1] - a[1]) * ux) > .35)) continue;
+          let [t1, t2] = [p, q].map(pt => (pt[0] - a[0]) * ux + (pt[1] - a[1]) * uz).sort((m, n) => m - n);
+          if (t2 - t1 < (door.width ?? 0)) {
+            const mid = (t1 + t2) / 2;
+            t1 = mid - door.width / 2;
+            t2 = mid + door.width / 2;
+          }
+          if (t2 > 0 && t1 < length) cuts.push([Math.max(0, t1), Math.min(length, t2)]);
+        }
+        let t = 0;
+        for (const [c1, c2] of cuts.sort((m, n) => m[0] - n[0] || m[1] - n[1])) {
+          if (c1 - t > .1) add(floorId, [[a[0] + ux * t, a[1] + uz * t], [a[0] + ux * c1, a[1] + uz * c1]]);
+          t = Math.max(t, c2);
+        }
+        if (length - t > .1) add(floorId, [[a[0] + ux * t, a[1] + uz * t], [b[0], b[1]]]);
+      }
+    }
+    return out;
+  }
+
+  function proximityGraph(data, overrides = {}) {
+    const elevation = new Map((data.floors || []).map(floor => [floor.id, floor.elevation]));
+    const playerHeight = data.meta?.player?.height;
+    const walls = proximityWalls(data, overrides);
+    const round2 = value => Number(value.toFixed(2));
+    return (data.meta?.proximity || []).map(rule => {
+      const kinds = new Set(rule.kinds || []), enemyTypes = new Set(rule.enemyTypes || []);
+      const lineOfSight = rule.lineOfSight ?? true;
+      const nodes = new Map(), blockers = [];
+      for (const object of data.objects || []) {
+        const current = resolveObject(object, overrides, data);
+        if (current.present === false) continue;
+        const floorId = object.kind === 'wall' ? current.floorId ?? object.floorId : object.floorId;
+        const base = elevation.get(floorId) + current.baseHeight;
+        const height = object.kind === 'wall' ? current.height : current.height || defaultHeight(object.kind);
+        const pts = current.points;
+        if (kinds.has(object.kind)) {
+          const anchor = [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length, base + height / 2];
+          nodes.set(object.id, { id: object.id, type: 'object', floorId, anchor });
+        } else if (current.solid === true && (object.kind !== 'wall' || height > 0)) {
+          blockers.push({ id: object.id, pts, bottom: base, top: base + height });
+        }
+      }
+      for (const enemy of data.enemies || []) {
+        if (!enemyTypes.has(enemy.enemyType)) continue;
+        nodes.set(enemy.id, { id: enemy.id, type: 'enemy', floorId: enemy.floorId, anchor: [enemy.center[0], enemy.center[1], elevation.get(enemy.floorId) + playerHeight / 2] });
+      }
+      const ids = [...nodes.keys()].sort();
+      const links = [], near = [];
+      for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) {
+          const A = nodes.get(ids[i]), B = nodes.get(ids[j]);
+          const [pa, pb] = [A.anchor, B.anchor];
+          const distance = Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
+          if (distance > rule.radius * NEAR_FACTOR) continue;
+          const blockedBy = [];
+          if (lineOfSight) {
+            const floors = [...new Set([A.floorId, B.floorId])].sort();
+            if (floors.some(floorId => (walls.get(floorId) || []).some(([s, e]) => strictCross(pa, pb, s, e)))) blockedBy.push('wall');
+            const low = Math.min(pa[2], pb[2]), high = Math.max(pa[2], pb[2]);
+            for (const blocker of blockers) {
+              if (blocker.top > low && blocker.bottom < high && segmentHitsPolygon(pa, pb, blocker.pts)) blockedBy.push(blocker.id);
+            }
+          }
+          const entry = { a: ids[i], b: ids[j], distance: round2(distance) };
+          if (distance <= rule.radius && !blockedBy.length) links.push(entry);
+          else near.push({ ...entry, reason: distance > rule.radius ? 'gap' : 'blocked', blockers: blockedBy });
+        }
+      }
+      return { id: rule.id, name: rule.name, radius: rule.radius, nodes: ids.map(id => nodes.get(id)), links, near };
+    });
+  }
+
+  const round2 = value => Number(value.toFixed(2));
+  const cloneJson = value => JSON.parse(JSON.stringify(value));
+  const polyCenter = pts => [
+    pts.reduce((s, p) => s + p[0], 0) / pts.length,
+    pts.reduce((s, p) => s + p[1], 0) / pts.length,
+  ];
+  const rectPoints = (cx, cz, w, d) => {
+    const x0 = round2(cx - w / 2), x1 = round2(cx + w / 2);
+    const z0 = round2(cz - d / 2), z1 = round2(cz + d / 2);
+    return [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+  };
+  const isAxisRect = pts => {
+    if (!Array.isArray(pts) || pts.length !== 4) return false;
+    const xs = new Set(pts.map(p => round2(p[0])));
+    const zs = new Set(pts.map(p => round2(p[1])));
+    return xs.size === 2 && zs.size === 2;
+  };
+
+  function nearestPointOnSegment(p, a, b) {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const lenSq = dx * dx + dz * dz;
+    const t = lenSq ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / lenSq)) : 0;
+    const proj = [a[0] + t * dx, a[1] + t * dz];
+    return { t, point: proj, dist: Math.hypot(p[0] - proj[0], p[1] - proj[1]), len: Math.sqrt(lenSq) };
+  }
+
+  function segmentPolygonDist(a, b, polygon) {
+    if (pointInPolygon(a, polygon) || pointInPolygon(b, polygon)) return 0;
+    let best = Infinity;
+    for (let i = 0; i < polygon.length; i++) {
+      const p = polygon[i], q = polygon[(i + 1) % polygon.length];
+      if (strictCross(a, b, p, q)) return 0;
+      best = Math.min(best, segmentDistance(a, p, q), segmentDistance(b, p, q), segmentDistance(p, a, b), segmentDistance(q, a, b));
+    }
+    return best;
+  }
+
+  function sharedRoomEdge(ptsA, ptsB, maxGap = .65) {
+    let best = null;
+    for (let i = 0; i < ptsA.length; i++) {
+      const a1 = ptsA[i], a2 = ptsA[(i + 1) % ptsA.length];
+      const lenA = Math.hypot(a2[0] - a1[0], a2[1] - a1[1]);
+      if (lenA < .2) continue;
+      const ux = (a2[0] - a1[0]) / lenA, uz = (a2[1] - a1[1]) / lenA;
+      for (let j = 0; j < ptsB.length; j++) {
+        const b1 = ptsB[j], b2 = ptsB[(j + 1) % ptsB.length];
+        const lenB = Math.hypot(b2[0] - b1[0], b2[1] - b1[1]);
+        if (lenB < .2) continue;
+        const vx = (b2[0] - b1[0]) / lenB, vz = (b2[1] - b1[1]) / lenB;
+        if (Math.abs(ux * vx + uz * vz) < .98) continue; // not collinear
+        const perp1 = Math.abs((b1[0] - a1[0]) * uz - (b1[1] - a1[1]) * ux);
+        const perp2 = Math.abs((b2[0] - a1[0]) * uz - (b2[1] - a1[1]) * ux);
+        if (Math.max(perp1, perp2) > maxGap) continue;
+        const proj = p => (p[0] - a1[0]) * ux + (p[1] - a1[1]) * uz;
+        const s0 = Math.max(0, Math.min(proj(b1), proj(b2)));
+        const s1 = Math.min(lenA, Math.max(proj(b1), proj(b2)));
+        const span = s1 - s0;
+        if (span >= .35 && (!best || span > best.span)) {
+          // Place along the midpoint line between the two parallel edges.
+          const offset = ((b1[0] - a1[0]) * (-uz) + (b1[1] - a1[1]) * ux) * .5;
+          const ptAt = s => [round2(a1[0] + ux * s - uz * offset), round2(a1[1] + uz * s + ux * offset)];
+          best = { span, s0, s1, ux, uz, ptAt };
+        }
+      }
+    }
+    return best;
+  }
+
+  function parseAttach(attach) {
+    if (!attach) return null;
+    if (typeof attach === 'string') {
+      const m = attach.trim().match(/^(northOf|southOf|eastOf|westOf|north|south|east|west|[NSEW])\s*:\s*(.+)$/i);
+      if (!m) return null;
+      const side = m[1][0].toUpperCase();
+      return { to: m[2].trim(), side, align: 'center', gap: 0 };
+    }
+    if (typeof attach === 'object') {
+      const rawSide = String(attach.side || attach.dir || 'E').trim().toUpperCase();
+      const side = ['N', 'S', 'E', 'W'].includes(rawSide[0]) ? rawSide[0] : 'E';
+      return {
+        to: attach.to,
+        side,
+        align: attach.align || 'center',
+        gap: Number.isFinite(attach.gap) ? attach.gap : 0,
+        at: Array.isArray(attach.at) && attach.at.length === 2 ? attach.at : null,
+      };
+    }
+    return null;
+  }
+
+  // Expands relative room definitions (size + attach) and shared-edge doors (between: [a, b])
+  // into standard AI_MAP_SPEC v1 polygons/segments. Standard rooms/doors pass through unchanged.
+  function expandRelativeLayout(input) {
+    if (!input || typeof input !== 'object') return input;
+    const data = cloneJson(input);
+    const rooms = Array.isArray(data.rooms) ? data.rooms : [];
+    const doors = Array.isArray(data.doors) ? data.doors : [];
+    const defaultFloor = data.floors?.[0]?.id;
+    let expandedAny = false;
+
+    const roomById = new Map(rooms.map(r => [r.id, r]));
+    const resolved = new Set(rooms.filter(r => Array.isArray(r.points) && r.points.length >= 3).map(r => r.id));
+
+    for (const room of rooms) {
+      if (!room.floorId && defaultFloor) room.floorId = defaultFloor;
+      if (resolved.has(room.id)) continue;
+      if (!room.status) room.status = 'planned';
+      const w = Number(Array.isArray(room.size) ? room.size[0] : (room.w ?? room.width));
+      const d = Number(Array.isArray(room.size) ? room.size[1] : (room.d ?? room.depth ?? room.height));
+      if (!(w > 0 && d > 0)) continue;
+      const spec = parseAttach(room.attach);
+      if (spec?.at) {
+        room.points = rectPoints(spec.at[0], spec.at[1], w, d);
+        resolved.add(room.id);
+        expandedAny = true;
+      } else if (!spec || !spec.to) {
+        const at = Array.isArray(room.at) && room.at.length === 2 ? room.at : [0, 0];
+        room.points = rectPoints(at[0], at[1], w, d);
+        resolved.add(room.id);
+        expandedAny = true;
+      }
+    }
+
+    const boxOverlap = (A, B) => Math.max(0, Math.min(A.maxX, B.maxX) - Math.max(A.minX, B.minX)) * Math.max(0, Math.min(A.maxZ, B.maxZ) - Math.max(A.minZ, B.minZ));
+    for (let pass = 0; pass < rooms.length; pass++) {
+      let progress = false;
+      for (const room of rooms) {
+        if (resolved.has(room.id)) continue;
+        const w = Number(Array.isArray(room.size) ? room.size[0] : (room.w ?? room.width));
+        const d = Number(Array.isArray(room.size) ? room.size[1] : (room.d ?? room.depth ?? room.height));
+        const spec = parseAttach(room.attach);
+        if (!(w > 0 && d > 0) || !spec?.to) continue;
+        const anchor = roomById.get(spec.to);
+        if (!anchor || !Array.isArray(anchor.points) || anchor.points.length < 3) continue;
+        const b = boxOf(anchor.points);
+        const acx = (b.minX + b.maxX) / 2, acz = (b.minZ + b.maxZ) / 2;
+        let cx = acx, cz = acz;
+        const alignOffset = (span, anchorSpan, mode) => {
+          if (mode === 'start') return -(anchorSpan - span) / 2;
+          if (mode === 'end') return (anchorSpan - span) / 2;
+          return 0;
+        };
+        if (spec.side === 'E') {
+          cx = b.maxX + spec.gap + w / 2;
+          cz = acz + alignOffset(d, b.maxZ - b.minZ, spec.align);
+        } else if (spec.side === 'W') {
+          cx = b.minX - spec.gap - w / 2;
+          cz = acz + alignOffset(d, b.maxZ - b.minZ, spec.align);
+        } else if (spec.side === 'N') {
+          cz = b.maxZ + spec.gap + d / 2;
+          cx = acx + alignOffset(w, b.maxX - b.minX, spec.align);
+        } else {
+          cz = b.minZ - spec.gap - d / 2;
+          cx = acx + alignOffset(w, b.maxX - b.minX, spec.align);
+        }
+        // Push outward along attachment axis if touching an already-placed same-floor room.
+        const dirX = spec.side === 'E' ? 1 : (spec.side === 'W' ? -1 : 0);
+        const dirZ = spec.side === 'N' ? 1 : (spec.side === 'S' ? -1 : 0);
+        for (let step = 0; step < 12; step++) {
+          const candBox = { minX: cx - w / 2, maxX: cx + w / 2, minZ: cz - d / 2, maxZ: cz + d / 2 };
+          const hit = rooms.find(other => other.id !== room.id && other.floorId === room.floorId && Array.isArray(other.points) && other.points.length >= 3 && boxOverlap(candBox, boxOf(other.points)) > .5);
+          if (!hit) break;
+          const hb = boxOf(hit.points);
+          if (dirX > 0) cx = hb.maxX + w / 2;
+          else if (dirX < 0) cx = hb.minX - w / 2;
+          else if (dirZ > 0) cz = hb.maxZ + d / 2;
+          else cz = hb.minZ - d / 2;
+        }
+        room.points = rectPoints(cx, cz, w, d);
+        delete room.size;
+        delete room.attach;
+        resolved.add(room.id);
+        expandedAny = true;
+        progress = true;
+      }
+      if (!progress) break;
+    }
+
+    for (const door of doors) {
+      if (!door.floorId && Array.isArray(door.between) && door.between[0]) door.floorId = roomById.get(door.between[0])?.floorId || defaultFloor;
+      if (!door.floorId && defaultFloor) door.floorId = defaultFloor;
+      if (Array.isArray(door.points) && door.points.length === 2) continue;
+      if (!Array.isArray(door.between) || door.between.length < 2) continue;
+      const roomA = roomById.get(door.between[0]), roomB = roomById.get(door.between[1]);
+      if (!roomA?.points || !roomB?.points) continue;
+      const edge = sharedRoomEdge(roomA.points, roomB.points);
+      if (!edge) continue;
+      const width = Number(door.width) > 0 ? Number(door.width) : 2;
+      door.width = width;
+      const at = Number.isFinite(door.at) ? Math.max(0, Math.min(1, door.at)) : .5;
+      const half = Math.min(width, edge.span) / 2;
+      const midS = Math.max(edge.s0 + half, Math.min(edge.s1 - half, edge.s0 + edge.span * at));
+      door.points = [edge.ptAt(midS - half), edge.ptAt(midS + half)];
+      delete door.between;
+      delete door.at;
+      expandedAny = true;
+    }
+
+    // Windows use the same relative placement: between: [roomA, roomB] (shared edge) or
+    // onEdge: { roomId, edgeIndex } (an exterior facade edge), plus at (0..1) along that edge.
+    for (const win of Array.isArray(data.windows) ? data.windows : []) {
+      const hostId = Array.isArray(win.between) ? win.between[0] : win.onEdge?.roomId;
+      if (!win.floorId && hostId) win.floorId = roomById.get(hostId)?.floorId || defaultFloor;
+      if (!win.floorId && defaultFloor) win.floorId = defaultFloor;
+      if (Array.isArray(win.points) && win.points.length === 2) continue;
+      let edge = null;
+      if (Array.isArray(win.between) && win.between.length >= 2) {
+        const roomA = roomById.get(win.between[0]), roomB = roomById.get(win.between[1]);
+        if (roomA?.points && roomB?.points) edge = sharedRoomEdge(roomA.points, roomB.points);
+      } else if (win.onEdge && Number.isInteger(win.onEdge.edgeIndex)) {
+        const host = roomById.get(win.onEdge.roomId);
+        const pts = host?.points;
+        if (Array.isArray(pts) && pts.length >= 3 && win.onEdge.edgeIndex >= 0 && win.onEdge.edgeIndex < pts.length) {
+          const a = pts[win.onEdge.edgeIndex], b = pts[(win.onEdge.edgeIndex + 1) % pts.length];
+          const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (len > .2) edge = { s0: 0, s1: len, span: len, ptAt: s => [round2(a[0] + (b[0] - a[0]) * s / len), round2(a[1] + (b[1] - a[1]) * s / len)] };
+        }
+      }
+      if (!edge) continue;
+      const width = Number(win.width) > 0 ? Number(win.width) : 1.6;
+      win.width = width;
+      const at = Number.isFinite(win.at) ? Math.max(0, Math.min(1, win.at)) : .5;
+      const half = Math.min(width, edge.span) / 2;
+      const midS = Math.max(edge.s0 + half, Math.min(edge.s1 - half, edge.s0 + edge.span * at));
+      win.points = [edge.ptAt(midS - half), edge.ptAt(midS + half)];
+      delete win.between;
+      delete win.onEdge;
+      delete win.at;
+      expandedAny = true;
+    }
+
+    if (expandedAny && rooms.some(r => Array.isArray(r.points) && r.points.length >= 3)) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const room of rooms) {
+        for (const p of room.points || []) {
+          minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+          minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]);
+        }
+      }
+      if (Number.isFinite(minX)) {
+        if (data.schemaVersion === undefined) data.schemaVersion = 1;
+        data.meta = data.meta || {};
+        if (!data.meta.units) data.meta.units = 'm';
+        const b = data.meta.bounds;
+        if (!b) data.meta.bounds = { minX: round2(minX - 4), maxX: round2(maxX + 4), minZ: round2(minZ - 4), maxZ: round2(maxZ + 4) };
+        else {
+          b.minX = round2(Math.min(b.minX, minX - 2));
+          b.maxX = round2(Math.max(b.maxX, maxX + 2));
+          b.minZ = round2(Math.min(b.minZ, minZ - 2));
+          b.maxZ = round2(Math.max(b.maxZ, maxZ + 2));
+        }
+      }
+    }
+    return data;
+  }
+
+  // Deterministic geometric cleanup for AI-generated drafts:
+  // 1) separates slight accidental axis-aligned room overlaps,
+  // 2) snaps slightly detached doors onto the nearest same-floor room edge,
+  // 3) nudges stateless blocking solid props clear of routes where space allows.
+  function snapAndClearGeometry(input, opts = {}) {
+    const data = cloneJson(input);
+    const fixes = [];
+    const maxNudge = opts.maxNudge ?? 2.5;
+    const doorSnapMax = opts.doorSnapMax ?? 1.25;
+    const rooms = data.rooms || [];
+    const objects = data.objects || [];
+    const enemies = data.enemies || [];
+    const doors = data.doors || [];
+    const routes = data.routes || [];
+    const bounds = data.meta?.bounds;
+
+    // 1. Resolve small accidental overlaps between axis-aligned rectangular rooms.
+    for (let i = 0; i < rooms.length; i++) {
+      for (let j = i + 1; j < rooms.length; j++) {
+        const a = rooms[i], b = rooms[j];
+        if (a.floorId !== b.floorId || !isAxisRect(a.points) || !isAxisRect(b.points)) continue;
+        const A = boxOf(a.points), B = boxOf(b.points);
+        const ox = Math.min(A.maxX, B.maxX) - Math.max(A.minX, B.minX);
+        const oz = Math.min(A.maxZ, B.maxZ) - Math.max(A.minZ, B.minZ);
+        if (ox <= 0 || oz <= 0 || ox * oz <= .5) continue;
+        const areaA = (A.maxX - A.minX) * (A.maxZ - A.minZ), areaB = (B.maxX - B.minX) * (B.maxZ - B.minZ);
+        if (ox * oz > Math.min(areaA, areaB) * .85) continue; // skip intentional nested courtyards
+        const minPen = Math.min(ox, oz);
+        if (minPen > maxNudge) continue;
+        let dx = 0, dz = 0;
+        if (ox <= oz) dx = ((B.minX + B.maxX) >= (A.minX + A.maxX) ? (A.maxX - B.minX) : (A.minX - B.maxX));
+        else dz = ((B.minZ + B.maxZ) >= (A.minZ + A.maxZ) ? (A.maxZ - B.minZ) : (A.minZ - B.maxZ));
+        dx = round2(dx); dz = round2(dz);
+        if (!dx && !dz) continue;
+        const insideOldB = p => p[0] >= B.minX - .05 && p[0] <= B.maxX + .05 && p[1] >= B.minZ - .05 && p[1] <= B.maxZ + .05;
+        b.points = b.points.map(([x, z]) => [round2(x + dx), round2(z + dz)]);
+        for (const obj of objects) {
+          if (obj.floorId === b.floorId && Array.isArray(obj.points) && obj.points.length && insideOldB(polyCenter(obj.points))) {
+            obj.points = obj.points.map(([x, z]) => [round2(x + dx), round2(z + dz)]);
+          }
+        }
+        for (const enemy of enemies) {
+          if (enemy.floorId === b.floorId && (enemy.roomId === b.id || (Array.isArray(enemy.center) && insideOldB(enemy.center)))) {
+            enemy.center = [round2(enemy.center[0] + dx), round2(enemy.center[1] + dz)];
+          }
+        }
+        fixes.push({ kind: 'room-unoverlap', id: b.id, dx, dz });
+      }
+    }
+
+    // 2. Snap detached doors back onto the nearest room boundary edge on the same floor.
+    for (const door of doors) {
+      if (!Array.isArray(door.points) || door.points.length !== 2) continue;
+      const mid = [(door.points[0][0] + door.points[1][0]) / 2, (door.points[0][1] + door.points[1][1]) / 2];
+      let best = null;
+      for (const room of rooms) {
+        if (room.floorId !== door.floorId || !Array.isArray(room.points) || room.points.length < 3) continue;
+        for (let i = 0; i < room.points.length; i++) {
+          const a = room.points[i], b = room.points[(i + 1) % room.points.length];
+          const hit = nearestPointOnSegment(mid, a, b);
+          if (hit.len < .2) continue;
+          if (!best || hit.dist < best.dist) best = { ...hit, a, b };
+        }
+      }
+      if (!best || best.dist <= .02 || best.dist > doorSnapMax) continue;
+      const ux = (best.b[0] - best.a[0]) / best.len, uz = (best.b[1] - best.a[1]) / best.len;
+      const half = Math.min(door.width || 1.2, best.len) / 2;
+      const centerS = Math.max(half, Math.min(best.len - half, best.t * best.len));
+      door.points = [
+        [round2(best.a[0] + ux * (centerS - half)), round2(best.a[1] + uz * (centerS - half))],
+        [round2(best.a[0] + ux * (centerS + half)), round2(best.a[1] + uz * (centerS + half))],
+      ];
+      fixes.push({ kind: 'door-snap', id: door.id, dist: round2(best.dist) });
+    }
+
+    // 3. Push stateless solid blocking objects just clear of routes inside their room.
+    const radius = Number(data.meta?.player?.radius) || 0;
+    const playerHeight = Number(data.meta?.player?.height) || 0;
+    if (radius > 0) {
+      const floorElev = new Map((data.floors || []).map(f => [f.id, Number(f.elevation) || 0]));
+      const inBounds = ([x, z]) => !bounds || (x >= bounds.minX && x <= bounds.maxX && z >= bounds.minZ && z <= bounds.maxZ);
+      for (const object of objects) {
+        if (object.solid !== true || (Array.isArray(object.states) && object.states.length) || !Array.isArray(object.points) || object.points.length < 3) continue;
+        if (playerHeight > 0 && Number(object.baseHeight) >= playerHeight) continue;
+        const objLow = (floorElev.get(object.floorId) || 0) + (Number(object.baseHeight) || 0);
+        const wallHeight = object.kind === 'wall' ? resolveIndependentWallHeight(data, object) : null;
+        if (wallHeight === 0) continue;
+        const objHigh = wallHeight !== null ? objLow + wallHeight : (Number(object.height) > 0 ? objLow + Number(object.height) : Infinity);
+        const hostRoom = rooms.find(r => r.floorId === object.floorId && Array.isArray(r.points) && pointInPolygon(polyCenter(object.points), r.points));
+        const collidingSegs = pts => {
+          const hits = [];
+          for (const route of routes) {
+            if (route.floorId !== object.floorId || !Array.isArray(route.points) || route.points.length < 2) continue;
+            const rLevel = floorElev.get(route.floorId) || 0;
+            const heights = route.points.map(p => (p.length === 3 ? p[2] : rLevel));
+            for (let i = 1; i < route.points.length; i++) {
+              const segLow = Math.min(heights[i - 1], heights[i]);
+              const segHigh = Math.max(heights[i - 1], heights[i]) + playerHeight;
+              if (segHigh <= objLow || segLow >= objHigh) continue;
+              const d = segmentPolygonDist(route.points[i - 1], route.points[i], pts);
+              if (d < radius - 1e-6) hits.push({ routeId: route.id, a: route.points[i - 1], b: route.points[i], d });
+            }
+          }
+          return hits;
+        };
+        const isLegalPos = pts => pts.every(inBounds) && (!hostRoom || pts.every(p => pointInPolygon(p, hostRoom.points)));
+        const initialHits = collidingSegs(object.points);
+        if (initialHits.length) {
+          const hit = initialHits[0];
+          const rx = hit.b[0] - hit.a[0], rz = hit.b[1] - hit.a[1];
+          const rl = Math.hypot(rx, rz) || 1;
+          const px = -rz / rl, pz = rx / rl;
+          const targetClear = radius + .16;
+          const projs = object.points.map(([x, z]) => (x - hit.a[0]) * px + (z - hit.a[1]) * pz);
+          const minS = Math.min(...projs), maxS = Math.max(...projs);
+          const pushPos = targetClear - minS;
+          const pushNeg = targetClear + maxS;
+          const cands = [
+            { dx: round2(px * pushPos), dz: round2(pz * pushPos) },
+            { dx: round2(-px * pushNeg), dz: round2(-pz * pushNeg) },
+          ];
+          let chosen = cands
+            .map(c => ({ ...c, dist: Math.hypot(c.dx, c.dz), moved: object.points.map(([x, z]) => [round2(x + c.dx), round2(z + c.dz)]) }))
+            .filter(c => isLegalPos(c.moved) && collidingSegs(c.moved).length === 0)
+            .sort((a, b) => a.dist - b.dist)[0] || null;
+          if (!chosen) {
+            // Fall back to a deterministic minimum-displacement grid search when multiple route segments corner the object.
+            const maxR = Math.max(maxNudge, 3.0);
+            const grid = [];
+            for (let gdx = -maxR; gdx <= maxR + 1e-6; gdx += 0.4) {
+              for (let gdz = -maxR; gdz <= maxR + 1e-6; gdz += 0.4) {
+                const dist = Math.hypot(gdx, gdz);
+                if (dist > 0.1 && dist <= maxR) grid.push({ dx: round2(gdx), dz: round2(gdz), dist });
+              }
+            }
+            grid.sort((a, b) => a.dist - b.dist);
+            for (const g of grid) {
+              const moved = object.points.map(([x, z]) => [round2(x + g.dx), round2(z + g.dz)]);
+              if (isLegalPos(moved) && collidingSegs(moved).length === 0) {
+                chosen = { ...g, moved };
+                break;
+              }
+            }
+          }
+          if (chosen) {
+            object.points = chosen.moved;
+            fixes.push({ kind: 'route-clear', id: object.id, routeId: hit.routeId, dx: chosen.dx, dz: chosen.dz });
+          } else {
+            // Partial fallback along a single normal if full clearance doesn't exist within maxNudge.
+            const partial = cands
+              .map(c => ({ ...c, dist: Math.hypot(c.dx, c.dz), moved: object.points.map(([x, z]) => [round2(x + c.dx), round2(z + c.dz)]) }))
+              .filter(c => isLegalPos(c.moved) && segmentPolygonDist(hit.a, hit.b, c.moved) >= radius)
+              .sort((a, b) => collidingSegs(a.moved).length - collidingSegs(b.moved).length || a.dist - b.dist)[0];
+            if (partial) {
+              object.points = partial.moved;
+              fixes.push({ kind: 'route-clear', id: object.id, routeId: hit.routeId, dx: partial.dx, dz: partial.dz });
+            }
+          }
+        }
+      }
+    }
+    return { data, fixes };
+  }
+
+  // Ensures meta.bounds encloses all geometric coordinates in data with optional padding.
+  function ensureBoundsCover(data, pad = 2) {
+    if (!data?.meta?.bounds) return data;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    const visitPt = p => {
+      if (!Array.isArray(p) || p.length < 2 || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) return;
+      minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+      minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]);
+    };
+    for (const key of ['rooms', 'objects', 'doors', 'windows', 'routes', 'stairs', 'water']) {
+      for (const item of data[key] || []) (item.points || []).forEach(visitPt);
+    }
+    for (const enemy of data.enemies || []) visitPt(enemy.center);
+    for (const note of data.reviewNotes || []) visitPt(note.at);
+    if (!Number.isFinite(minX)) return data;
+    const b = data.meta.bounds;
+    if (minX < b.minX) b.minX = round2(minX - pad);
+    if (maxX > b.maxX) b.maxX = round2(maxX + pad);
+    if (minZ < b.minZ) b.minZ = round2(minZ - pad);
+    if (maxZ > b.maxZ) b.maxZ = round2(maxZ + pad);
+    return data;
+  }
+
+  // Applies a partial AI patch ({ patch: {...} } or bare { upsertRooms, ... }) onto baseData.
+  function isPlainObject(v) {
+    return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+  }
+
+  // Deep field-level merge for entities: unmentioned fields stay intact, explicit `null` or `_unset` deletes fields,
+  // nested plain objects (triggerConfig, movable, player, climb, jump, designIntent) merge recursively, arrays replace atomically when provided.
+  function mergeEntityFields(existing, incoming, { replace = false } = {}) {
+    if (!isPlainObject(incoming)) return incoming;
+    const forceReplace = replace || incoming._replace === true;
+    const unsetList = Array.isArray(incoming._unset) ? incoming._unset : [];
+    const base = (!forceReplace && isPlainObject(existing)) ? cloneJson(existing) : {};
+    for (const [k, v] of Object.entries(incoming)) {
+      if (k === '_replace' || k === '_unset') continue;
+      if (v === undefined) continue;
+      if (v === null) {
+        delete base[k];
+      } else if (!forceReplace && isPlainObject(v) && isPlainObject(base[k])) {
+        base[k] = mergeEntityFields(base[k], v, { replace: false });
+      } else {
+        base[k] = cloneJson(v);
+      }
+    }
+    for (const key of unsetList) {
+      if (typeof key === 'string' && key) delete base[key];
+    }
+    if (!forceReplace) {
+      // If caller supplies relative layout keys (between/attach/size/at[]/inRoom) without explicit points,
+      // drop stale cached points so resolveRelativeMap recomputes exact geometry cleanly.
+      const hasRelPoly = !('points' in incoming) && (
+        incoming.between !== undefined ||
+        incoming.attach !== undefined ||
+        incoming.size !== undefined ||
+        Array.isArray(incoming.at) ||
+        incoming.inRoom !== undefined
+      );
+      if (hasRelPoly) delete base.points;
+      const hasRelCenter = !('center' in incoming) && (incoming.anchor !== undefined || incoming.offset !== undefined);
+      if (hasRelCenter) delete base.center;
+    }
+    return base;
+  }
+
+  function applyAiPatch(baseData, payload, opts = {}) {
+    const patch = payload?.patch && typeof payload.patch === 'object' ? payload.patch : payload;
+    const next = cloneJson(baseData);
+    const defaultReplace = opts.mergeMode === 'replace' || patch.mergeMode === 'replace';
+    const replaceIds = new Set(Array.isArray(patch.replaceIds) ? patch.replaceIds : []);
+    const changeLog = [];
+
+    if (isPlainObject(patch.meta)) {
+      const metaReplace = defaultReplace && patch.meta._replace === true;
+      next.meta = mergeEntityFields(next.meta || {}, patch.meta, { replace: metaReplace });
+      changeLog.push({ op: metaReplace ? 'replace' : 'merge', collection: 'meta', id: 'meta', fields: Object.keys(patch.meta).filter(k => !k.startsWith('_')) });
+    }
+    if (Array.isArray(patch.floors)) {
+      next.floors = cloneJson(patch.floors);
+      changeLog.push({ op: 'replace_collection', collection: 'floors', id: '*', fields: ['floors'] });
+    } else if (Array.isArray(patch.upsertFloors) || Array.isArray(patch.replaceFloors)) {
+      const fl = Array.isArray(next.floors) ? [...next.floors] : [];
+      const fIdx = new Map(fl.map((item, idx) => [item.id, idx]));
+      const applyFloorItems = (items, forceRep) => {
+        for (const item of items || []) {
+          if (item?.id && fIdx.has(item.id)) {
+            const rep = forceRep || defaultReplace || replaceIds.has(item.id) || item._replace === true;
+            fl[fIdx.get(item.id)] = mergeEntityFields(fl[fIdx.get(item.id)], item, { replace: rep });
+            changeLog.push({ op: rep ? 'replace' : 'merge', collection: 'floors', id: item.id, fields: Object.keys(item).filter(k => !k.startsWith('_')) });
+          } else if (item) {
+            fl.push(mergeEntityFields({}, item, { replace: true }));
+            if (item.id) fIdx.set(item.id, fl.length - 1);
+            changeLog.push({ op: 'create', collection: 'floors', id: item.id || null, fields: Object.keys(item).filter(k => !k.startsWith('_')) });
+          }
+        }
+      };
+      applyFloorItems(patch.upsertFloors, false);
+      applyFloorItems(patch.replaceFloors, true);
+      fl.sort((a, b) => (a.elevation ?? 0) - (b.elevation ?? 0));
+      next.floors = fl;
+    }
+    const remove = new Set(Array.isArray(patch.removeIds) ? patch.removeIds : []);
+    if (remove.size) {
+      for (const rid of remove) changeLog.push({ op: 'remove', collection: '*', id: rid, fields: [] });
+    }
+    // Cascade room deletions to enemies bound to deleted rooms so patch never leaves orphan enemy-room-unknown errors.
+    if (remove.size && Array.isArray(next.enemies)) {
+      for (const e of next.enemies) {
+        if (remove.has(e.roomId)) remove.add(e.id);
+      }
+    }
+    const collections = [
+      ['rooms', patch.upsertRooms || patch.rooms, patch.replaceRooms],
+      ['objects', patch.upsertObjects || patch.objects, patch.replaceObjects],
+      ['enemies', patch.upsertEnemies || patch.enemies, patch.replaceEnemies],
+      ['doors', patch.upsertDoors || patch.doors, patch.replaceDoors],
+      ['windows', patch.upsertWindows || patch.windows, patch.replaceWindows],
+      ['routes', patch.upsertRoutes || patch.routes, patch.replaceRoutes],
+      ['stairs', patch.upsertStairs || patch.stairs, patch.replaceStairs],
+      ['water', patch.upsertWater || patch.water, patch.replaceWater],
+      ['links', patch.upsertLinks || patch.links, patch.replaceLinks],
+      ['events', patch.upsertEvents || patch.events, patch.replaceEvents],
+    ];
+    for (const [key, updates, replacements] of collections) {
+      const hadKey = Array.isArray(next[key]) || Array.isArray(updates) || Array.isArray(replacements);
+      if (!hadKey) continue;
+      const list = Array.isArray(next[key]) ? next[key].filter(item => !remove.has(item.id)) : [];
+      const byId = new Map(list.map((item, idx) => [item.id, idx]));
+      const applyList = (items, forceRep) => {
+        if (!Array.isArray(items)) return;
+        for (const item of items) {
+          if (!item) continue;
+          if (item.id && byId.has(item.id)) {
+            const rep = forceRep || defaultReplace || replaceIds.has(item.id) || item._replace === true;
+            list[byId.get(item.id)] = mergeEntityFields(list[byId.get(item.id)], item, { replace: rep });
+            changeLog.push({ op: rep ? 'replace' : 'merge', collection: key, id: item.id, fields: Object.keys(item).filter(k => !k.startsWith('_')) });
+          } else {
+            const cleanItem = mergeEntityFields({}, item, { replace: true });
+            list.push(cleanItem);
+            if (cleanItem?.id) byId.set(cleanItem.id, list.length - 1);
+            changeLog.push({ op: 'create', collection: key, id: cleanItem?.id || null, fields: Object.keys(item).filter(k => !k.startsWith('_')) });
+          }
+        }
+      };
+      applyList(updates, false);
+      applyList(replacements, true);
+      next[key] = list;
+    }
+    // Keep links, events & reviewNotes referentially intact after removeIds deletions.
+    if (remove.size && Array.isArray(next.links)) {
+      next.links = next.links
+        .filter(link => !remove.has(link.id))
+        .map(link => ({
+          ...link,
+          from: Array.isArray(link.from) ? link.from.filter(id => !remove.has(id)) : [],
+          to: Array.isArray(link.to) ? link.to.filter(t => t && !remove.has(t.id)) : [],
+        }))
+        .filter(link => link.from.length && link.to.length);
+    }
+    if (remove.size && Array.isArray(next.events)) {
+      next.events = next.events
+        .filter(ev => !remove.has(ev.id))
+        .map(ev => ({
+          ...ev,
+          from: Array.isArray(ev.from) ? ev.from.filter(id => !remove.has(id)) : [],
+          actions: Array.isArray(ev.actions)
+            ? ev.actions.filter(a => a && !remove.has(a.targetId) && !remove.has(a.toRoomId) && !remove.has(a.roomId))
+            : [],
+        }))
+        .filter(ev => ev.from.length && ev.actions.length);
+    }
+    if (remove.size && Array.isArray(next.reviewNotes)) {
+      next.reviewNotes = next.reviewNotes.filter(note => !remove.has(note.id) && (!note.targetId || !remove.has(note.targetId)));
+    }
+    const expanded = ensureBoundsCover(expandRelativeLayout(next));
+    const res = opts.autoSnap === false ? { data: expanded, fixes: [] } : snapAndClearGeometry(expanded, opts);
+    return { ...res, changeLog };
+  }
+
+  // Builds a minimal neighborhood slice + issues + reviewNotes + active designIntent + nearby links/events for focused AI edits.
+  function buildAiEditContext(data, { selectedId = null, notes = [], validation = null, hops = 2 } = {}) {
+    const clampedHops = Number.isInteger(hops) ? Math.max(1, Math.min(4, hops)) : 2;
+    const rooms = data?.rooms || [];
+    const roomById = new Map(rooms.map(r => [r.id, r]));
+    const adj = new Map(rooms.map(r => [r.id, new Set()]));
+    const boxes = new Map(rooms.filter(r => r.points?.length >= 3).map(r => [r.id, boxOf(r.points)]));
+    for (let i = 0; i < rooms.length; i++) {
+      for (let j = i + 1; j < rooms.length; j++) {
+        const a = rooms[i], b = rooms[j];
+        if (a.floorId !== b.floorId) continue;
+        const A = boxes.get(a.id), B = boxes.get(b.id);
+        if (!A || !B) continue;
+        const near = Math.min(A.maxX, B.maxX) >= Math.max(A.minX, B.minX) - 1.2 && Math.min(A.maxZ, B.maxZ) >= Math.max(A.minZ, B.minZ) - 1.2;
+        if (near) { adj.get(a.id).add(b.id); adj.get(b.id).add(a.id); }
+      }
+    }
+    const roomContaining = (floorId, pt) => rooms.find(r => (!floorId || r.floorId === floorId) && Array.isArray(r.points) && pointInPolygon(pt, r.points))?.id || null;
+    const seeds = new Set();
+    const resolveToRoom = (id, depth = 0) => {
+      if (!id || depth > 2) return;
+      if (roomById.has(id)) { seeds.add(id); return; }
+      const obj = (data.objects || []).find(o => o.id === id);
+      if (obj?.points?.length) { const r = roomContaining(obj.floorId, polyCenter(obj.points)); if (r) seeds.add(r); return; }
+      const enemy = (data.enemies || []).find(e => e.id === id);
+      if (enemy?.roomId) { seeds.add(enemy.roomId); return; }
+      const door = (data.doors || []).find(d => d.id === id);
+      if (door?.points?.length === 2) {
+        const mid = [(door.points[0][0] + door.points[1][0]) / 2, (door.points[0][1] + door.points[1][1]) / 2];
+        for (const r of rooms) {
+          if (r.floorId !== door.floorId || !r.points?.length) continue;
+          if (r.points.some((p, i) => segmentDistance(mid, p, r.points[(i + 1) % r.points.length]) <= .8)) seeds.add(r.id);
+        }
+        return;
+      }
+      const stair = (data.stairs || []).find(st => st.id === id);
+      if (stair?.points?.length) {
+        const c = polyCenter(stair.points);
+        const r1 = roomContaining(stair.fromFloorId, c); if (r1) seeds.add(r1);
+        const r2 = roomContaining(stair.toFloorId, c); if (r2) seeds.add(r2);
+        return;
+      }
+      const link = (data.links || []).find(l => l.id === id);
+      if (link) {
+        (link.from || []).forEach(fid => resolveToRoom(fid, depth + 1));
+        (link.to || []).forEach(t => resolveToRoom(t?.id, depth + 1));
+        return;
+      }
+      const ev = (data.events || []).find(e => e.id === id);
+      if (ev) {
+        (ev.from || []).forEach(fid => resolveToRoom(fid, depth + 1));
+        (ev.actions || []).forEach(a => {
+          resolveToRoom(a?.targetId, depth + 1);
+          resolveToRoom(a?.toRoomId, depth + 1);
+          resolveToRoom(a?.roomId, depth + 1);
+        });
+      }
+    };
+    resolveToRoom(selectedId);
+    for (const note of notes) {
+      if (note.targetId) resolveToRoom(note.targetId);
+      else if (Array.isArray(note.at)) { const r = roomContaining(note.floorId, note.at); if (r) seeds.add(r); }
+    }
+    const spatialWarnCodes = new Set(['door-off-boundary', 'room-overlap', 'route-clearance', 'door-narrow']);
+    const issues = [
+      ...(validation?.errors || []).map(e => ({ level: 'error', code: e.code, id: e.id || null, msg: e.msg })),
+      ...(validation?.warnings || []).filter(w => spatialWarnCodes.has(w.code) || (selectedId && w.id === selectedId)).map(w => ({ level: 'warning', code: w.code, id: w.id || null, msg: w.msg })),
+    ];
+    for (const issue of issues) resolveToRoom(issue.id);
+    if (!seeds.size && rooms[0]) seeds.add(rooms[0].id);
+
+    const keep = new Set(seeds);
+    let frontier = [...seeds];
+    for (let h = 0; h < clampedHops && frontier.length; h++) {
+      const next = [];
+      for (const id of frontier) {
+        for (const nb of adj.get(id) || []) if (!keep.has(nb)) { keep.add(nb); next.push(nb); }
+      }
+      frontier = next;
+    }
+    const keptRooms = rooms.filter(r => keep.has(r.id));
+    const keptBoxes = keptRooms.map(r => ({ id: r.id, floorId: r.floorId, box: boxes.get(r.id) }));
+    const nearKept = (floorId, pt) => keptBoxes.some(k => (!floorId || k.floorId === floorId) && k.box && pt[0] >= k.box.minX - 1 && pt[0] <= k.box.maxX + 1 && pt[1] >= k.box.minZ - 1 && pt[1] <= k.box.maxZ + 1);
+    const keptDoors = (data.doors || []).filter(d => d.points?.length === 2 && nearKept(d.floorId, [(d.points[0][0] + d.points[1][0]) / 2, (d.points[0][1] + d.points[1][1]) / 2]));
+    const keptObjects = (data.objects || []).filter(o => o.points?.length && nearKept(o.floorId, polyCenter(o.points)));
+    const keptEnemies = (data.enemies || []).filter(e => keep.has(e.roomId));
+    const keptStairs = (data.stairs || []).filter(st => st.points?.length && (nearKept(st.fromFloorId, polyCenter(st.points)) || nearKept(st.toFloorId, polyCenter(st.points))));
+    const keptWater = (data.water || []).filter(w => w.points?.length && nearKept(w.floorId, polyCenter(w.points)));
+    const keptWindows = (data.windows || []).filter(w => w.points?.length === 2 && nearKept(w.floorId, [(w.points[0][0] + w.points[1][0]) / 2, (w.points[0][1] + w.points[1][1]) / 2]));
+    const keptEntityIds = new Set([
+      ...keptRooms.map(x => x.id),
+      ...keptDoors.map(x => x.id),
+      ...keptObjects.map(x => x.id),
+      ...keptEnemies.map(x => x.id),
+    ]);
+    const keptLinks = (data.links || []).filter(l =>
+      (l.id === selectedId) ||
+      (Array.isArray(l.from) && l.from.some(id => keptEntityIds.has(id))) ||
+      (Array.isArray(l.to) && l.to.some(t => keptEntityIds.has(t?.id)))
+    );
+    const keptEvents = (data.events || []).filter(ev =>
+      (ev.id === selectedId) ||
+      (Array.isArray(ev.from) && ev.from.some(id => keptEntityIds.has(id))) ||
+      (Array.isArray(ev.actions) && ev.actions.some(a => keptEntityIds.has(a?.targetId) || keptEntityIds.has(a?.toRoomId) || keptEntityIds.has(a?.roomId)))
+    );
+
+    return {
+      focusRoomIds: [...seeds],
+      neighborRoomIds: [...keep].filter(id => !seeds.has(id)),
+      hops: clampedHops,
+      designIntent: data.meta?.designIntent || null,
+      issues,
+      notes,
+      contextData: {
+        schemaVersion: data.schemaVersion,
+        meta: {
+          title: data.meta?.title,
+          bounds: data.meta?.bounds,
+          player: data.meta?.player,
+          ...(data.meta?.designIntent ? { designIntent: data.meta.designIntent } : {}),
+        },
+        floors: data.floors || [],
+        rooms: keptRooms,
+        doors: keptDoors,
+        objects: keptObjects,
+        enemies: keptEnemies,
+        routes: (data.routes || []).filter(rt => rt.points?.some(p => nearKept(rt.floorId, p))),
+        stairs: keptStairs,
+        ...(keptWater.length ? { water: keptWater } : {}),
+        ...(keptWindows.length ? { windows: keptWindows } : {}),
+        ...(keptLinks.length ? { links: keptLinks } : {}),
+        ...(keptEvents.length ? { events: keptEvents } : {}),
+      },
+      proximity: proximityGraph(data),
+    };
+  }
+
+  /* Deterministic UE5 whitebox build package derived from AI_MAP_SPEC v1 data
+     and AI_GUIDE.md Section 12 conventions (cm, X=z*100 North, Y=x*100 East,
+     Z=elevation*100 Up, North=+X=Yaw 0 deg, East=+Y=Yaw 90 deg). Keeps UE scripts
+     free of geometry recomputation so in-engine layout hallucinations cannot occur. */
+  function buildUeWhiteboxSpec(data) {
+    const clean = cloneJson(data || {});
+    const floors = clean.floors || [];
+    const floorMap = new Map(floors.map(f => [f.id, f]));
+    const elevationOf = id => (Number.isFinite(floorMap.get(id)?.elevation) ? floorMap.get(id).elevation : 0);
+    const toCm = v => round2(v * 100);
+    const toUePlan = p => [toCm(p[1]), toCm(p[0])];
+    const toUePos = (x, z, y = 0) => [toCm(z), toCm(x), toCm(y)];
+    const toUeYaw = (dx, dz) => Number((Math.atan2(dx, dz) * 180 / Math.PI).toFixed(2));
+    const ueBox = (box, bottomM, heightM) => ({
+      centerCm: [toCm((box.minZ + box.maxZ) / 2), toCm((box.minX + box.maxX) / 2), toCm(bottomM + heightM / 2)],
+      sizeCm: [toCm(box.maxZ - box.minZ), toCm(box.maxX - box.minX), toCm(heightM)],
+    });
+
+    const rooms = (clean.rooms || []).filter(r => r.points?.length >= 3);
+    const roomsByFloor = new Map();
+    for (const room of rooms) {
+      if (!roomsByFloor.has(room.floorId)) roomsByFloor.set(room.floorId, []);
+      roomsByFloor.get(room.floorId).push(room);
+    }
+
+    const stairs = [];
+    const stairHoles = [];
+    const missingStairBottom = [];
+    for (const stair of clean.stairs || []) {
+      const box = stair.points?.length ? boxOf(stair.points) : null;
+      if (!box) continue;
+      const hasBottom = Boolean(DIR8_VEC[stair.bottom]);
+      if (!hasBottom) missingStairBottom.push(stair.id);
+      const fromElev = elevationOf(stair.fromFloorId);
+      const toElev = elevationOf(stair.toFloorId);
+      const upperFloorId = toElev >= fromElev ? stair.toFloorId : stair.fromFloorId;
+      const lowFloorId = toElev >= fromElev ? stair.fromFloorId : stair.toFloorId;
+      const stairMid = [(box.minX + box.maxX) / 2, (box.minZ + box.maxZ) / 2];
+      for (const room of roomsByFloor.get(upperFloorId) || []) {
+        if (pointInPolygon(stairMid, room.points)) {
+          stairHoles.push({
+            stairId: stair.id,
+            sourceType: 'stairs',
+            roomId: room.id,
+            floorId: upperFloorId,
+            polygonCm: stair.points.map(toUePlan),
+            boxCm: ueBox(box, elevationOf(upperFloorId) - .2, .2),
+          });
+        }
+      }
+      const ramp = resolveStairRamp(stair, roomsByFloor, elevationOf);
+      const steps = Math.max(3, Math.min(20, Math.round(Math.abs(toElev - fromElev) / .18)));
+      const depth = (ramp ? ramp.length : Math.max(0.2, box.maxX - box.minX)) / steps;
+      const across = ramp ? ramp.width : Math.max(0.2, box.maxZ - box.minZ);
+      const base = Math.min(fromElev, toElev);
+      const high = Math.max(fromElev, toElev);
+      const yawDeg = ramp ? Number(((ramp.yawRad * 180) / Math.PI).toFixed(2)) : 0;
+      const stepItems = [];
+      for (let idx = 0; idx < steps; idx++) {
+        const top = base + (high - base) * (idx + 1) / steps;
+        const h = Math.max(.05, top - base);
+        const du = ramp ? (-ramp.halfLen + (idx + .5) * depth) : 0;
+        const [planX, planZ] = ramp ? ramp.ptLocal(du, 0) : stairMid;
+        // Local UE X corresponds to plan Z, local UE Y corresponds to plan X.
+        const isDiag = Boolean(ramp?.isDiagonal);
+        const sizeXCm = toCm(isDiag ? across : (ramp?.axis === 'x' ? across : depth));
+        const sizeYCm = toCm(isDiag ? depth : (ramp?.axis === 'x' ? depth : across));
+        const stepId = `${stair.id}__${String(idx + 1).padStart(2, '0')}`;
+        stepItems.push({
+          actorName: stepId,
+          folder: `Map/${lowFloorId}/Stairs`,
+          centerCm: [toCm(planZ), toCm(planX), toCm(base + h / 2)],
+          sizeCm: [sizeXCm, sizeYCm, toCm(h)],
+          yawDeg: isDiag ? yawDeg : 0,
+          collision: true,
+          tags: [`id:${stair.id}`, 'type:stairs', `floor:${lowFloorId}`, `step:${idx + 1}`],
+        });
+      }
+      stairs.push({
+        id: stair.id,
+        fromFloorId: stair.fromFloorId,
+        toFloorId: stair.toFloorId,
+        bottom: stair.bottom || null,
+        missingBottom: !hasBottom,
+        steps: stepItems,
+      });
+    }
+    for (const obj of clean.objects || []) {
+      if (obj.kind !== 'ladder') continue;
+      const lad = resolveLadderGeometry(clean, obj);
+      if (!lad || !lad.hasOpening || !lad.openingPoints) continue;
+      for (const room of roomsByFloor.get(lad.upperFloorId) || []) {
+        if (pointInPolygon(lad.openingCenter, room.points)) {
+          stairHoles.push({
+            stairId: obj.id,
+            sourceType: 'ladder',
+            roomId: room.id,
+            floorId: lad.upperFloorId,
+            polygonCm: lad.openingPoints.map(toUePlan),
+            boxCm: ueBox(lad.openingBox, elevationOf(lad.upperFloorId) - .2, .2),
+          });
+        }
+      }
+    }
+
+    const nonRectRooms = [];
+    const floorSlabs = rooms.map(room => {
+      const elev = elevationOf(room.floorId);
+      const rect = isAxisRect(room.points);
+      if (!rect) nonRectRooms.push(room.id);
+      const box = boxOf(room.points);
+      const arch = resolveRoomArchitecture(clean, room, { cover: false });
+      return {
+        id: room.id,
+        name: room.name || room.id,
+        actorName: `${room.id}__floor`,
+        folder: `Map/${room.floorId}/Rooms`,
+        floorId: room.floorId,
+        kind: room.kind || 'room',
+        color: room.color || '#e7dcc5',
+        isRect: rect,
+        topZCm: toCm(elev),
+        thicknessCm: 20,
+        spaceType: arch.spaceType,
+        roofCoverage: arch.roofCoverage,
+        wallHeightCm: toCm(arch.wallHeight),
+        ceilingHeightCm: Number.isFinite(room.ceilingHeight) ? toCm(room.ceilingHeight) : null,
+        edges: arch.edges.map(edge => ({ edgeIndex: edge.index, type: edge.type, heightCm: toCm(edge.height) })),
+        polygonCm: room.points.map(toUePlan),
+        boxCm: ueBox(box, elev - .2, .2),
+        tags: [`id:${room.id}`, 'type:room', `floor:${room.floorId}`, ...(arch.spaceType ? [`space:${arch.spaceType}`] : []), ...(arch.roofCoverage ? [`roof:${arch.roofCoverage}`] : [])],
+      };
+    });
+
+    const walls = [];
+    const lintels = [];
+    const doors = [];
+    const windows = [];
+    const lintelDone = new Set();
+    for (const floor of floors) {
+      const floorId = floor.id;
+      const elev = elevationOf(floorId);
+      const floorDoors = (clean.doors || []).filter(d => d.floorId === floorId && d.points?.length === 2);
+      // Unified layout: same runs / heights / door + window cuts as the 3D view and walk collision.
+      const layout = buildWallLayout(clean, floorId, { rooms: roomsByFloor.get(floorId) || [], doors: floorDoors });
+      const floorSegments = [];
+      for (const piece of layout.pieces) {
+        const run = layout.runs[piece.runIndex];
+        let angle = Math.atan2(run.b[1] - run.a[1], run.b[0] - run.a[0]);
+        if (angle < 0) angle += Math.PI;
+        const ux = Math.cos(angle), uz = Math.sin(angle);
+        const offset = -run.a[0] * uz + run.a[1] * ux;
+        const { p, q } = piece;
+        const dx = q[0] - p[0], dz = q[1] - p[1];
+        if (piece.part === 'lintel') {
+          const key = `${piece.doorId}|${p.join(',')}`;
+          if (lintelDone.has(key)) continue;
+          lintelDone.add(key);
+          const lintelId = lintels.some(item => item.doorId === piece.doorId) ? `${piece.doorId}__lintel_${lintels.filter(item => item.doorId === piece.doorId).length + 1}` : `${piece.doorId}__lintel`;
+          lintels.push({
+            id: lintelId,
+            doorId: piece.doorId,
+            actorName: lintelId,
+            folder: `Map/${floorId}/Walls`,
+            floorId,
+            centerCm: toUePos((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, elev + (piece.bottom + piece.top) / 2),
+            sizeCm: [toCm(Math.hypot(dx, dz)), 20, toCm(piece.top - piece.bottom)],
+            yawDeg: toUeYaw(dx, dz),
+            collision: true,
+            tags: [`id:${piece.doorId}`, 'type:door', `floor:${floorId}`, 'part:lintel'],
+          });
+          continue;
+        }
+        const tStart = Math.min(p[0] * ux + p[1] * uz, q[0] * ux + q[1] * uz);
+        floorSegments.push({ angle, offset, tStart, p, q, dx, dz, bottom: piece.bottom, top: piece.top, part: piece.part, wallType: piece.type, windowId: piece.windowId || null });
+      }
+      floorSegments.sort((a, b) => (a.angle - b.angle) || (a.offset - b.offset) || (a.tStart - b.tStart) || (a.bottom - b.bottom));
+      floorSegments.forEach((seg, idx) => {
+        const actorName = `wall__${floorId}__${String(idx + 1).padStart(3, '0')}`;
+        walls.push({
+          actorName,
+          folder: `Map/${floorId}/Walls`,
+          floorId,
+          wallType: seg.wallType,
+          part: seg.part,
+          centerCm: toUePos((seg.p[0] + seg.q[0]) / 2, (seg.p[1] + seg.q[1]) / 2, elev + (seg.bottom + seg.top) / 2),
+          sizeCm: [toCm(Math.hypot(seg.dx, seg.dz)), seg.wallType === 'railing' ? 6 : 20, toCm(seg.top - seg.bottom)],
+          yawDeg: toUeYaw(seg.dx, seg.dz),
+          collision: true,
+          tags: [`id:${actorName}`, 'type:wall', `floor:${floorId}`, `wallType:${seg.wallType}`, ...(seg.part !== 'wall' ? [`part:window-${seg.part}`, `window:${seg.windowId}`] : [])],
+        });
+      });
+      for (const opening of layout.openings) {
+        if (opening.kind !== 'window') continue;
+        const win = opening.item;
+        const { p, q } = opening;
+        const dx = q[0] - p[0], dz = q[1] - p[1];
+        windows.push({
+          id: win.id,
+          actorName: windows.some(item => item.id === win.id) ? `${win.id}__${windows.filter(item => item.id === win.id).length + 1}` : win.id,
+          folder: `Map/${floorId}/Windows`,
+          floorId,
+          centerCm: toUePos((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, elev + (opening.bottom + opening.top) / 2),
+          sizeCm: [toCm(Math.hypot(dx, dz)), 4, toCm(opening.top - opening.bottom)],
+          yawDeg: toUeYaw(dx, dz),
+          sillHeightCm: toCm(opening.bottom),
+          clearHeightCm: toCm(opening.top - opening.bottom),
+          // Glass pane is visual only: the host wall keeps blocking, like the in-app collision.
+          collision: true,
+          tags: [`id:${win.id}`, 'type:window', `floor:${floorId}`],
+        });
+      }
+      for (const door of floorDoors) {
+        const [p, q] = door.points;
+        const dx = q[0] - p[0], dz = q[1] - p[1];
+        const width = Number.isFinite(door.width) && door.width > 0 ? door.width : Math.hypot(dx, dz);
+        const wallH = layout.hostHeight.get(door.id) ?? layout.floorHeight;
+        const clearH = resolveDoorClearHeight(door, wallH);
+        const initial = door.initial || 'open';
+        doors.push({
+          id: door.id,
+          actorName: door.id,
+          closedLeafActorName: initial === 'closed' ? `${door.id}__closed` : null,
+          folder: `Map/${floorId}/Doors`,
+          floorId,
+          initial,
+          centerCm: toUePos((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, elev),
+          leafCenterCm: toUePos((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, elev + clearH / 2),
+          leafSizeCm: [toCm(width), 20, toCm(clearH)],
+          yawDeg: toUeYaw(dx, dz),
+          widthCm: toCm(width),
+          clearHeightCm: toCm(clearH),
+          tags: [`id:${door.id}`, 'type:door', `floor:${floorId}`],
+        });
+      }
+    }
+
+    const fallbackKindObjects = [];
+    const objects = [];
+    for (const obj of clean.objects || []) {
+      if (!obj.points?.length) continue;
+      const elev = elevationOf(obj.floorId);
+      const floorH = floorMap.get(obj.floorId)?.height || 3;
+      const kind = obj.kind || 'object';
+      const states = Array.isArray(obj.states) && obj.states.length ? obj.states : [null];
+      const activeId = obj.states?.length ? (obj.initialState ?? obj.states[0].id) : null;
+      for (const st of states) {
+        const pts = st?.points || obj.points;
+        const baseH = st?.baseHeight ?? obj.baseHeight ?? 0;
+        const rawH = st?.height ?? obj.height;
+        const objectFloorId = kind === 'wall' ? st?.floorId ?? obj.floorId : obj.floorId;
+        const objectElev = kind === 'wall' ? elevationOf(objectFloorId) : elev;
+        const knownKind = Object.prototype.hasOwnProperty.call(OBJECT_HEIGHT, kind) || ['wall', 'floor-finish', 'floor-inlay', 'roof', 'loot', 'interaction', 'combat-space', 'extract', 'other'].includes(kind);
+        if (!Number.isFinite(rawH) && !knownKind && st === states[0]) fallbackKindObjects.push({ id: obj.id, kind });
+        const heightM = kind === 'wall' ? resolveIndependentWallHeight(clean, obj, { height: rawH, floorId: objectFloorId }) : ['floor-finish', 'floor-inlay'].includes(kind) ? .02
+          : (Number.isFinite(rawH) && rawH > 0 ? (baseH === 0 ? Math.min(floorH, rawH) : rawH) : (baseH === 0 ? Math.min(floorH, defaultHeight(kind)) : defaultHeight(kind)));
+        const present = kind === 'wall' ? (st?.present ?? obj.present) !== false : st?.present !== false;
+        const visible = st ? st.id === activeId : true;
+        const solid = st?.solid ?? obj.solid ?? false;
+        const walkable = Boolean(kind === 'wall' ? st?.walkable ?? obj.walkable : obj.walkable);
+        const collision = present && visible && (kind !== 'wall' || heightM > 0) && (Boolean(solid) || walkable) && !['floor-finish', 'floor-inlay', 'combat-space'].includes(kind);
+        const box = boxOf(pts);
+        const isRect = isAxisRect(pts);
+        if (!isRect && st === states[0] && kind !== 'combat-space') nonRectRooms.push(`object:${obj.id}`);
+        objects.push({
+          id: obj.id,
+          name: obj.name || obj.id,
+          stateId: st?.id || null,
+          actorName: st ? `${obj.id}__${st.id}` : obj.id,
+          folder: `Map/${objectFloorId}/Objects`,
+          floorId: objectFloorId,
+          kind,
+          present,
+          visible,
+          solid: Boolean(solid),
+          walkable,
+          collision,
+          color: obj.color || '#a99a7e',
+          isRect,
+          polygonCm: pts.map(toUePlan),
+          bottomZCm: toCm(objectElev + baseH),
+          heightCm: toCm(heightM),
+          boxCm: ueBox(box, objectElev + baseH, heightM),
+          ...(kind === 'wall' ? { wallType: resolveIndependentWallType(obj) } : {}),
+          tags: [
+            `id:${obj.id}`, 'type:object', `floor:${objectFloorId}`, `kind:${kind}`,
+            ...(kind === 'wall' ? [`wallType:${resolveIndependentWallType(obj)}`] : []),
+            ...(st ? [`state:${st.id}`] : []),
+          ],
+        });
+      }
+    }
+
+    const water = (clean.water || []).filter(w => w.points?.length >= 3).map(w => {
+      const elev = elevationOf(w.floorId);
+      const box = boxOf(w.points);
+      return {
+        id: w.id,
+        actorName: w.id,
+        folder: `Map/${w.floorId}/Water`,
+        floorId: w.floorId,
+        isRect: isAxisRect(w.points),
+        polygonCm: w.points.map(toUePlan),
+        topZCm: toCm(elev - .05),
+        boxCm: ueBox(box, elev - .05, 5),
+        collision: false,
+        tags: [`id:${w.id}`, 'type:water', `floor:${w.floorId}`],
+      };
+    });
+
+    const enemies = (clean.enemies || []).filter(e => e.center?.length >= 2).map(e => {
+      const elev = elevationOf(e.floorId);
+      return {
+        id: e.id,
+        actorName: e.id,
+        folder: `Map/${e.floorId}/Enemies`,
+        floorId: e.floorId,
+        enemyType: e.enemyType || e.tier || 'normal',
+        tier: e.tier || 'normal',
+        roomId: e.roomId || null,
+        bottomCm: toUePos(e.center[0], e.center[1], elev),
+        centerCm: toUePos(e.center[0], e.center[1], elev + .9),
+        capsuleRadiusCm: 40,
+        capsuleHeightCm: 180,
+        collision: false,
+        tags: [`id:${e.id}`, 'type:enemy', `floor:${e.floorId}`, `kind:${e.enemyType || e.tier || 'normal'}`],
+      };
+    });
+
+    const routes = (clean.routes || []).filter(rt => rt.points?.length >= 2).map(rt => {
+      const baseElev = elevationOf(rt.floorId);
+      return {
+        id: rt.id,
+        actorName: rt.id,
+        folder: 'Map/Routes',
+        floorId: rt.floorId || null,
+        kind: rt.kind || 'main',
+        pointsCm: rt.points.map(p => toUePos(p[0], p[1], Number.isFinite(p[2]) ? p[2] : baseElev)),
+        collision: false,
+        tags: [`id:${rt.id}`, 'type:route', ...(rt.floorId ? [`floor:${rt.floorId}`] : [])],
+      };
+    });
+
+    const posById = new Map();
+    for (const r of rooms) posById.set(r.id, { floorId: r.floorId, pt: polyCenter(r.points), z: elevationOf(r.floorId) });
+    for (const o of objects) if (o.visible && !posById.has(o.id)) posById.set(o.id, { floorId: o.floorId, pt: [o.boxCm.centerCm[1] / 100, o.boxCm.centerCm[0] / 100], z: o.bottomZCm / 100 });
+    for (const d of doors) posById.set(d.id, { floorId: d.floorId, pt: [d.centerCm[1] / 100, d.centerCm[0] / 100], z: d.centerCm[2] / 100 });
+
+    const links = (clean.links || []).map(lk => {
+      const firstFrom = Array.isArray(lk.from) ? lk.from[0] : lk.from;
+      const src = posById.get(firstFrom);
+      return {
+        id: lk.id,
+        actorName: `link__${lk.id}`,
+        folder: 'Map/Links',
+        centerCm: src ? toUePos(src.pt[0], src.pt[1], src.z) : [0, 0, 0],
+        from: lk.from || [],
+        to: lk.to || [],
+        require: lk.require || null,
+        trigger: lk.trigger || null,
+        tags: [
+          `id:${lk.id}`, 'type:link',
+          ...(src?.floorId ? [`floor:${src.floorId}`] : []),
+          ...(lk.trigger ? [`trigger:${lk.trigger}`] : []),
+        ],
+      };
+    });
+
+    const b = clean.meta?.bounds || (() => {
+      const pts = rooms.flatMap(r => r.points);
+      return pts.length ? boxOf(pts) : { minX: -20, maxX: 20, minZ: -20, maxZ: 20 };
+    })();
+    const minElev = floors.length ? Math.min(...floors.map(f => f.elevation || 0)) : 0;
+    const maxElev = floors.length ? Math.max(...floors.map(f => (f.elevation || 0) + (f.height || 3))) : 3;
+
+    return {
+      ueSpecVersion: 'AI_GUIDE_12_v1',
+      schemaVersion: clean.schemaVersion || 1,
+      title: clean.meta?.title || 'untitled-map',
+      coordinateSystem: {
+        units: 'cm',
+        forwardAxis: '+X (North = plan +z * 100)',
+        rightAxis: '+Y (East = plan +x * 100)',
+        upAxis: '+Z (Elevation = y * 100)',
+        yawConvention: 'North=0deg, East=90deg',
+      },
+      player: {
+        radiusCm: toCm(clean.meta?.player?.radius ?? .4),
+        heightCm: toCm(clean.meta?.player?.height ?? 1.8),
+        walkSpeedCmS: toCm(clean.meta?.player?.walkSpeed ?? 4),
+        interactionRangeCm: toCm(clean.meta?.player?.interactionRange ?? 2),
+      },
+      boundsCm: {
+        minX: toCm(b.minZ), maxX: toCm(b.maxZ),
+        minY: toCm(b.minX), maxY: toCm(b.maxX),
+        minZ: toCm(minElev - .2), maxZ: toCm(maxElev),
+        toleranceCm: 20,
+      },
+      expectedCounts: {
+        rooms: floorSlabs.length,
+        walls: walls.length,
+        lintels: lintels.length,
+        doors: doors.length,
+        windows: windows.length,
+        closedDoorLeaves: doors.filter(d => d.closedLeafActorName).length,
+        objects: objects.length,
+        stairs: stairs.length,
+        stairSteps: stairs.reduce((s, st) => s + st.steps.length, 0),
+        water: water.length,
+        enemies: enemies.length,
+        routes: routes.length,
+        links: links.length,
+      },
+      preflight: {
+        missingStairBottom,
+        nonRectShapes: nonRectRooms,
+        fallbackKindObjects,
+        hasExplicitBounds: Boolean(clean.meta?.bounds),
+      },
+      floors,
+      rooms: floorSlabs,
+      stairHoles,
+      walls,
+      lintels,
+      doors,
+      windows,
+      objects,
+      stairs,
+      water,
+      enemies,
+      routes,
+      links,
+      events: Array.isArray(clean.events) ? clean.events : [],
+      playerMetrics: normalizePlayerMetrics(clean.meta?.player),
+      measuredJump: measureJumpMetrics(normalizePlayerMetrics(clean.meta?.player)),
+      exportCapabilityBoundary: {
+        geometry: true,
+        structuredInteractiveData: true,
+        playableRuntimeIncluded: false,
+        note: 'Exports UE centimeter whitebox geometry (typed walls / low walls / railings, door lintels, window sills + heads + glass) + structured playerMetrics/movable/climbable/links/events data. Interactive gameplay requires UE Blueprint/C++ runtime binding.',
+      },
+    };
+  }
+
+  // Engine-agnostic meter-scale baked whitebox geometry (+X East, +Y Up, +Z North).
+  function buildBakedWhitebox(data) {
+    const clean = cloneJson(data || {});
+    const floors = clean.floors || [];
+    const floorMap = new Map(floors.map(f => [f.id, f]));
+    const elevationOf = id => (Number.isFinite(floorMap.get(id)?.elevation) ? floorMap.get(id).elevation : 0);
+    const fullWallHeightOf = room => resolveRoomWallHeight(room, floorHeightIn(clean, room.floorId));
+    const r3 = v => Number(Number(v).toFixed(4));
+    const planPt = p => [r3(p[0]), r3(p[1])];
+    const boxM = (box, bottomY, height) => ({
+      centerM: [r3((box.minX + box.maxX) / 2), r3(bottomY + height / 2), r3((box.minZ + box.maxZ) / 2)],
+      sizeM: [r3(box.maxX - box.minX), r3(height), r3(box.maxZ - box.minZ)],
+    });
+
+    const rooms = (clean.rooms || []).filter(r => r.points?.length >= 3);
+    const roomsByFloor = new Map();
+    for (const room of rooms) {
+      if (!roomsByFloor.has(room.floorId)) roomsByFloor.set(room.floorId, []);
+      roomsByFloor.get(room.floorId).push(room);
+    }
+
+    const stairs = [];
+    const stairHoles = [];
+    const missingStairBottom = [];
+    for (const stair of clean.stairs || []) {
+      const box = stair.points?.length ? boxOf(stair.points) : null;
+      if (!box) continue;
+      const hasBottom = Boolean(DIR8_VEC[stair.bottom]);
+      if (!hasBottom) missingStairBottom.push(stair.id);
+      const fromElev = elevationOf(stair.fromFloorId);
+      const toElev = elevationOf(stair.toFloorId);
+      const upperFloorId = toElev >= fromElev ? stair.toFloorId : stair.fromFloorId;
+      const lowFloorId = toElev >= fromElev ? stair.fromFloorId : stair.toFloorId;
+      const stairMid = [(box.minX + box.maxX) / 2, (box.minZ + box.maxZ) / 2];
+      for (const room of roomsByFloor.get(upperFloorId) || []) {
+        if (pointInPolygon(stairMid, room.points)) {
+          stairHoles.push({
+            stairId: stair.id,
+            sourceType: 'stairs',
+            roomId: room.id,
+            floorId: upperFloorId,
+            polygonM: stair.points.map(planPt),
+            ...boxM(box, elevationOf(upperFloorId) - .2, .2),
+          });
+        }
+      }
+      const ramp = resolveStairRamp(stair, roomsByFloor, elevationOf);
+      const steps = Math.max(3, Math.min(20, Math.round(Math.abs(toElev - fromElev) / .18)));
+      const depth = (ramp ? ramp.length : Math.max(0.2, box.maxX - box.minX)) / steps;
+      const across = ramp ? ramp.width : Math.max(0.2, box.maxZ - box.minZ);
+      const base = Math.min(fromElev, toElev);
+      const high = Math.max(fromElev, toElev);
+      const isDiag = Boolean(ramp?.isDiagonal);
+      const stepYawRad = isDiag ? ramp.yawRad : 0;
+      const stepYawDeg = isDiag ? Number(((ramp.yawRad * 180) / Math.PI).toFixed(2)) : 0;
+      const stepItems = [];
+      for (let idx = 0; idx < steps; idx++) {
+        const top = base + (high - base) * (idx + 1) / steps;
+        const h = Math.max(.05, top - base);
+        const du = ramp ? (-ramp.halfLen + (idx + .5) * depth) : 0;
+        const [planX, planZ] = ramp ? ramp.ptLocal(du, 0) : stairMid;
+        const sx = r3(isDiag ? depth : (ramp?.axis === 'x' ? depth : across));
+        const sz = r3(isDiag ? across : (ramp?.axis === 'x' ? across : depth));
+        stepItems.push({
+          id: `${stair.id}__${String(idx + 1).padStart(2, '0')}`,
+          stairId: stair.id,
+          floorId: lowFloorId,
+          centerM: [r3(planX), r3(base + h / 2), r3(planZ)],
+          sizeM: [sx, r3(h), sz],
+          yawRad: stepYawRad,
+          yawDeg: stepYawDeg,
+          collision: true,
+          tags: [`id:${stair.id}`, 'type:stairs', `floor:${lowFloorId}`, `step:${idx + 1}`],
+        });
+      }
+      stairs.push({
+        id: stair.id,
+        name: stair.name || stair.id,
+        fromFloorId: stair.fromFloorId,
+        toFloorId: stair.toFloorId,
+        lowFloorId,
+        upperFloorId,
+        bottom: stair.bottom || null,
+        missingBottom: !hasBottom,
+        polygonM: stair.points.map(planPt),
+        steps: stepItems,
+      });
+    }
+    for (const obj of clean.objects || []) {
+      if (obj.kind !== 'ladder') continue;
+      const lad = resolveLadderGeometry(clean, obj);
+      if (!lad || !lad.hasOpening || !lad.openingPoints) continue;
+      for (const room of roomsByFloor.get(lad.upperFloorId) || []) {
+        if (pointInPolygon(lad.openingCenter, room.points)) {
+          stairHoles.push({
+            stairId: obj.id,
+            sourceType: 'ladder',
+            roomId: room.id,
+            floorId: lad.upperFloorId,
+            polygonM: lad.openingPoints.map(planPt),
+            ...boxM(lad.openingBox, elevationOf(lad.upperFloorId) - .2, .2),
+          });
+        }
+      }
+    }
+
+    const nonRectShapes = [];
+    const floorSlabs = rooms.map(room => {
+      const elev = elevationOf(room.floorId);
+      const rect = isAxisRect(room.points);
+      if (!rect) nonRectShapes.push(room.id);
+      const box = boxOf(room.points);
+      return {
+        id: room.id,
+        name: room.name || room.id,
+        floorId: room.floorId,
+        kind: room.kind || 'room',
+        color: room.color || '#e7dcc5',
+        isRect: rect,
+        topYM: r3(elev),
+        thicknessM: .2,
+        wallHeightM: r3(fullWallHeightOf(room)),
+        openEdges: roomOpenEdgeList(room),
+        spaceType: SPACE_TYPES.includes(room.spaceType) ? room.spaceType : null,
+        roofCoverage: ROOF_COVERAGES.includes(room.roofCoverage) ? room.roofCoverage : null,
+        ceilingHeightM: Number.isFinite(room.ceilingHeight) ? r3(room.ceilingHeight) : null,
+        edges: resolveRoomEdges(room, floorHeightIn(clean, room.floorId)).map(edge => ({ edgeIndex: edge.index, type: edge.type, heightM: r3(edge.height) })),
+        polygonM: room.points.map(planPt),
+        ...boxM(box, elev - .2, .2),
+        tags: [`id:${room.id}`, 'type:room', `floor:${room.floorId}`, ...(room.spaceType ? [`space:${room.spaceType}`] : []), ...(room.roofCoverage ? [`roof:${room.roofCoverage}`] : [])],
+      };
+    });
+
+    const walls = [];
+    const lintels = [];
+    const doors = [];
+    const windows = [];
+    const lintelDone = new Set();
+    for (const floor of floors) {
+      const floorId = floor.id;
+      const elev = elevationOf(floorId);
+      const floorDoors = (clean.doors || []).filter(d => d.floorId === floorId && d.points?.length === 2);
+      // Unified layout: same runs / heights / door + window cuts as the 3D view and walk collision.
+      const layout = buildWallLayout(clean, floorId, { rooms: roomsByFloor.get(floorId) || [], doors: floorDoors });
+      const floorSegments = [];
+      for (const piece of layout.pieces) {
+        const run = layout.runs[piece.runIndex];
+        let angle = Math.atan2(run.b[1] - run.a[1], run.b[0] - run.a[0]);
+        if (angle < 0) angle += Math.PI;
+        const ux = Math.cos(angle), uz = Math.sin(angle);
+        const offset = -run.a[0] * uz + run.a[1] * ux;
+        const { p, q } = piece;
+        const dx = q[0] - p[0], dz = q[1] - p[1];
+        if (piece.part === 'lintel') {
+          const key = `${piece.doorId}|${p.join(',')}`;
+          if (lintelDone.has(key)) continue;
+          lintelDone.add(key);
+          const yawRad = Math.atan2(dz, dx);
+          const same = lintels.filter(item => item.doorId === piece.doorId).length;
+          lintels.push({
+            id: same ? `${piece.doorId}__lintel_${same + 1}` : `${piece.doorId}__lintel`,
+            doorId: piece.doorId,
+            floorId,
+            aM: planPt(p),
+            bM: planPt(q),
+            centerM: [r3((p[0] + q[0]) / 2), r3(elev + (piece.bottom + piece.top) / 2), r3((p[1] + q[1]) / 2)],
+            sizeM: [r3(Math.hypot(dx, dz)), r3(piece.top - piece.bottom), .2],
+            yawRad: r3(yawRad),
+            unityRotYDeg: round2(-yawRad * 180 / Math.PI),
+            collision: true,
+            tags: [`id:${piece.doorId}`, 'type:door', `floor:${floorId}`, 'part:lintel'],
+          });
+          continue;
+        }
+        const tStart = Math.min(p[0] * ux + p[1] * uz, q[0] * ux + q[1] * uz);
+        floorSegments.push({ angle, offset, tStart, p, q, dx, dz, bottom: piece.bottom, top: piece.top, part: piece.part, wallType: piece.type, windowId: piece.windowId || null });
+      }
+      floorSegments.sort((a, b) => (a.angle - b.angle) || (a.offset - b.offset) || (a.tStart - b.tStart) || (a.bottom - b.bottom));
+      floorSegments.forEach((seg, idx) => {
+        const wallId = `wall__${floorId}__${String(idx + 1).padStart(3, '0')}`;
+        const yawRad = Math.atan2(seg.dz, seg.dx);
+        const thick = seg.wallType === 'railing' ? .06 : .2;
+        walls.push({
+          id: wallId,
+          floorId,
+          wallType: seg.wallType,
+          part: seg.part,
+          ...(seg.windowId ? { windowId: seg.windowId } : {}),
+          aM: planPt(seg.p),
+          bM: planPt(seg.q),
+          bottomYM: r3(elev + seg.bottom),
+          centerM: [r3((seg.p[0] + seg.q[0]) / 2), r3(elev + (seg.bottom + seg.top) / 2), r3((seg.p[1] + seg.q[1]) / 2)],
+          sizeM: [r3(Math.hypot(seg.dx, seg.dz)), r3(seg.top - seg.bottom), thick],
+          yawRad: r3(yawRad),
+          unityRotYDeg: round2(-yawRad * 180 / Math.PI),
+          collision: true,
+          tags: [`id:${wallId}`, 'type:wall', `floor:${floorId}`, `wallType:${seg.wallType}`, ...(seg.part !== 'wall' ? [`part:window-${seg.part}`, `window:${seg.windowId}`] : [])],
+        });
+      });
+      for (const opening of layout.openings) {
+        if (opening.kind !== 'window') continue;
+        const win = opening.item;
+        const { p, q } = opening;
+        const dx = q[0] - p[0], dz = q[1] - p[1];
+        const yawRad = Math.atan2(dz, dx);
+        const same = windows.filter(item => item.windowId === win.id).length;
+        windows.push({
+          id: same ? `${win.id}__${same + 1}` : win.id,
+          windowId: win.id,
+          name: win.name || win.id,
+          floorId,
+          aM: planPt(p),
+          bM: planPt(q),
+          sillHeightM: r3(opening.bottom),
+          clearHeightM: r3(opening.top - opening.bottom),
+          centerM: [r3((p[0] + q[0]) / 2), r3(elev + (opening.bottom + opening.top) / 2), r3((p[1] + q[1]) / 2)],
+          sizeM: [r3(Math.hypot(dx, dz)), r3(opening.top - opening.bottom), .04],
+          yawRad: r3(yawRad),
+          unityRotYDeg: round2(-yawRad * 180 / Math.PI),
+          frameColor: win.frameColor || '#5b6a72',
+          glassColor: win.glassColor || '#9fc6d8',
+          // The pane is visual: the host wall keeps blocking movement exactly like the in-app walk collision.
+          collision: true,
+          tags: [`id:${win.id}`, 'type:window', `floor:${floorId}`],
+        });
+      }
+      for (const door of floorDoors) {
+        const [p, q] = door.points;
+        const dx = q[0] - p[0], dz = q[1] - p[1];
+        const width = Number.isFinite(door.width) && door.width > 0 ? door.width : Math.hypot(dx, dz);
+        const wallH = layout.hostHeight.get(door.id) ?? layout.floorHeight;
+        const clearH = resolveDoorClearHeight(door, wallH);
+        const initial = door.initial || 'open';
+        const yawRad = Math.atan2(dz, dx);
+        doors.push({
+          id: door.id,
+          name: door.name || door.id,
+          floorId,
+          initial,
+          aM: planPt(p),
+          bM: planPt(q),
+          centerM: [r3((p[0] + q[0]) / 2), r3(elev), r3((p[1] + q[1]) / 2)],
+          leafCenterM: [r3((p[0] + q[0]) / 2), r3(elev + clearH / 2), r3((p[1] + q[1]) / 2)],
+          leafSizeM: [r3(width), r3(clearH), .2],
+          widthM: r3(width),
+          clearHeightM: r3(clearH),
+          yawRad: r3(yawRad),
+          unityRotYDeg: round2(-yawRad * 180 / Math.PI),
+          hasClosedLeaf: initial === 'closed',
+          tags: [`id:${door.id}`, 'type:door', `floor:${floorId}`],
+        });
+      }
+    }
+
+    const fallbackKindObjects = [];
+    const objects = [];
+    for (const obj of clean.objects || []) {
+      if (!obj.points?.length) continue;
+      const elev = elevationOf(obj.floorId);
+      const floorH = floorMap.get(obj.floorId)?.height || 3;
+      const kind = obj.kind || 'object';
+      const states = Array.isArray(obj.states) && obj.states.length ? obj.states : [null];
+      const activeId = obj.states?.length ? (obj.initialState ?? obj.states[0].id) : null;
+      for (const st of states) {
+        const pts = st?.points || obj.points;
+        const baseH = st?.baseHeight ?? obj.baseHeight ?? 0;
+        const rawH = st?.height ?? obj.height;
+        const objectFloorId = kind === 'wall' ? st?.floorId ?? obj.floorId : obj.floorId;
+        const objectElev = kind === 'wall' ? elevationOf(objectFloorId) : elev;
+        const knownKind = Object.prototype.hasOwnProperty.call(OBJECT_HEIGHT, kind) || ['wall', 'floor-finish', 'floor-inlay', 'roof', 'loot', 'interaction', 'combat-space', 'extract', 'other'].includes(kind);
+        if (!Number.isFinite(rawH) && !knownKind && st === states[0]) fallbackKindObjects.push({ id: obj.id, kind });
+        const ladGeom = kind === 'ladder' ? resolveLadderGeometry(clean, obj) : null;
+        const heightM = kind === 'wall' ? resolveIndependentWallHeight(clean, obj, { height: rawH, floorId: objectFloorId }) : ladGeom ? ladGeom.height : (['floor-finish', 'floor-inlay'].includes(kind) ? .02
+          : (Number.isFinite(rawH) && rawH > 0 ? (baseH === 0 ? Math.min(floorH, rawH) : rawH) : (baseH === 0 ? Math.min(floorH, defaultHeight(kind)) : defaultHeight(kind))));
+        const present = kind === 'wall' ? (st?.present ?? obj.present) !== false : st?.present !== false;
+        const visible = st ? st.id === activeId : true;
+        const solid = st?.solid ?? obj.solid ?? false;
+        const walkable = Boolean(kind === 'wall' ? st?.walkable ?? obj.walkable : obj.walkable);
+        const collision = present && visible && (kind !== 'wall' || heightM > 0) && (Boolean(solid) || walkable) && !['floor-finish', 'floor-inlay', 'combat-space'].includes(kind);
+        const box = boxOf(pts);
+        const isRect = isAxisRect(pts);
+        if (!isRect && st === states[0] && kind !== 'combat-space' && kind !== 'ladder') nonRectShapes.push(`object:${obj.id}`);
+        const movableNorm = normalizeMovableObject(obj);
+        const climbable = kind === 'wall' && typeof st?.climbable === 'boolean' ? st.climbable : kind === 'ladder' ? (obj.climbable !== false) : (typeof obj.climbable === 'boolean' ? obj.climbable : Boolean(movableNorm.enabled));
+        const bottomBase = ladGeom ? ladGeom.bottomY : (objectElev + baseH);
+        objects.push({
+          id: obj.id,
+          name: obj.name || obj.id,
+          stateId: st?.id || null,
+          bakedId: st ? `${obj.id}__${st.id}` : obj.id,
+          floorId: objectFloorId,
+          kind,
+          present,
+          visible,
+          solid: Boolean(solid),
+          walkable: walkable || Boolean(movableNorm.enabled && movableNorm.walkable),
+          climbable,
+          movable: movableNorm.enabled ? movableNorm : null,
+          ladder: ladGeom ? {
+            fromFloorId: ladGeom.lowFloorId,
+            toFloorId: ladGeom.upperFloorId,
+            mountSide: ladGeom.mountSide,
+            widthM: r3(ladGeom.width),
+            heightM: r3(ladGeom.height),
+            openingSizeM: r3(ladGeom.openSize),
+            railCenterM: [r3(ladGeom.railCenter[0]), r3(ladGeom.bottomY), r3(ladGeom.railCenter[1])],
+            tx: ladGeom.tx, tz: ladGeom.tz,
+            yawRad: r3(ladGeom.yawRad),
+          } : null,
+          collision,
+          color: obj.color || (kind === 'ladder' ? '#b8742a' : kind === 'movable-crate' ? (movableNorm.carryable ? '#c79348' : '#7b6c5a') : kind === 'loot' ? '#d8b453' : kind === 'interaction' ? '#287c7b' : kind === 'extract' ? '#4d9c6c' : '#a99a7e'),
+          alpha: kind === 'roof' ? .38 : 1,
+          isRect,
+          polygonM: pts.map(planPt),
+          bottomYM: r3(bottomBase),
+          heightM: r3(heightM),
+          ...boxM(box, bottomBase, heightM),
+          ...(kind === 'wall' ? { wallType: resolveIndependentWallType(obj) } : {}),
+          tags: [`id:${obj.id}`, 'type:object', `floor:${objectFloorId}`, `kind:${kind}`, ...(kind === 'wall' ? [`wallType:${resolveIndependentWallType(obj)}`] : []), ...(climbable ? ['climbable'] : []), ...(movableNorm.enabled ? ['movable'] : []), ...(st ? [`state:${st.id}`] : [])],
+        });
+      }
+    }
+
+    const water = (clean.water || []).filter(w => w.points?.length >= 3).map(w => {
+      const elev = elevationOf(w.floorId);
+      const box = boxOf(w.points);
+      return {
+        id: w.id,
+        name: w.name || w.id,
+        floorId: w.floorId,
+        isRect: isAxisRect(w.points),
+        polygonM: w.points.map(planPt),
+        topYM: r3(elev - .03),
+        bottomYM: r3(elev - .08),
+        heightM: .05,
+        ...boxM(box, elev - .08, .05),
+        color: '#6fa6a0',
+        alpha: .62,
+        collision: false,
+        tags: [`id:${w.id}`, 'type:water', `floor:${w.floorId}`],
+      };
+    });
+
+    const enemies = (clean.enemies || []).filter(e => e.center?.length >= 2).map(e => {
+      const elev = elevationOf(e.floorId);
+      const tier = e.tier || 'normal';
+      const radiusM = tier === 'boss' ? .6 : tier === 'elite' ? .48 : .4;
+      const heightM = tier === 'boss' ? 2.3 : tier === 'elite' ? 2.0 : 1.8;
+      return {
+        id: e.id,
+        name: e.name || e.id,
+        floorId: e.floorId,
+        enemyType: e.enemyType || tier,
+        tier,
+        branch: e.branch || 'main',
+        roomId: e.roomId || null,
+        bottomM: [r3(e.center[0]), r3(elev), r3(e.center[1])],
+        centerM: [r3(e.center[0]), r3(elev + heightM / 2), r3(e.center[1])],
+        radiusM,
+        heightM,
+        color: tier === 'boss' ? '#9e2a2b' : tier === 'elite' ? '#c96b2c' : '#b7524b',
+        collision: false,
+        tags: [`id:${e.id}`, 'type:enemy', `floor:${e.floorId}`, `tier:${tier}`, `kind:${e.enemyType || tier}`],
+      };
+    });
+
+    const routes = (clean.routes || []).filter(rt => rt.points?.length >= 2).map(rt => {
+      const baseElev = elevationOf(rt.floorId);
+      return {
+        id: rt.id,
+        name: rt.name || rt.id,
+        floorId: rt.floorId || null,
+        kind: rt.kind || 'main',
+        pointsM: rt.points.map(p => [r3(p[0]), r3(Number.isFinite(p[2]) ? p[2] : baseElev), r3(p[1])]),
+        collision: false,
+        tags: [`id:${rt.id}`, 'type:route', `kind:${rt.kind || 'main'}`, ...(rt.floorId ? [`floor:${rt.floorId}`] : [])],
+      };
+    });
+
+    const posById = new Map();
+    for (const r of rooms) posById.set(r.id, { floorId: r.floorId, pos: [polyCenter(r.points)[0], elevationOf(r.floorId), polyCenter(r.points)[1]] });
+    for (const o of objects) if (o.visible && !posById.has(o.id)) posById.set(o.id, { floorId: o.floorId, pos: o.centerM });
+    for (const d of doors) posById.set(d.id, { floorId: d.floorId, pos: d.centerM });
+
+    const links = (clean.links || []).map(lk => {
+      const firstFrom = Array.isArray(lk.from) ? lk.from[0] : lk.from;
+      const src = posById.get(firstFrom);
+      return {
+        id: lk.id,
+        name: lk.name || lk.id,
+        centerM: src ? src.pos : [0, 0, 0],
+        from: lk.from || [],
+        to: lk.to || [],
+        require: lk.require || 'all',
+        trigger: lk.trigger || null,
+        triggerType: lk.triggerType || inferTriggerType(lk, clean),
+        triggerConfig: lk.triggerConfig || null,
+        actions: Array.isArray(lk.actions) ? lk.actions : [],
+        tags: [`id:${lk.id}`, 'type:link', ...(src?.floorId ? [`floor:${src.floorId}`] : []), ...(lk.trigger ? [`trigger:${lk.trigger}`] : [])],
+      };
+    });
+
+    const events = (clean.events || []).map(ev => {
+      const firstFrom = Array.isArray(ev.from) ? ev.from[0] : ev.from;
+      const src = posById.get(firstFrom);
+      return {
+        id: ev.id,
+        name: ev.name || ev.id,
+        centerM: src ? src.pos : [0, 0, 0],
+        from: ev.from || [],
+        require: ev.require || 'all',
+        trigger: ev.trigger || null,
+        triggerType: ev.triggerType || inferTriggerType(ev, clean),
+        triggerConfig: ev.triggerConfig || null,
+        actions: Array.isArray(ev.actions) ? ev.actions : [],
+        tags: [`id:${ev.id}`, 'type:event', ...(src?.floorId ? [`floor:${src.floorId}`] : [])],
+      };
+    });
+
+    const b = clean.meta?.bounds || (() => {
+      const pts = rooms.flatMap(r => r.points);
+      return pts.length ? boxOf(pts) : { minX: -20, maxX: 20, minZ: -20, maxZ: 20 };
+    })();
+    const minElev = floors.length ? Math.min(...floors.map(f => f.elevation || 0)) : 0;
+    const maxElev = floors.length ? Math.max(...floors.map(f => (f.elevation || 0) + (f.height || 3))) : 3;
+
+    return {
+      specVersion: 'LevelWorkbench_Baked_v1',
+      schemaVersion: clean.schemaVersion || 1,
+      title: clean.meta?.title || 'untitled-map',
+      units: 'm',
+      player: {
+        radiusM: r3(clean.meta?.player?.radius ?? .4),
+        heightM: r3(clean.meta?.player?.height ?? 1.8),
+        walkSpeedMS: r3(clean.meta?.player?.walkSpeed ?? 4),
+        interactionRangeM: r3(clean.meta?.player?.interactionRange ?? 2),
+      },
+      boundsM: {
+        minX: r3(b.minX), maxX: r3(b.maxX),
+        minY: r3(minElev - .2), maxY: r3(maxElev),
+        minZ: r3(b.minZ), maxZ: r3(b.maxZ),
+        toleranceM: .2,
+      },
+      expectedCounts: {
+        rooms: floorSlabs.length,
+        walls: walls.length,
+        lintels: lintels.length,
+        doors: doors.length,
+        windows: windows.length,
+        closedDoorLeaves: doors.filter(d => d.hasClosedLeaf).length,
+        objects: objects.length,
+        stairs: stairs.length,
+        stairSteps: stairs.reduce((s, st) => s + st.steps.length, 0),
+        water: water.length,
+        enemies: enemies.length,
+        routes: routes.length,
+        links: links.length,
+      },
+      preflight: {
+        missingStairBottom,
+        nonRectShapes,
+        fallbackKindObjects,
+        hasExplicitBounds: Boolean(clean.meta?.bounds),
+      },
+      floors,
+      rooms: floorSlabs,
+      stairHoles,
+      walls,
+      lintels,
+      doors,
+      windows,
+      objects,
+      stairs,
+      water,
+      enemies,
+      routes,
+      links,
+      events,
+    };
+  }
+
+  // Deterministic Unity whitebox build package (left-handed Y-up meter coordinates).
+  function buildUnityWhiteboxSpec(data) {
+    const baked = buildBakedWhitebox(data);
+    const prefabHints = new Map();
+    const recordHint = (category, kind, sizeM, collider) => {
+      const key = `${category}:${kind}`;
+      if (!prefabHints.has(key)) {
+        prefabHints.set(key, {
+          category,
+          kind,
+          count: 0,
+          sampleSizeM: sizeM,
+          suggestedCollider: collider,
+          pivotConvention: 'center-bottom-or-bounds-center',
+        });
+      }
+      prefabHints.get(key).count += 1;
+    };
+
+    const rooms = baked.rooms.map(r => ({
+      id: r.id,
+      name: `${r.id}__Floor`,
+      hierarchyPath: `Map/${r.floorId}/Rooms`,
+      floorId: r.floorId,
+      primitive: r.isRect ? 'Cube' : 'PolygonExtrude',
+      position: r.centerM,
+      rotationEuler: [0, 0, 0],
+      scale: r.sizeM,
+      isRect: r.isRect,
+      polygonXZ: r.polygonM,
+      topYM: r.topYM,
+      thicknessM: r.thicknessM,
+      spaceType: r.spaceType,
+      roofCoverage: r.roofCoverage,
+      wallHeightM: r.wallHeightM,
+      ceilingHeightM: r.ceilingHeightM,
+      edges: r.edges,
+      colorHex: r.color,
+      alpha: 1,
+      active: true,
+      collider: r.isRect ? 'BoxCollider' : 'MeshCollider',
+      isTrigger: false,
+      navMesh: 'Walkable',
+      layer: 'Default',
+      staticFlags: ['ContributeGI', 'NavigationStatic', 'BatchingStatic'],
+      tags: r.tags,
+    }));
+
+    const stairHoles = baked.stairHoles.map(h => ({
+      stairId: h.stairId,
+      roomId: h.roomId,
+      floorId: h.floorId,
+      name: `Hole__${h.roomId}__${h.stairId}`,
+      hierarchyPath: `Map/${h.floorId}/Rooms`,
+      position: h.centerM,
+      scale: h.sizeM,
+      polygonXZ: h.polygonM,
+      note: 'Subtract this polygon from upper room floor mesh (ProBuilder / CSG) to open stairwell.',
+    }));
+
+    const walls = baked.walls.map(w => ({
+      id: w.id,
+      name: w.id,
+      hierarchyPath: `Map/${w.floorId}/Walls`,
+      floorId: w.floorId,
+      wallType: w.wallType || 'wall',
+      part: w.part || 'wall',
+      primitive: 'Cube',
+      position: w.centerM,
+      rotationEuler: [0, w.unityRotYDeg, 0],
+      scale: w.sizeM,
+      colorHex: w.wallType === 'railing' ? '#6f6a60' : (w.wallType === 'low_wall' ? '#ddd2bb' : '#e9e0cd'),
+      alpha: 1,
+      active: true,
+      collider: 'BoxCollider',
+      isTrigger: false,
+      navMesh: 'NotWalkable',
+      layer: 'Default',
+      staticFlags: w.wallType === 'wall' && w.part === 'wall'
+        ? ['ContributeGI', 'NavigationStatic', 'OccluderStatic', 'BatchingStatic']
+        : ['ContributeGI', 'NavigationStatic', 'BatchingStatic'],
+      tags: w.tags,
+    }));
+
+    const windows = (baked.windows || []).map(w => ({
+      id: w.id,
+      windowId: w.windowId,
+      name: `${w.id}__Glass`,
+      hierarchyPath: `Map/${w.floorId}/Windows`,
+      floorId: w.floorId,
+      primitive: 'Cube',
+      position: w.centerM,
+      rotationEuler: [0, w.unityRotYDeg, 0],
+      scale: w.sizeM,
+      sillHeightM: w.sillHeightM,
+      clearHeightM: w.clearHeightM,
+      colorHex: w.glassColor,
+      frameColorHex: w.frameColor,
+      alpha: .35,
+      active: true,
+      // Static architecture: blocks like the wall it sits in (no window gameplay is implied).
+      collider: 'BoxCollider',
+      isTrigger: false,
+      navMesh: 'NotWalkable',
+      layer: 'Default',
+      staticFlags: ['NavigationStatic', 'BatchingStatic'],
+      tags: w.tags,
+    }));
+
+    const lintels = baked.lintels.map(l => ({
+      id: l.id,
+      doorId: l.doorId,
+      name: l.id,
+      hierarchyPath: `Map/${l.floorId}/Walls`,
+      floorId: l.floorId,
+      primitive: 'Cube',
+      position: l.centerM,
+      rotationEuler: [0, l.unityRotYDeg, 0],
+      scale: l.sizeM,
+      colorHex: '#e9e0cd',
+      alpha: 1,
+      active: true,
+      collider: 'BoxCollider',
+      isTrigger: false,
+      navMesh: 'NotWalkable',
+      layer: 'Default',
+      staticFlags: ['ContributeGI', 'NavigationStatic', 'BatchingStatic'],
+      tags: l.tags,
+    }));
+
+    const doors = baked.doors.map(d => ({
+      id: d.id,
+      name: d.id,
+      closedLeafName: d.hasClosedLeaf ? `${d.id}__ClosedLeaf` : null,
+      hierarchyPath: `Map/${d.floorId}/Doors`,
+      floorId: d.floorId,
+      initial: d.initial,
+      position: d.centerM,
+      rotationEuler: [0, d.unityRotYDeg, 0],
+      widthM: d.widthM,
+      clearHeightM: d.clearHeightM,
+      leafPosition: d.leafCenterM,
+      leafScale: d.leafSizeM,
+      leafColorHex: '#5c4637',
+      leafCollider: d.hasClosedLeaf ? 'BoxCollider' : 'None',
+      leafNavMesh: d.hasClosedLeaf ? 'CarveObstacle' : 'Walkable',
+      tags: d.tags,
+    }));
+
+    const objects = baked.objects.map(o => {
+      const isEmpty = !o.present || o.kind === 'combat-space';
+      const triggerKinds = ['loot', 'interaction', 'extract', 'trigger-zone', 'pressure-plate'];
+      const collider = isEmpty ? 'None' : (o.collision ? (o.isRect ? 'BoxCollider' : 'MeshCollider') : (triggerKinds.includes(o.kind) ? 'BoxCollider' : 'None'));
+      const isTrigger = !o.collision && triggerKinds.includes(o.kind);
+      const navMesh = o.walkable ? 'Walkable' : (o.collision ? (o.stateId ? 'CarveObstacle' : 'NotWalkable') : 'Ignore');
+      if (!o.stateId || o.visible) recordHint('object', o.kind, o.sizeM, collider);
+      return {
+        id: o.id,
+        stateId: o.stateId,
+        name: o.bakedId,
+        displayName: o.name,
+        hierarchyPath: `Map/${o.floorId}/Objects`,
+        floorId: o.floorId,
+        kind: o.kind,
+        primitive: isEmpty ? 'Empty' : (o.isRect ? 'Cube' : 'PolygonExtrude'),
+        position: o.centerM,
+        rotationEuler: [0, 0, 0],
+        scale: o.sizeM,
+        isRect: o.isRect,
+        polygonXZ: o.polygonM,
+        bottomYM: o.bottomYM,
+        heightM: o.heightM,
+        colorHex: o.color,
+        alpha: o.alpha,
+        present: o.present,
+        active: o.visible && o.present,
+        solid: o.solid,
+        walkable: o.walkable,
+        climbable: Boolean(o.climbable),
+        movable: o.movable || null,
+        collider,
+        isTrigger,
+        navMesh,
+        layer: 'Default',
+        tags: o.tags,
+      };
+    });
+
+    const stairs = baked.stairs.map(st => ({
+      id: st.id,
+      name: st.name,
+      fromFloorId: st.fromFloorId,
+      toFloorId: st.toFloorId,
+      bottom: st.bottom,
+      missingBottom: st.missingBottom,
+      hierarchyPath: `Map/${st.lowFloorId}/Stairs/${st.id}`,
+      steps: st.steps.map(step => ({
+        name: step.id,
+        hierarchyPath: `Map/${step.floorId}/Stairs/${st.id}`,
+        primitive: 'Cube',
+        position: step.centerM,
+        rotationEuler: [0, -(step.yawDeg || 0), 0],
+        scale: step.sizeM,
+        colorHex: '#c4b89f',
+        collider: 'BoxCollider',
+        navMesh: 'Walkable',
+        tags: step.tags,
+      })),
+    }));
+
+    const water = baked.water.map(w => ({
+      id: w.id,
+      name: w.id,
+      hierarchyPath: `Map/${w.floorId}/Water`,
+      floorId: w.floorId,
+      primitive: w.isRect ? 'Cube' : 'PolygonExtrude',
+      position: w.centerM,
+      rotationEuler: [0, 0, 0],
+      scale: w.sizeM,
+      isRect: w.isRect,
+      polygonXZ: w.polygonM,
+      colorHex: w.color,
+      alpha: w.alpha,
+      active: true,
+      collider: 'None',
+      navMesh: 'NotWalkable',
+      layer: 'Water',
+      tags: w.tags,
+    }));
+
+    const enemies = baked.enemies.map(e => {
+      recordHint('enemy', e.enemyType, [e.radiusM * 2, e.heightM, e.radiusM * 2], 'CapsuleCollider');
+      return {
+        id: e.id,
+        name: e.id,
+        displayName: e.name,
+        hierarchyPath: `Map/${e.floorId}/Enemies`,
+        floorId: e.floorId,
+        roomId: e.roomId,
+        enemyType: e.enemyType,
+        tier: e.tier,
+        branch: e.branch,
+        primitive: 'Capsule',
+        position: e.centerM,
+        bottomPosition: e.bottomM,
+        rotationEuler: [0, 0, 0],
+        scale: [round2(e.radiusM * 2), round2(e.heightM / 2), round2(e.radiusM * 2)],
+        capsuleRadiusM: e.radiusM,
+        capsuleHeightM: e.heightM,
+        colorHex: e.color,
+        active: true,
+        collider: 'None',
+        tags: e.tags,
+      };
+    });
+
+    const routes = baked.routes.map(rt => ({
+      id: rt.id,
+      name: rt.id,
+      hierarchyPath: 'Map/Routes',
+      floorId: rt.floorId,
+      kind: rt.kind,
+      points: rt.pointsM,
+      tags: rt.tags,
+    }));
+
+    const links = baked.links.map(lk => ({
+      id: lk.id,
+      name: `Link__${lk.id}`,
+      hierarchyPath: 'Map/Links',
+      position: lk.centerM,
+      from: lk.from,
+      to: lk.to,
+      require: lk.require,
+      trigger: lk.trigger,
+      triggerType: lk.triggerType,
+      triggerConfig: lk.triggerConfig,
+      actions: lk.actions,
+      tags: lk.tags,
+    }));
+
+    const events = (baked.events || []).map(ev => ({
+      id: ev.id,
+      name: `Event__${ev.id}`,
+      hierarchyPath: 'Map/Events',
+      position: ev.centerM,
+      from: ev.from,
+      require: ev.require,
+      trigger: ev.trigger,
+      triggerType: ev.triggerType,
+      triggerConfig: ev.triggerConfig,
+      actions: ev.actions,
+      tags: ev.tags,
+    }));
+
+    const playerMetrics = normalizePlayerMetrics(baked.player);
+    const measuredJump = measureJumpMetrics(playerMetrics);
+    return {
+      unitySpecVersion: 'LevelWorkbench_Unity_v1',
+      schemaVersion: baked.schemaVersion,
+      title: baked.title,
+      exportCapabilityBoundary: {
+        geometry: true,
+        structuredInteractiveData: true,
+        playableRuntimeIncluded: false,
+        note: 'Exports whitebox geometry + structured playerMetrics/movable/climbable/links/events metadata. Runtime gameplay (pressure plates, push/carry crates, climbing, jumping) must be bound by your Unity importer / MonoBehaviour scripts.',
+      },
+      coordinateSystem: {
+        handedness: 'left',
+        units: 'm',
+        rightAxis: '+X (East)',
+        upAxis: '+Y (Elevation)',
+        forwardAxis: '+Z (North)',
+        rotationOrder: 'YXZ',
+        note: 'Matches AI_MAP_SPEC v1 meter scale and axis orientation directly.',
+      },
+      player: baked.player,
+      playerMetrics,
+      measuredJump,
+      boundsM: baked.boundsM,
+      expectedCounts: baked.expectedCounts,
+      preflight: baked.preflight,
+      prefabMappingHints: [...prefabHints.values()],
+      floors: baked.floors,
+      rooms,
+      stairHoles,
+      walls,
+      lintels,
+      doors,
+      windows,
+      objects,
+      stairs,
+      water,
+      enemies,
+      routes,
+      links,
+      events,
+    };
+  }
+
+  function polySignedArea(pts) {
+    let s = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      s += a[0] * b[1] - b[0] * a[1];
+    }
+    return s * .5;
+  }
+
+  function pointInsideOrVertexInside(obj, roomPts) {
+    if (!obj?.points?.length || !roomPts?.length) return false;
+    return pointInPolygon(polyCenter(obj.points), roomPts) || obj.points.some(p => pointInPolygon(p, roomPts));
+  }
+
+  function analyzeRoutePacing(clean, floors) {
+    const routes = clean.routes || [];
+    const mainRoute = routes.find(rt => rt.kind === 'main') || routes[0];
+    const exitRoute = routes.find(rt => rt.kind === 'exit');
+    if (!mainRoute?.points?.length || mainRoute.points.length < 2) {
+      return { mainLengthM: 0, peakPosition: null, warmupRatio: null, prePeakRestM: 0, hasPrePeakRest: true };
+    }
+    const floorElev = new Map((floors || []).map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const elevOf = fid => floorElev.get(fid) ?? 0;
+    const to3d = (pts, fallbackFloorId) => pts.map(p => [p[0], p[1], Number.isFinite(p[2]) ? p[2] : elevOf(fallbackFloorId)]);
+    let pts3 = to3d(mainRoute.points, mainRoute.floorId);
+    if (exitRoute?.points?.length >= 2) {
+      const mEnd = pts3[pts3.length - 1], eStart = exitRoute.points[0];
+      if (Math.hypot(mEnd[0] - eStart[0], mEnd[1] - eStart[1]) <= 4.5) {
+        pts3 = pts3.concat(to3d(exitRoute.points.slice(1), exitRoute.floorId));
+      }
+    }
+    const samples = [[0, pts3[0][0], pts3[0][1], pts3[0][2]]];
+    let L = 0;
+    for (let i = 0; i < pts3.length - 1; i++) {
+      const a = pts3[i], b = pts3[i + 1];
+      const seg = Math.hypot(b[0] - a[0], b[1] - a[1], (b[2] - a[2]) * 1.2);
+      const count = Math.max(1, Math.ceil(seg));
+      for (let k = 1; k <= count; k++) {
+        const t = k / count;
+        samples.push([L + seg * t, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+      }
+      L += seg;
+    }
+    const mainEnemies = (clean.enemies || []).filter(e => e.branch !== 'optional' && Array.isArray(e.center));
+    if (mainEnemies.length < 2 || L < 8) {
+      return { mainLengthM: round2(L), peakPosition: null, warmupRatio: null, prePeakRestM: 0, hasPrePeakRest: true };
+    }
+    const scored = samples.map(([s, x, z, y]) => {
+      let p = 0;
+      for (const e of mainEnemies) {
+        const w = e.tier === 'boss' ? 6 : (e.tier === 'elite' ? 3 : 1);
+        const ey = elevOf(e.floorId);
+        const d = Math.hypot(x - e.center[0], z - e.center[1], (y - ey) * 1.5);
+        p += w * Math.exp(-d / 5.5);
+      }
+      return { s, p };
+    });
+    let best = 0;
+    for (let i = 1; i < scored.length; i++) if (scored[i].p > scored[best].p) best = i;
+    const peak = scored[best];
+    if (!(peak.p > 0)) {
+      return { mainLengthM: round2(L), peakPosition: null, warmupRatio: null, prePeakRestM: 0, hasPrePeakRest: true };
+    }
+    const earlyMax = scored.filter(pt => pt.s <= L * .35).reduce((m, pt) => Math.max(m, pt.p), 0);
+    const restThresh = peak.p * .22;
+    let maxRest = 0, runStart = null;
+    for (const pt of scored) {
+      if (pt.s > peak.s) break;
+      if (pt.p < restThresh) {
+        if (runStart === null) runStart = pt.s;
+        maxRest = Math.max(maxRest, pt.s - runStart);
+      } else {
+        runStart = null;
+      }
+    }
+    return {
+      mainLengthM: round2(L),
+      peakPosition: round2(peak.s / L),
+      warmupRatio: round2(earlyMax / peak.p),
+      prePeakRestM: round2(maxRest),
+      hasPrePeakRest: L < 25 || maxRest >= 4,
+    };
+  }
+
+  function analyzeCourtyardsAndOverlooks(rooms, floors, clean, pointInPolyFn) {
+    const floorElev = new Map((floors || []).map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const elevOf = fid => floorElev.get(fid) ?? 0;
+    const minElev = floors?.length ? Math.min(...floors.map(f => Number.isFinite(f.elevation) ? f.elevation : 0)) : 0;
+
+    const coveredCourtyards = [];
+    let maxCourtyardCoverRatio = 0;
+    const courtyards = rooms.filter(r => ['courtyard', 'atrium'].includes(r.kind) || (r.wallHeight === 0 && /中庭|庭院|courtyard|atrium/i.test(r.name || '')));
+    for (const cr of courtyards) {
+      const box = boxOf(cr.points), crElev = elevOf(cr.floorId);
+      const upperRooms = rooms.filter(other => elevOf(other.floorId) > crElev + .5 && !['bridge', 'platform'].includes(other.kind));
+      const w = Math.max(1, box.maxX - box.minX), h = Math.max(1, box.maxZ - box.minZ);
+      const step = Math.max(.6, Math.min(w, h) / 12);
+      let insideCount = 0, coveredCount = 0;
+      for (let x = box.minX + step * .5; x < box.maxX; x += step) {
+        for (let z = box.minZ + step * .5; z < box.maxZ; z += step) {
+          if (!pointInPolyFn([x, z], cr.points)) continue;
+          insideCount += 1;
+          if (upperRooms.some(u => pointInPolyFn([x, z], u.points))) coveredCount += 1;
+        }
+      }
+      const ratio = insideCount ? round2(coveredCount / insideCount) : 0;
+      maxCourtyardCoverRatio = Math.max(maxCourtyardCoverRatio, ratio);
+      if (ratio > .65) coveredCourtyards.push({ id: cr.id, coveredRatio: ratio });
+    }
+
+    const badOverlookRooms = [];
+    let validOverlookCount = 0;
+    const hasOpenVoidBelowOrAround = (r, pIn, pOut) => {
+      const rElev = elevOf(r.floorId);
+      const sameFloorOther = rooms.find(other => other.id !== r.id && other.floorId === r.floorId && pointInPolyFn(pOut, other.points));
+      if (sameFloorOther) {
+        // Valid if stepping out enters a same-floor open/courtyard/void or shared open edge.
+        if (roomIsWallless(sameFloorOther) || roomOpenEdgeList(sameFloorOther).length > 0) return true;
+        return false;
+      }
+      const lowerRooms = rooms.filter(low => elevOf(low.floorId) < rElev - .5);
+      for (const low of lowerRooms) {
+        if (!pointInPolyFn(pOut, low.points)) continue;
+        // Overlook is physically unobstructed if either the same lower hall spans beneath both balcony & drop zone,
+        // or the lower space is explicitly an open-air courtyard/atrium/pit (wallHeight 0 or extra-tall pit).
+        if (pointInPolyFn(pIn, low.points)) return true;
+        if (roomIsWallless(low) || ['courtyard', 'atrium', 'pit'].includes(low.kind)) return true;
+      }
+      return false;
+    };
+
+    for (const r of rooms) {
+      // Overlook edges: fully open edges plus railings / low parapets (you can see over them).
+      const rFloor = (floors || []).find(f => f.id === r.floorId);
+      const lookEdges = [...new Set([
+        ...roomOpenEdgeList(r),
+        ...resolveRoomEdges(r, rFloor?.height > 0 ? rFloor.height : ARCH_DEFAULTS.fallbackFloorHeight)
+          .filter(edge => (edge.type === 'railing' || edge.type === 'low_wall') && edge.height <= 1.3).map(edge => edge.index),
+      ])];
+      if (!lookEdges.length) continue;
+      if (elevOf(r.floorId) <= minElev + .5) continue;
+      const windSign = polySignedArea(r.points) >= 0 ? 1 : -1;
+      let validHere = 0;
+      for (const idx of lookEdges) {
+        if (idx < 0 || idx >= r.points.length) continue;
+        const a = r.points[idx], b = r.points[(idx + 1) % r.points.length];
+        const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz);
+        if (len < .2) continue;
+        let outX = (windSign * dz) / len, outZ = (-windSign * dx) / len;
+        const mid = [(a[0] + b[0]) * .5, (a[1] + b[1]) * .5];
+        if (pointInPolyFn([mid[0] + outX * .4, mid[1] + outZ * .4], r.points)) {
+          outX = -outX; outZ = -outZ;
+        }
+        const pOut = [mid[0] + outX * 1.5, mid[1] + outZ * 1.5];
+        const pIn = [mid[0] - outX * 1.0, mid[1] - outZ * 1.0];
+        if (hasOpenVoidBelowOrAround(r, pIn, pOut)) validHere += 1;
+      }
+      validOverlookCount += validHere;
+      if (validHere === 0) badOverlookRooms.push(r.id);
+    }
+
+    return { coveredCourtyards, maxCourtyardCoverRatio, badOverlookRooms, validOverlookCount };
+  }
+
+  /* Benchmark & telemetry metrics computed deterministically on AI_MAP_SPEC v1 data. */
+  function evaluateMapMetrics(data, opts = {}) {
+    const clean = data || {};
+    const rooms = (clean.rooms || []).filter(r => Array.isArray(r.points) && r.points.length >= 3);
+    const roomById = new Map(rooms.map(r => [r.id, r]));
+    const boxes = new Map(rooms.map(r => [r.id, boxOf(r.points)]));
+    const polyAreaAbs = pts => {
+      let s = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        s += a[0] * b[1] - b[0] * a[1];
+      }
+      return Math.abs(s) * .5;
+    };
+    const roomContaining = (floorId, pt) => rooms.find(r => (!floorId || r.floorId === floorId) && pointInPolygon(pt, r.points))?.id || null;
+    const polyNearPoly = (ptsA, ptsB, margin = .8) => {
+      if (!ptsA?.length || !ptsB?.length) return false;
+      const A = boxOf(ptsA), B = boxOf(ptsB);
+      if (Math.min(A.maxX, B.maxX) < Math.max(A.minX, B.minX) - margin || Math.min(A.maxZ, B.maxZ) < Math.max(A.minZ, B.minZ) - margin) return false;
+      for (const p of ptsA) if (pointInPolygon(p, ptsB)) return true;
+      for (const p of ptsB) if (pointInPolygon(p, ptsA)) return true;
+      for (let i = 0; i < ptsA.length; i++) {
+        if (segmentPolygonDist(ptsA[i], ptsA[(i + 1) % ptsA.length], ptsB) <= margin) return true;
+      }
+      return false;
+    };
+
+    // Build room connectivity graph (V rooms, E deduplicated edges with optional lock metadata).
+    const adj = new Map(rooms.map(r => [r.id, []]));
+    const edgeMeta = new Map();
+    const addEdge = (idA, idB, meta = {}) => {
+      if (!idA || !idB || idA === idB) return;
+      const key = idA < idB ? `${idA}|${idB}` : `${idB}|${idA}`;
+      if (!edgeMeta.has(key)) {
+        const rec = { a: idA < idB ? idA : idB, b: idA < idB ? idB : idA, locks: [] };
+        edgeMeta.set(key, rec);
+        adj.get(idA).push({ to: idB, key });
+        adj.get(idB).push({ to: idA, key });
+      }
+      if (meta.doorId || meta.objId) edgeMeta.get(key).locks.push(meta);
+    };
+
+    // Identify blocking / appearance-gated objects that can toggle passability.
+    const gateObjs = [];
+    for (const obj of clean.objects || []) {
+      if (!Array.isArray(obj.states) || !obj.states.length || !obj.points?.length) continue;
+      const initId = obj.initialState ?? obj.states[0].id;
+      const initSt = obj.states.find(s => s.id === initId) || obj.states[0];
+      const initSolid = (initSt.solid ?? obj.solid) === true && initSt.present !== false;
+      const initAbsent = initSt.present === false;
+      const hasPassable = obj.states.some(s => (s.solid ?? obj.solid) === false || s.present === false);
+      const hasPresent = obj.states.some(s => s.present !== false);
+      if (initSolid && hasPassable) gateObjs.push({ id: obj.id, floorId: obj.floorId, points: obj.points, kind: 'blocker' });
+      else if (initAbsent && hasPresent) {
+        const presentPts = obj.states.find(s => s.present !== false && s.points?.length)?.points || obj.points;
+        gateObjs.push({ id: obj.id, floorId: obj.floorId, points: presentPts, kind: 'bridge' });
+      }
+    }
+
+    const doorRooms = new Map();
+    for (const door of clean.doors || []) {
+      if (!Array.isArray(door.points) || door.points.length !== 2) continue;
+      const mid = [(door.points[0][0] + door.points[1][0]) / 2, (door.points[0][1] + door.points[1][1]) / 2];
+      const matched = [];
+      for (const r of rooms) {
+        if (r.floorId !== door.floorId) continue;
+        const hit = r.points.some((p, i) => segmentDistance(mid, p, r.points[(i + 1) % r.points.length]) <= .45);
+        if (hit) matched.push(r.id);
+      }
+      doorRooms.set(door.id, matched);
+      const blocker = gateObjs.find(g => g.kind === 'blocker' && g.floorId === door.floorId && segmentPolygonDist(door.points[0], door.points[1], g.points) <= .8);
+      const lockInfo = {};
+      if (door.initial === 'closed') lockInfo.doorId = door.id;
+      if (blocker) lockInfo.objId = blocker.id;
+      for (let i = 0; i < matched.length; i++) {
+        for (let j = i + 1; j < matched.length; j++) addEdge(matched[i], matched[j], lockInfo);
+      }
+    }
+
+    // Open shared room edges / open wallHeight:0 rooms connect directly on the same floor.
+    const edgeOnOpenSide = (room, otherPts) => {
+      const openSet = new Set(roomOpenEdgeList(room));
+      if (roomIsWallless(room)) return true;
+      if (!openSet.size) return false;
+      for (const idx of openSet) {
+        if (idx < 0 || idx >= room.points.length) continue;
+        const p = room.points[idx], q = room.points[(idx + 1) % room.points.length];
+        const mid = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+        if (otherPts.some((a, j) => segmentDistance(mid, a, otherPts[(j + 1) % otherPts.length]) <= .35)) return true;
+      }
+      return false;
+    };
+    let hasOpenCourtyardOrEdge = rooms.some(r => roomIsWallless(r) || roomOpenEdgeList(r).length > 0);
+    for (let i = 0; i < rooms.length; i++) {
+      for (let j = i + 1; j < rooms.length; j++) {
+        const r1 = rooms[i], r2 = rooms[j];
+        if (r1.floorId !== r2.floorId) continue;
+        if (!sharedRoomEdge(r1.points, r2.points, .25)) continue;
+        if (edgeOnOpenSide(r1, r2.points) || edgeOnOpenSide(r2, r1.points)) {
+          hasOpenCourtyardOrEdge = true;
+          const blocker = gateObjs.find(g => g.floorId === r1.floorId && polyNearPoly(r1.points, g.points, .35) && polyNearPoly(r2.points, g.points, .35));
+          addEdge(r1.id, r2.id, blocker ? { objId: blocker.id } : {});
+        }
+      }
+    }
+
+    // Cross-floor stairs connectivity.
+    for (const stair of clean.stairs || []) {
+      if (!stair.points?.length) continue;
+      const fromRooms = rooms.filter(r => r.floorId === stair.fromFloorId && polyNearPoly(stair.points, r.points, .8)).map(r => r.id);
+      const toRooms = rooms.filter(r => r.floorId === stair.toFloorId && polyNearPoly(stair.points, r.points, .8)).map(r => r.id);
+      for (const a of fromRooms) for (const b of toRooms) addEdge(a, b, {});
+    }
+    // Cross-floor vertical ladder connectivity.
+    for (const obj of clean.objects || []) {
+      if (obj.kind !== 'ladder') continue;
+      const lad = resolveLadderGeometry(clean, obj);
+      if (!lad || !lad.isCrossFloor || !lad.climbable) continue;
+      const fromRooms = rooms.filter(r => r.floorId === lad.lowFloorId && (pointInPolygon(lad.bottomExit, r.points) || polyNearPoly(obj.points, r.points, 1.0))).map(r => r.id);
+      const toRooms = rooms.filter(r => r.floorId === lad.upperFloorId && (pointInPolygon(lad.topExit, r.points) || (lad.openingPoints && polyNearPoly(lad.openingPoints, r.points, 1.0)))).map(r => r.id);
+      for (const a of fromRooms) for (const b of toRooms) addEdge(a, b, {});
+    }
+
+    // Connected components & cyclomatic loop count.
+    const V = rooms.length;
+    const E = edgeMeta.size;
+    let C = 0;
+    const compVisited = new Set();
+    for (const r of rooms) {
+      if (compVisited.has(r.id)) continue;
+      C += 1;
+      const q = [r.id];
+      compVisited.add(r.id);
+      while (q.length) {
+        const cur = q.shift();
+        for (const e of adj.get(cur) || []) {
+          if (!compVisited.has(e.to)) { compVisited.add(e.to); q.push(e.to); }
+        }
+      }
+    }
+    const loopCount = Math.max(0, E - V + C);
+
+    const routes = clean.routes || [];
+    const mainRoute = routes.find(rt => rt.kind === 'main') || routes[0];
+    const startRoomId = (mainRoute?.points?.length ? roomContaining(mainRoute.floorId, mainRoute.points[0]) : null) || rooms[0]?.id || null;
+    const endRoomIds = new Set();
+    for (const rt of routes) {
+      if (!['main', 'exit'].includes(rt.kind) || !rt.points?.length) continue;
+      const last = rt.points[rt.points.length - 1];
+      const rid = roomContaining(null, last) || roomContaining(rt.floorId, last);
+      if (rid) endRoomIds.add(rid);
+    }
+
+    // Unconstrained BFS reachability from startRoomId.
+    const reachableFromStart = new Set();
+    if (startRoomId && adj.has(startRoomId)) {
+      const q = [startRoomId];
+      reachableFromStart.add(startRoomId);
+      while (q.length) {
+        const cur = q.shift();
+        for (const e of adj.get(cur) || []) {
+          if (!reachableFromStart.has(e.to)) { reachableFromStart.add(e.to); q.push(e.to); }
+        }
+      }
+    }
+    const unreachableRooms = rooms.filter(r => !reachableFromStart.has(r.id)).map(r => r.id);
+    const doorlessRooms = rooms.filter(r => !(adj.get(r.id)?.length)).map(r => r.id);
+
+    const unrewardedDeadEnds = [];
+    for (const r of rooms) {
+      const deg = (adj.get(r.id) || []).length;
+      if (deg > 1 || r.id === startRoomId || endRoomIds.has(r.id)) continue;
+      const hasObj = (clean.objects || []).some(o => o.floorId === r.floorId && !['floor-finish', 'floor-inlay'].includes(o.kind) && o.points?.length && pointInPolygon(polyCenter(o.points), r.points));
+      const hasRewardEnemy = (clean.enemies || []).some(e => (e.roomId === r.id || (e.floorId === r.floorId && e.center && pointInPolygon(e.center, r.points))) && (e.tier !== 'normal' || e.branch === 'optional'));
+      if (!hasObj && !hasRewardEnemy) unrewardedDeadEnds.push(r.id);
+    }
+    const deadEndRatio = V ? round2(unrewardedDeadEnds.length / V) : 0;
+
+    let verticalOverlapPairs = 0;
+    for (let i = 0; i < rooms.length; i++) {
+      for (let j = i + 1; j < rooms.length; j++) {
+        if (rooms[i].floorId === rooms[j].floorId) continue;
+        const A = boxes.get(rooms[i].id), B = boxes.get(rooms[j].id);
+        const ox = Math.max(0, Math.min(A.maxX, B.maxX) - Math.max(A.minX, B.minX));
+        const oz = Math.max(0, Math.min(A.maxZ, B.maxZ) - Math.max(A.minZ, B.minZ));
+        if (ox * oz > 1) verticalOverlapPairs += 1;
+      }
+    }
+
+    // Progression deadlock check across doors, stateful blockers, and links[].
+    const entityHostRoom = id => {
+      if (!id) return null;
+      if (roomById.has(id)) return id;
+      const enemy = (clean.enemies || []).find(e => e.id === id);
+      if (enemy) return enemy.roomId || (enemy.center ? roomContaining(enemy.floorId, enemy.center) : null);
+      const obj = (clean.objects || []).find(o => o.id === id);
+      if (obj?.points?.length) return roomContaining(obj.floorId, polyCenter(obj.points));
+      const dr = doorRooms.get(id);
+      return dr?.length ? dr[0] : null;
+    };
+    const unlockedDoors = new Set();
+    const unlockedObjs = new Set();
+    const triggeredLinks = new Set();
+    let reachedProg = new Set();
+    for (let pass = 0; pass < 32; pass++) {
+      reachedProg = new Set();
+      if (startRoomId && adj.has(startRoomId)) {
+        const q = [startRoomId];
+        reachedProg.add(startRoomId);
+        while (q.length) {
+          const cur = q.shift();
+          for (const e of adj.get(cur) || []) {
+            if (reachedProg.has(e.to)) continue;
+            const rec = edgeMeta.get(e.key);
+            const blocked = rec.locks.some(lk => (lk.doorId && !unlockedDoors.has(lk.doorId)) || (lk.objId && !unlockedObjs.has(lk.objId)));
+            if (!blocked) { reachedProg.add(e.to); q.push(e.to); }
+          }
+        }
+      }
+      let progressed = false;
+      for (const lk of clean.links || []) {
+        if (triggeredLinks.has(lk.id)) continue;
+        const fromList = Array.isArray(lk.from) ? lk.from : [lk.from];
+        const fromRooms = fromList.map(entityHostRoom);
+        const ready = lk.require === 'all'
+          ? fromRooms.length > 0 && fromRooms.every(rid => rid && reachedProg.has(rid))
+          : fromRooms.some(rid => rid && reachedProg.has(rid));
+        if (!ready) continue;
+        triggeredLinks.add(lk.id);
+        progressed = true;
+        for (const t of Array.isArray(lk.to) ? lk.to : [lk.to]) {
+          const tid = typeof t === 'object' ? t.id : t;
+          const tstate = typeof t === 'object' ? t.state : 'open';
+          if (doorRooms.has(tid) && tstate === 'open') unlockedDoors.add(tid);
+          const gate = gateObjs.find(g => g.id === tid);
+          if (gate) {
+            const targetObj = (clean.objects || []).find(o => o.id === tid);
+            const st = targetObj?.states?.find(s => s.id === tstate);
+            if (!st || (st.solid ?? targetObj.solid) === false || st.present === false || (gate.kind === 'bridge' && st.present !== false)) {
+              unlockedObjs.add(tid);
+            }
+          }
+        }
+      }
+      if (!progressed) break;
+    }
+    const deadlockedLinks = (clean.links || []).filter(lk => !triggeredLinks.has(lk.id)).map(lk => lk.id);
+    const lockedOffRooms = [...reachableFromStart].filter(rid => !reachedProg.has(rid));
+
+    // Pacing, combat readability, & obstacle reachability.
+    const densities = [];
+    const emptyCombatRooms = [];
+    const blockedRooms = [];
+    let maxRoomUnreachableRatio = 0;
+    let combatRooms = 0, coverTotal = 0;
+    const nonCoverKinds = new Set(['floor-finish', 'floor-inlay', 'roof', 'combat-space', 'extract', 'spawn']);
+    const staticSolidObjects = (clean.objects || []).filter(o => o.solid === true && !o.states?.length && !nonCoverKinds.has(o.kind) && o.points?.length >= 3);
+    for (const r of rooms) {
+      const area = Math.max(1, r.area || polyAreaAbs(r.points));
+      const enemyCount = (clean.enemies || []).filter(e => e.roomId === r.id || (e.floorId === r.floorId && e.center && pointInPolygon(e.center, r.points))).length;
+      densities.push(enemyCount / area * 100);
+      const roomCovers = (clean.objects || []).filter(o => o.floorId === r.floorId && o.solid === true && !nonCoverKinds.has(o.kind) && pointInsideOrVertexInside(o, r.points));
+      if (enemyCount > 0) {
+        combatRooms += 1;
+        coverTotal += roomCovers.length;
+        if (area >= 36 && roomCovers.length === 0) emptyCombatRooms.push(r.id);
+      }
+      const roomStatics = staticSolidObjects.filter(o => o.floorId === r.floorId && pointInsideOrVertexInside(o, r.points));
+      if (roomStatics.length >= 2) {
+        const sources = [];
+        for (const d of clean.doors || []) {
+          if (d.floorId !== r.floorId || d.points?.length !== 2) continue;
+          const mid = [(d.points[0][0] + d.points[1][0]) * .5, (d.points[0][1] + d.points[1][1]) * .5];
+          if ((doorRooms.get(d.id) || []).includes(r.id) || r.points.some((p, i) => segmentDistance(mid, p, r.points[(i + 1) % r.points.length]) <= .55)) {
+            sources.push({ point: mid });
+          }
+        }
+        for (const st of clean.stairs || []) {
+          if ((st.fromFloorId === r.floorId || st.toFloorId === r.floorId) && st.points?.length && polyNearPoly(st.points, r.points, .6)) {
+            sources.push({ point: polyCenter(st.points) });
+          }
+        }
+        for (const rt of routes) {
+          for (const p of rt.points || []) {
+            if (pointInPolygon(p, r.points)) sources.push({ point: [p[0], p[1]] });
+          }
+        }
+        if (sources.length) {
+          const rb = boxes.get(r.id);
+          const df = distanceField({
+            rooms: [r],
+            doors: [],
+            solids: roomStatics,
+            sources,
+            bounds: { minX: rb.minX - .5, maxX: rb.maxX + .5, minZ: rb.minZ - .5, maxZ: rb.maxZ + .5 },
+            cell: .45,
+          });
+          if (df.walkable > 0) {
+            const ratio = round2(df.unreachable / df.walkable);
+            maxRoomUnreachableRatio = Math.max(maxRoomUnreachableRatio, ratio);
+            if (ratio > .15) blockedRooms.push(r.id);
+          }
+        }
+      }
+    }
+    const meanDen = densities.length ? densities.reduce((a, b) => a + b, 0) / densities.length : 0;
+    const densityStdDev = densities.length ? round2(Math.sqrt(densities.reduce((s, d) => s + (d - meanDen) ** 2, 0) / densities.length)) : 0;
+    const coverPerCombatRoom = combatRooms ? round2(coverTotal / combatRooms) : 0;
+    let minDoorEnemyDistM = null;
+    const campedDoorEnemies = [];
+    for (const d of clean.doors || []) {
+      if (d.points?.length !== 2) continue;
+      const hostIds = doorRooms.get(d.id) || [];
+      for (const e of clean.enemies || []) {
+        if (e.floorId !== d.floorId || !Array.isArray(e.center)) continue;
+        const dist = segmentDistance(e.center, d.points[0], d.points[1]);
+        if (minDoorEnemyDistM === null || dist < minDoorEnemyDistM) minDoorEnemyDistM = round2(dist);
+        const erId = e.roomId || roomContaining(e.floorId, e.center);
+        const er = erId ? roomById.get(erId) : null;
+        if (er && hostIds.includes(er.id) && Math.max(1, er.area || polyAreaAbs(er.points)) >= 20 && dist < 2.3) {
+          campedDoorEnemies.push({ enemyId: e.id, doorId: d.id, roomId: er.id, distM: round2(dist) });
+        }
+      }
+    }
+
+    const rewardObjKinds = new Set(['loot', 'chest', 'artifact', 'interaction', 'altar', 'display', 'supply', 'fountain', 'extract', 'bench']);
+    const unrewardedOptionalRoutes = [];
+    const mainPts = (mainRoute?.points || []).map(p => [p[0], p[1]]);
+    for (const rt of routes) {
+      if (!['optional', 'secret'].includes(rt.kind) || !rt.points?.length) continue;
+      const last = rt.points[rt.points.length - 1];
+      const endPt = [last[0], last[1]];
+      const endRoomId = roomContaining(null, endPt) || roomContaining(rt.floorId, endPt);
+      const endRoom = endRoomId ? roomById.get(endRoomId) : null;
+      const loopsBackToMain = loopCount >= 1 && mainPts.some(mp => Math.hypot(mp[0] - endPt[0], mp[1] - endPt[1]) <= 4.5);
+      const nearRewardObj = (clean.objects || []).some(o =>
+        (rewardObjKinds.has(o.kind) || (Array.isArray(o.states) && o.states.length >= 2)) &&
+        o.points?.length &&
+        (Math.hypot(polyCenter(o.points)[0] - endPt[0], polyCenter(o.points)[1] - endPt[1]) <= 4.5 ||
+          (endRoom && o.floorId === endRoom.floorId && pointInsideOrVertexInside(o, endRoom.points)))
+      );
+      const nearRewardEnemy = (clean.enemies || []).some(e =>
+        (e.branch === 'optional' || e.tier === 'elite' || e.tier === 'boss') &&
+        Array.isArray(e.center) &&
+        (Math.hypot(e.center[0] - endPt[0], e.center[1] - endPt[1]) <= 5.0 ||
+          (endRoom && (e.roomId === endRoom.id || (e.floorId === endRoom.floorId && pointInPolygon(e.center, endRoom.points)))))
+      );
+      if (!loopsBackToMain && !nearRewardObj && !nearRewardEnemy) {
+        unrewardedOptionalRoutes.push(rt.id);
+      }
+    }
+
+    const routePacing = analyzeRoutePacing(clean, clean.floors || []);
+    const spatial = analyzeCourtyardsAndOverlooks(rooms, clean.floors || [], clean, pointInPolygon);
+    const ue = buildUeWhiteboxSpec(clean);
+    const solidCoverCount = (clean.objects || []).filter(o => o.solid === true && !nonCoverKinds.has(o.kind)).length;
+    const statefulObjectCount = (clean.objects || []).filter(o => Array.isArray(o.states) && o.states.length >= 2).length;
+    const nonRectRoomIds = rooms.filter(r => !isAxisRect(r.points)).map(r => r.id);
+
+    let patchFidelity = null;
+    if (opts.baseData && ((Array.isArray(opts.preserveIds) && opts.preserveIds.length) || Array.isArray(opts.allowedEditIds))) {
+      const indexOf = doc => {
+        const m = new Map();
+        for (const k of ['rooms', 'doors', 'windows', 'objects', 'enemies', 'stairs', 'water', 'routes', 'links']) {
+          for (const item of doc[k] || []) if (item?.id) m.set(item.id, item);
+        }
+        return m;
+      };
+      const baseIdx = indexOf(opts.baseData), curIdx = indexOf(clean);
+      const missingIds = [], driftedIds = [];
+      for (const pid of opts.preserveIds || []) {
+        const a = baseIdx.get(pid), b = curIdx.get(pid);
+        if (!b) { missingIds.push(pid); continue; }
+        if (a && JSON.stringify(a.points || a.center) !== JSON.stringify(b.points || b.center)) driftedIds.push(pid);
+      }
+      const collateralIds = [];
+      if (Array.isArray(opts.allowedEditIds)) {
+        const allowed = new Set(opts.allowedEditIds);
+        for (const [bid, baseItem] of baseIdx.entries()) {
+          if (allowed.has(bid)) continue;
+          const curItem = curIdx.get(bid);
+          if (!curItem || JSON.stringify(baseItem) !== JSON.stringify(curItem)) collateralIds.push(bid);
+        }
+      }
+      patchFidelity = { missingIds, driftedIds, collateralIds, intact: !missingIds.length && !driftedIds.length && !collateralIds.length };
+    }
+
+    return {
+      counts: {
+        floors: (clean.floors || []).length,
+        rooms: V,
+        nonRectRooms: nonRectRoomIds.length,
+        doors: (clean.doors || []).length,
+        stairs: (clean.stairs || []).length,
+        objects: (clean.objects || []).length,
+        statefulObjects: statefulObjectCount,
+        solidCoverCount,
+        enemies: (clean.enemies || []).length,
+        routes: routes.length,
+        routeKinds: [...new Set(routes.map(rt => rt.kind))],
+        links: (clean.links || []).length,
+      },
+      topology: {
+        nodes: V, edges: E, components: C, loopCount,
+        nonRectRoomIds, nonRectRoomCount: nonRectRoomIds.length,
+        startRoomId, endRoomIds: [...endRoomIds],
+        unreachableRooms, doorlessRooms, unrewardedDeadEnds, deadEndRatio,
+        verticalOverlapPairs, hasOpenCourtyardOrEdge,
+      },
+      spatial,
+      navigation: { blockedRooms, maxRoomUnreachableRatio },
+      progression: { deadlockedLinks, lockedOffRooms, noDeadlock: !deadlockedLinks.length && !lockedOffRooms.length },
+      pacing: {
+        densityStdDev, coverPerCombatRoom, minDoorEnemyDistM,
+        emptyCombatRooms, doorSpawnCampCount: campedDoorEnemies.length, campedDoorEnemies,
+        unrewardedOptionalRoutes, ...routePacing,
+      },
+      ue: { preflight: ue.preflight, expectedCounts: ue.expectedCounts },
+      patchFidelity,
+    };
+  }
+
+  function gradeBenchmarkCase(rawInput, caseSpec = {}, opts = {}) {
+    const validator = opts.validator || root.WorkbenchValidate;
+    const isPatch = Boolean(rawInput && (rawInput.patch || rawInput.upsertRooms || rawInput.upsertDoors || rawInput.upsertObjects) && opts.baseData);
+    const expanded = isPatch
+      ? applyAiPatch(opts.baseData, rawInput, { autoSnap: false }).data
+      : expandRelativeLayout(rawInput);
+
+    const preVal = validator ? validator.validate(expanded) : { errors: [], warnings: [] };
+    const preSnapErrors = preVal.errors || [];
+    const preSnapWarnings = preVal.warnings || [];
+
+    let finalData = expanded, fixes = [];
+    if (preSnapErrors.length === 0) {
+      const snapped = snapAndClearGeometry(expanded);
+      finalData = snapped.data;
+      fixes = snapped.fixes;
+    }
+    const postVal = validator ? validator.validate(finalData) : { errors: [], warnings: [] };
+    const postErrors = postVal.errors || [];
+    const postWarnings = postVal.warnings || [];
+    const totalSnapShiftM = round2(fixes.reduce((sum, fx) => sum + (Number.isFinite(fx.dist) ? fx.dist : Math.hypot(fx.dx || 0, fx.dz || 0)), 0));
+
+    const checks = caseSpec.hardChecks || {};
+    const metrics = evaluateMapMetrics(finalData, {
+      baseData: opts.baseData,
+      preserveIds: checks.preserveIds || [],
+      allowedEditIds: checks.allowedEditIds || null,
+    });
+    const allIds = new Set();
+    for (const k of ['floors', 'rooms', 'doors', 'objects', 'enemies', 'stairs', 'water', 'routes', 'links']) {
+      for (const item of finalData[k] || []) if (item?.id) allIds.add(item.id);
+    }
+
+    const failedChecks = [];
+    if (postErrors.length) failedChecks.push(`schema-errors:${postErrors.length}`);
+    if (checks.requireZeroPreSnapErrors && preSnapErrors.length) failedChecks.push(`pre-snap-errors:${preSnapErrors.length}`);
+    if (checks.requireZeroPostWarnings && postWarnings.length) failedChecks.push(`post-warnings:${postWarnings.map(w => w.code).join(',')}`);
+    if (checks.maxPreSnapWarnings !== undefined && preSnapWarnings.length > checks.maxPreSnapWarnings) failedChecks.push(`pre-snap-warnings:${preSnapWarnings.length}>${checks.maxPreSnapWarnings}`);
+    if (checks.maxSnapFixCount !== undefined && fixes.length > checks.maxSnapFixCount) failedChecks.push(`snap-fixes:${fixes.length}>${checks.maxSnapFixCount}`);
+    if (checks.minFloors && metrics.counts.floors < checks.minFloors) failedChecks.push(`minFloors:${metrics.counts.floors}<${checks.minFloors}`);
+    if (checks.minRooms && metrics.counts.rooms < checks.minRooms) failedChecks.push(`minRooms:${metrics.counts.rooms}<${checks.minRooms}`);
+    if (checks.maxRooms && metrics.counts.rooms > checks.maxRooms) failedChecks.push(`maxRooms:${metrics.counts.rooms}>${checks.maxRooms}`);
+    if (checks.minNonRectRooms && metrics.topology.nonRectRoomCount < checks.minNonRectRooms) failedChecks.push(`minNonRectRooms:${metrics.topology.nonRectRoomCount}<${checks.minNonRectRooms}`);
+    if (checks.minObjects !== undefined && metrics.counts.objects < checks.minObjects) failedChecks.push(`minObjects:${metrics.counts.objects}<${checks.minObjects}`);
+    if (checks.minStatefulObjects !== undefined && metrics.counts.statefulObjects < checks.minStatefulObjects) failedChecks.push(`minStatefulObjects:${metrics.counts.statefulObjects}<${checks.minStatefulObjects}`);
+    if (checks.minEnemies !== undefined && metrics.counts.enemies < checks.minEnemies) failedChecks.push(`minEnemies:${metrics.counts.enemies}<${checks.minEnemies}`);
+    if (checks.minLoopCount !== undefined && metrics.topology.loopCount < checks.minLoopCount) failedChecks.push(`minLoopCount:${metrics.topology.loopCount}<${checks.minLoopCount}`);
+    if (checks.maxDeadEndRatio !== undefined && metrics.topology.deadEndRatio > checks.maxDeadEndRatio) failedChecks.push(`deadEndRatio:${metrics.topology.deadEndRatio}>${checks.maxDeadEndRatio}`);
+    if (checks.zeroUnreachableRooms && metrics.topology.unreachableRooms.length) failedChecks.push(`unreachableRooms:${metrics.topology.unreachableRooms.join(',')}`);
+    if (Array.isArray(checks.mustContainRouteKinds)) {
+      for (const rk of checks.mustContainRouteKinds) {
+        if (!metrics.counts.routeKinds.includes(rk)) failedChecks.push(`missingRouteKind:${rk}`);
+      }
+    }
+    if (checks.minSolidCover && metrics.counts.solidCoverCount < checks.minSolidCover) failedChecks.push(`minSolidCover:${metrics.counts.solidCoverCount}<${checks.minSolidCover}`);
+    if (checks.minStairs && metrics.counts.stairs < checks.minStairs) failedChecks.push(`minStairs:${metrics.counts.stairs}<${checks.minStairs}`);
+    if (checks.requireStairBottom && metrics.ue.preflight.missingStairBottom.length) failedChecks.push(`missingStairBottom:${metrics.ue.preflight.missingStairBottom.join(',')}`);
+    if (checks.minVerticalOverlapPairs && metrics.topology.verticalOverlapPairs < checks.minVerticalOverlapPairs) failedChecks.push(`verticalOverlap:${metrics.topology.verticalOverlapPairs}<${checks.minVerticalOverlapPairs}`);
+    if (checks.requireOpenCourtyardOrEdge && !metrics.topology.hasOpenCourtyardOrEdge) failedChecks.push('missingOpenCourtyardOrEdge');
+    if (checks.maxCourtyardCoverRatio !== undefined && metrics.spatial.maxCourtyardCoverRatio > checks.maxCourtyardCoverRatio) failedChecks.push(`courtyardCovered:${metrics.spatial.maxCourtyardCoverRatio}>${checks.maxCourtyardCoverRatio}`);
+    if (checks.requireValidOverlook && (metrics.spatial.validOverlookCount < 1 || metrics.spatial.badOverlookRooms.length > 0)) failedChecks.push(`invalidOverlook:${metrics.spatial.badOverlookRooms.join(',') || 'none'}`);
+    if (checks.minLinks && metrics.counts.links < checks.minLinks) failedChecks.push(`minLinks:${metrics.counts.links}<${checks.minLinks}`);
+    if (checks.noDeadlock && !metrics.progression.noDeadlock) failedChecks.push(`deadlock:links=${metrics.progression.deadlockedLinks.join(',')};rooms=${metrics.progression.lockedOffRooms.join(',')}`);
+    if (checks.minPeakPosition !== undefined && metrics.pacing.peakPosition !== null && metrics.pacing.peakPosition < checks.minPeakPosition) failedChecks.push(`peakPosition:${metrics.pacing.peakPosition}<${checks.minPeakPosition}`);
+    if (checks.requirePrePeakRest && !metrics.pacing.hasPrePeakRest) failedChecks.push(`missingPrePeakRest:${metrics.pacing.prePeakRestM}m`);
+    if (checks.minDoorEnemyDistM !== undefined && metrics.pacing.minDoorEnemyDistM !== null && metrics.pacing.minDoorEnemyDistM < checks.minDoorEnemyDistM) failedChecks.push(`doorEnemyTooClose:${metrics.pacing.minDoorEnemyDistM}<${checks.minDoorEnemyDistM}`);
+    if (checks.maxEmptyCombatRooms !== undefined && metrics.pacing.emptyCombatRooms.length > checks.maxEmptyCombatRooms) failedChecks.push(`emptyCombatRooms:${metrics.pacing.emptyCombatRooms.join(',')}`);
+    if (Array.isArray(checks.mustIncludeIds)) {
+      for (const reqId of checks.mustIncludeIds) if (!allIds.has(reqId)) failedChecks.push(`missingId:${reqId}`);
+    }
+    if (metrics.patchFidelity && (metrics.patchFidelity.missingIds.length || metrics.patchFidelity.driftedIds.length)) {
+      failedChecks.push(`patchDrift:missing=${metrics.patchFidelity.missingIds.join(',')};drifted=${metrics.patchFidelity.driftedIds.join(',')}`);
+    }
+    if (checks.zeroCollateralEdits && metrics.patchFidelity?.collateralIds?.length) {
+      failedChecks.push(`collateralEdits:${metrics.patchFidelity.collateralIds.join(',')}`);
+    }
+
+    // Continuous design quality evaluation (deducts points even when hard gates pass).
+    const qualityDeductions = [];
+    const addQual = (code, points, detail) => { if (points > 0) qualityDeductions.push({ code, points, detail }); };
+    if (metrics.topology.unrewardedDeadEnds.length) {
+      addQual('unrewarded-dead-end', Math.min(12, metrics.topology.unrewardedDeadEnds.length * 4), metrics.topology.unrewardedDeadEnds.join(','));
+    }
+    if (metrics.pacing.emptyCombatRooms.length) {
+      addQual('empty-combat-arena', Math.min(12, metrics.pacing.emptyCombatRooms.length * 4), metrics.pacing.emptyCombatRooms.join(','));
+    }
+    if (metrics.pacing.doorSpawnCampCount) {
+      addQual('door-spawn-camp', Math.min(12, metrics.pacing.doorSpawnCampCount * 5), metrics.pacing.campedDoorEnemies.map(c => `${c.enemyId}@${c.doorId}(${c.distM}m)`).join(','));
+    }
+    if (metrics.spatial.coveredCourtyards.length) {
+      const pts = Math.min(12, metrics.spatial.coveredCourtyards.reduce((s, c) => s + (c.coveredRatio >= .85 ? 8 : 4), 0));
+      addQual('covered-courtyard', pts, metrics.spatial.coveredCourtyards.map(c => `${c.id}(${Math.round(c.coveredRatio * 100)}%)`).join(','));
+    }
+    if (metrics.spatial.badOverlookRooms.length) {
+      addQual('bad-overlook-edge', Math.min(10, metrics.spatial.badOverlookRooms.length * 8), metrics.spatial.badOverlookRooms.join(','));
+    }
+    if (metrics.pacing.peakPosition !== null && metrics.pacing.peakPosition < .30 && metrics.pacing.mainLengthM >= 15) {
+      addQual('inverted-pacing', 6, `peakPos=${metrics.pacing.peakPosition}`);
+    }
+    if (metrics.pacing.peakPosition !== null && !metrics.pacing.hasPrePeakRest && metrics.pacing.mainLengthM >= 25) {
+      addQual('no-pre-peak-rest', 4, `rest=${metrics.pacing.prePeakRestM}m`);
+    }
+    if (metrics.pacing.unrewardedOptionalRoutes.length) {
+      addQual('unrewarded-optional-route', Math.min(8, metrics.pacing.unrewardedOptionalRoutes.length * 4), metrics.pacing.unrewardedOptionalRoutes.join(','));
+    }
+    if (metrics.navigation.blockedRooms.length) {
+      addQual('blocked-room-pocket', Math.min(10, metrics.navigation.blockedRooms.length * 5), metrics.navigation.blockedRooms.join(','));
+    }
+    if (metrics.ue.preflight.fallbackKindObjects.length) {
+      addQual('ue-fallback-kind', Math.min(6, metrics.ue.preflight.fallbackKindObjects.length * 2), metrics.ue.preflight.fallbackKindObjects.map(o => `${o.id}:${o.kind}`).join(','));
+    }
+
+    const qualityPenalty = qualityDeductions.reduce((s, d) => s + d.points, 0);
+    const qualityScore = postErrors.length ? 0 : Math.max(0, 100 - qualityPenalty);
+    const totalGates = Math.max(1, Object.keys(checks).length + 1);
+    const hardPenalty = failedChecks.length * Math.round(80 / Math.max(4, totalGates)) + Math.min(18, fixes.length * 4);
+    const score = postErrors.length ? 0 : Math.max(0, Math.min(100, 100 - hardPenalty - qualityPenalty));
+
+    return {
+      caseId: caseSpec.id || null,
+      passed: failedChecks.length === 0,
+      score,
+      qualityScore,
+      qualityDeductions,
+      preSnapErrors: preSnapErrors.length,
+      preSnapWarnings: preSnapWarnings.map(w => w.code),
+      snapFixCount: fixes.length,
+      totalSnapShiftM,
+      postErrors: postErrors.length,
+      postWarnings: postWarnings.map(w => w.code),
+      failedChecks,
+      metrics,
+    };
+  }
+
+
+  // Unified 8-angle stair geometry helper: always normalizes lowEnd (t=0) -> highEnd (t=1)
+  // along unit climb vector (ux, uz) and across vector (vx, vz) = (-uz, ux).
+  function resolveStairRamp(stair, roomsByFloor, elevationOf) {
+    if (!stair || !stair.points?.length) return null;
+    const box = boxOf(stair.points);
+    const fromE = elevationOf(stair.fromFloorId);
+    const toE = elevationOf(stair.toFloorId);
+    const lowFloorId = fromE <= toE ? stair.fromFloorId : stair.toFloorId;
+    const upperFloorId = fromE <= toE ? stair.toFloorId : stair.fromFloorId;
+    const lowElev = Math.min(fromE, toE);
+    const upperElev = Math.max(fromE, toE);
+    const side = stairSide(stair, box, roomsByFloor, elevationOf);
+    const climbsUp = toE >= fromE;
+    const ux = climbsUp ? side.ux : -side.ux;
+    const uz = climbsUp ? side.uz : -side.uz;
+    const vx = -uz, vz = ux;
+    const climbSign = climbsUp ? side.sign : -side.sign;
+    let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+    for (const p of stair.points) {
+      const u = p[0] * ux + p[1] * uz;
+      const v = p[0] * vx + p[1] * vz;
+      if (u < uMin) uMin = u;
+      if (u > uMax) uMax = u;
+      if (v < vMin) vMin = v;
+      if (v > vMax) vMax = v;
+    }
+    const length = Math.max(0.2, uMax - uMin);
+    const width = Math.max(0.2, vMax - vMin);
+    const uMid = (uMin + uMax) / 2;
+    const vMid = (vMin + vMax) / 2;
+    const cx = uMid * ux + vMid * vx;
+    const cz = uMid * uz + vMid * vz;
+    const halfLen = length / 2;
+    const halfWid = width / 2;
+    const ptLocal = (du, dv) => [cx + du * ux + dv * vx, cz + du * uz + dv * vz];
+    const lowEdge = ptLocal(-halfLen, 0);
+    const highEdge = ptLocal(halfLen, 0);
+    const lowMouth = ptLocal(-halfLen - 0.45, 0);
+    const highMouth = ptLocal(halfLen + 0.45, 0);
+    const leftRail = [ptLocal(-halfLen, -halfWid), ptLocal(halfLen, -halfWid)];
+    const rightRail = [ptLocal(-halfLen, halfWid), ptLocal(halfLen, halfWid)];
+    const localOf = (px, pz) => [(px - cx) * ux + (pz - cz) * uz, (px - cx) * vx + (pz - cz) * vz];
+    const tAt = (px, pz) => {
+      const du = (px - cx) * ux + (pz - cz) * uz;
+      return Math.max(0, Math.min(1, (du + halfLen) / length));
+    };
+    const surfaceY = (px, pz) => lowElev + (upperElev - lowElev) * tAt(px, pz);
+    const [lo, hi] = side.axis === 'x' ? [box.minX, box.maxX] : [box.minZ, box.maxZ];
+    const [acrossLo, acrossHi] = side.axis === 'x' ? [box.minZ, box.maxZ] : [box.minX, box.maxX];
+    const acrossMid = (acrossLo + acrossHi) / 2;
+    return {
+      id: stair.id,
+      box,
+      axis: side.axis,
+      isDiagonal: Boolean(side.isDiagonal),
+      climbSign,
+      ux, uz, vx, vz, cx, cz, halfLen, halfWid,
+      yawRad: Math.atan2(uz, ux),
+      lowFloorId,
+      upperFloorId,
+      lowElev,
+      upperElev,
+      lo, hi,
+      acrossLo, acrossHi, acrossMid,
+      width, length,
+      lowEdge, highEdge, lowMouth, highMouth,
+      leftRail, rightRail,
+      ptLocal, localOf,
+      tAt, surfaceY,
+    };
+  }
+
+  // Unified vertical ladder geometry & compact hatch-opening resolver.
+  // Supports both cross-floor ladders (cutting a small hatch in upperFloorId) and same-floor platform ladders.
+  function resolveLadderGeometry(data, obj, opts = {}) {
+    if (!obj || obj.kind !== 'ladder' || !Array.isArray(obj.points) || obj.points.length < 3) return null;
+    const overrides = opts.overrides || {};
+    const floors = data?.floors || [];
+    const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const elevOf = id => (elevMap.has(id) ? elevMap.get(id) : 0);
+    const current = resolveObject(obj, overrides);
+    const present = current.present !== false;
+    const mountSide = DIR8_VEC[obj.mountSide] ? obj.mountSide : 'S';
+    const [nx, nz] = DIR8_VEC[mountSide]; // outward normal pointing toward the climber's mount side
+    const tx = -nz, tz = nx;             // tangent along ladder rungs
+    let cx = 0, cz = 0;
+    for (const p of obj.points) { cx += p[0]; cz += p[1]; }
+    cx /= obj.points.length;
+    cz /= obj.points.length;
+    let tMin = Infinity, tMax = -Infinity;
+    for (const p of obj.points) {
+      const tv = (p[0] - cx) * tx + (p[1] - cz) * tz;
+      if (tv < tMin) tMin = tv;
+      if (tv > tMax) tMax = tv;
+    }
+    const rawW = Number.isFinite(Number(obj.ladderWidth)) && Number(obj.ladderWidth) > 0.3
+      ? Number(obj.ladderWidth)
+      : (tMax - tMin);
+    const width = Math.max(0.55, Math.min(2.4, rawW > 0.2 ? rawW : 0.85));
+
+    const hasFrom = Boolean(obj.fromFloorId && elevMap.has(obj.fromFloorId));
+    const hasTo = Boolean(obj.toFloorId && elevMap.has(obj.toFloorId));
+    const fromE = hasFrom ? elevOf(obj.fromFloorId) : elevOf(obj.floorId);
+    const toE = hasTo ? elevOf(obj.toFloorId) : fromE;
+    const isCrossFloor = hasFrom && hasTo && obj.fromFloorId !== obj.toFloorId && Math.abs(toE - fromE) > 0.1;
+
+    let lowFloorId, upperFloorId, bottomY, topY;
+    if (isCrossFloor) {
+      lowFloorId = fromE <= toE ? obj.fromFloorId : obj.toFloorId;
+      upperFloorId = fromE <= toE ? obj.toFloorId : obj.fromFloorId;
+      bottomY = Math.min(fromE, toE);
+      topY = Math.max(fromE, toE);
+    } else {
+      lowFloorId = hasFrom ? obj.fromFloorId : (obj.floorId || floors[0]?.id || '1F');
+      upperFloorId = lowFloorId;
+      const baseH = Number.isFinite(current.baseHeight) ? current.baseHeight : (Number.isFinite(obj.baseHeight) ? obj.baseHeight : 0);
+      bottomY = elevOf(lowFloorId) + baseH;
+      const h = Number.isFinite(current.height) && current.height > 0.3
+        ? current.height
+        : (Number.isFinite(obj.height) && obj.height > 0.3 ? obj.height : 2.5);
+      topY = bottomY + h;
+    }
+
+    const pm = normalizePlayerMetrics(data?.meta?.player || {});
+    const minOpen = Math.max(0.85, pm.radius * 2 + 0.30);
+    const openSize = Number.isFinite(Number(obj.openingSize)) && Number(obj.openingSize) >= 0.6
+      ? Math.min(2.8, Number(obj.openingSize))
+      : Math.max(minOpen, Math.min(1.25, width + 0.25));
+    const hasOpening = isCrossFloor && !(obj.closeOpeningWhenHidden === true && !present);
+    const ocx = cx + nx * 0.20;
+    const ocz = cz + nz * 0.20;
+    const ho = openSize / 2;
+    const r2 = v => Number(v.toFixed(2));
+    const openingPoints = hasOpening ? [
+      [r2(ocx - tx * ho - nx * ho), r2(ocz - tz * ho - nz * ho)],
+      [r2(ocx + tx * ho - nx * ho), r2(ocz + tz * ho - nz * ho)],
+      [r2(ocx + tx * ho + nx * ho), r2(ocz + tz * ho + nz * ho)],
+      [r2(ocx - tx * ho + nx * ho), r2(ocz - tz * ho + nz * ho)],
+    ] : null;
+    const openingBox = openingPoints ? boxOf(openingPoints) : null;
+
+    const railCenter = [r2(cx - nx * 0.08), r2(cz - nz * 0.08)];
+    const climbPos = [r2(cx + nx * 0.32), r2(cz + nz * 0.32)];
+
+    const rooms = (data?.rooms || []).filter(r => r.points?.length >= 3);
+    const objects = data?.objects || [];
+    const pointBlockedAt = (pt, fid, yRef) => {
+      for (const other of objects) {
+        if (other.id === obj.id || other.kind === 'ladder' || !other.points?.length) continue;
+        const ort = resolveObject(other, overrides, data);
+        if ((other.kind === 'wall' ? ort.floorId ?? other.floorId : other.floorId) !== fid) continue;
+        if (!ort.present || ort.solid === false || !ort.points?.length) continue;
+        const obase = elevOf(fid) + (ort.baseHeight || 0);
+        const oh = other.kind === 'wall' ? ort.height : (Number.isFinite(ort.height) && ort.height > 0 ? ort.height : defaultHeight(other.kind));
+        if (other.kind === 'wall' && oh === 0) continue;
+        if (obase <= yRef + pm.height - 0.1 && obase + oh > yRef + pm.stepHeight + 0.05) {
+          if (pointInPolygon(pt, ort.points)) return true;
+        }
+      }
+      return false;
+    };
+    const inFloorRoom = (pt, fid) => rooms.some(r => r.floorId === fid && pointInPolygon(pt, r.points));
+
+    // Smart bottom entry/exit: prefer +n (front of ladder), then ±t, then -n
+    const botOff = Math.max(0.62, pm.radius + 0.32);
+    const botCandidates = [
+      [r2(cx + nx * botOff), r2(cz + nz * botOff)],
+      [r2(cx + tx * (width / 2 + 0.45)), r2(cz + tz * (width / 2 + 0.45))],
+      [r2(cx - tx * (width / 2 + 0.45)), r2(cz - tz * (width / 2 + 0.45))],
+      [r2(cx - nx * botOff), r2(cz - nz * botOff)],
+    ];
+    let bottomExit = botCandidates[0];
+    let bottomHasRoom = false;
+    for (const c of botCandidates) {
+      if (inFloorRoom(c, lowFloorId) && !pointBlockedAt(c, lowFloorId, bottomY)) {
+        bottomExit = c;
+        bottomHasRoom = true;
+        break;
+      }
+    }
+    if (!bottomHasRoom) bottomHasRoom = inFloorRoom(climbPos, lowFloorId);
+
+    // Smart top exit/landing:
+    // Cross-floor: outside compact hatch on upperFloorId, preferring -n (climb over) then +n (back against wall) then ±t.
+    // Same-floor: prefer standable object top near topY on -n / ±t / +n side.
+    let topExit = null;
+    let topHasSurface = false;
+    if (isCrossFloor) {
+      const topOff = ho + Math.max(0.45, pm.radius + 0.16);
+      const topCandidates = [
+        [r2(ocx - nx * topOff), r2(ocz - nz * topOff)],
+        [r2(ocx + nx * topOff), r2(ocz + nz * topOff)],
+        [r2(ocx + tx * topOff), r2(ocz + tz * topOff)],
+        [r2(ocx - tx * topOff), r2(ocz - tz * topOff)],
+      ];
+      topExit = topCandidates[0];
+      for (const c of topCandidates) {
+        if (openingPoints && pointInPolygon(c, openingPoints)) continue;
+        if (inFloorRoom(c, upperFloorId) && !pointBlockedAt(c, upperFloorId, topY)) {
+          topExit = c;
+          topHasSurface = true;
+          break;
+        }
+      }
+    } else {
+      const platOff = Math.max(0.60, pm.radius + 0.30);
+      const topCandidates = [
+        [r2(cx - nx * platOff), r2(cz - nz * platOff)],
+        [r2(cx + tx * (width / 2 + 0.45)), r2(cz + tz * (width / 2 + 0.45))],
+        [r2(cx - tx * (width / 2 + 0.45)), r2(cz - tz * (width / 2 + 0.45))],
+        [r2(cx + nx * platOff), r2(cz + nz * platOff)],
+      ];
+      topExit = topCandidates[0];
+      for (const c of topCandidates) {
+        const hitPlat = objects.find(other => {
+          if (other.id === obj.id || other.kind === 'ladder' || other.floorId !== lowFloorId || !other.points?.length) return false;
+          const ort = resolveRuntimeObject(data, other, { overrides });
+          if (!ort.present || !ort.isStandable || !ort.points?.length) return false;
+          return Math.abs(ort.topY - topY) <= 0.65 && pointInPolygon(c, ort.points);
+        });
+        if (hitPlat) {
+          topExit = c;
+          topHasSurface = true;
+          break;
+        }
+      }
+      if (!topHasSurface) topHasSurface = inFloorRoom(topExit, upperFloorId);
+    }
+
+    const climbSpeed = Number.isFinite(Number(obj.climbSpeed)) && Number(obj.climbSpeed) > 0.3
+      ? Number(obj.climbSpeed)
+      : 2.8;
+    const climbable = obj.climbable !== false && current.climbable !== false && present;
+    const npcClimbable = obj.npcClimbable === true;
+    const faceYaw = Math.atan2(-nz, nx); // Three.js walk yaw looking toward (-nx, -nz) (into ladder rungs)
+
+    return {
+      id: obj.id,
+      name: obj.name || obj.id,
+      present,
+      climbable,
+      npcClimbable,
+      isCrossFloor,
+      mountSide,
+      nx, nz, tx, tz,
+      cx: r2(cx), cz: r2(cz),
+      width,
+      height: Math.max(0.3, topY - bottomY),
+      lowFloorId,
+      upperFloorId,
+      bottomY,
+      topY,
+      openSize,
+      hasOpening,
+      openingCenter: [r2(ocx), r2(ocz)],
+      openingPoints,
+      openingBox,
+      railCenter,
+      climbPos,
+      bottomExit,
+      topExit,
+      bottomHasRoom,
+      topHasSurface,
+      climbSpeed,
+      faceYaw,
+      yawRad: Math.atan2(tz, tx),
+    };
+  }
+
+  // Unified floor openings collector shared by 3D floor cutouts, walk physics, headroom checks & exporters.
+  // Returns Map<floorId, Array<{ id, sourceType: 'stairs'|'ladder', points, box }>>.
+  function collectFloorOpenings(data, opts = {}) {
+    const byFloor = new Map();
+    if (!data) return byFloor;
+    const floors = data.floors || [];
+    const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const elevOf = id => (elevMap.has(id) ? elevMap.get(id) : 0);
+    const pushOpening = (floorId, entry) => {
+      if (!floorId || !entry?.points?.length) return;
+      if (!byFloor.has(floorId)) byFloor.set(floorId, []);
+      byFloor.get(floorId).push(entry);
+    };
+    for (const stair of data.stairs || []) {
+      if (!stair.points || stair.points.length < 3) continue;
+      if (!elevMap.has(stair.fromFloorId) || !elevMap.has(stair.toFloorId)) continue;
+      const fromE = elevOf(stair.fromFloorId), toE = elevOf(stair.toFloorId);
+      if (fromE === toE) continue;
+      const box = boxOf(stair.points);
+      if (box.maxX <= box.minX || box.maxZ <= box.minZ) continue;
+      const upperFloorId = fromE > toE ? stair.fromFloorId : stair.toFloorId;
+      pushOpening(upperFloorId, { id: stair.id, sourceType: 'stairs', points: stair.points, box });
+    }
+    for (const obj of data.objects || []) {
+      if (obj.kind !== 'ladder') continue;
+      const lad = resolveLadderGeometry(data, obj, opts);
+      if (!lad || !lad.hasOpening || !lad.openingPoints) continue;
+      pushOpening(lad.upperFloorId, { id: obj.id, sourceType: 'ladder', points: lad.openingPoints, box: lad.openingBox });
+    }
+    return byFloor;
+  }
+
+  // Multi-floor A* navigation pathfinder across rooms, open doors, and stairs.
+  // Returns array of 3D waypoints [{ x, z, y, floorId, via }] or null if unreachable.
+  function findNavPath(data, start, goal, opts = {}) {
+    if (!data || !start || !goal) return null;
+    const overrides = opts.overrides || {};
+    const floors = data.floors || [];
+    const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const elevationOf = id => (elevMap.has(id) ? elevMap.get(id) : 0);
+    const rooms = (data.rooms || []).filter(r => r.points?.length >= 3);
+    const roomsByFloor = new Map();
+    for (const r of rooms) {
+      if (!roomsByFloor.has(r.floorId)) roomsByFloor.set(r.floorId, []);
+      roomsByFloor.get(r.floorId).push(r);
+    }
+
+    const findFloorAt = (x, z, yHint, floorHint) => {
+      if (floorHint && elevMap.has(floorHint)) return floorHint;
+      let best = null, bestDiff = Infinity;
+      for (const r of rooms) {
+        if (!pointInPolygon([x, z], r.points)) continue;
+        const diff = Number.isFinite(yHint) ? Math.abs(elevationOf(r.floorId) - yHint) : 0;
+        if (diff < bestDiff) { bestDiff = diff; best = r.floorId; }
+      }
+      return best || floors[0]?.id || '1F';
+    };
+
+    const startFloor = findFloorAt(start.x, start.z, start.y, start.floorId);
+    const goalFloor = findFloorAt(goal.x, goal.z, goal.y, goal.floorId);
+    const startY = Number.isFinite(start.y) ? start.y : elevationOf(startFloor);
+    const goalY = Number.isFinite(goal.y) ? goal.y : elevationOf(goalFloor);
+
+    const roomAt = (x, z, fid) => (roomsByFloor.get(fid) || []).find(r => pointInPolygon([x, z], r.points)) || null;
+
+    // Build graph nodes: start (0), goal (1), room centers, open door midpoints, stair mouths
+    const nodes = [
+      { id: '__start__', x: start.x, z: start.z, y: startY, floorId: startFloor, roomId: roomAt(start.x, start.z, startFloor)?.id || null, via: 'start' },
+      { id: '__goal__', x: goal.x, z: goal.z, y: goalY, floorId: goalFloor, roomId: roomAt(goal.x, goal.z, goalFloor)?.id || null, via: 'goal' },
+    ];
+    const adj = [[], []];
+    const addNode = node => { const idx = nodes.length; nodes.push(node); adj.push([]); return idx; };
+    const connect = (i, j, costMul = 1) => {
+      const a = nodes[i], b = nodes[j];
+      const w = Math.hypot(a.x - b.x, a.z - b.z, (a.y - b.y) * 1.4) * costMul;
+      adj[i].push({ to: j, w });
+      adj[j].push({ to: i, w });
+    };
+
+    const roomNodeIdx = new Map();
+    for (const r of rooms) {
+      const c = polyCenter(r.points);
+      // Pick interior point if polyCenter falls outside concave room
+      const pt = pointInPolygon(c, r.points) ? c : r.points[0];
+      const idx = addNode({ id: `room:${r.id}`, x: pt[0], z: pt[1], y: elevationOf(r.floorId), floorId: r.floorId, roomId: r.id, via: 'room' });
+      roomNodeIdx.set(r.id, idx);
+    }
+
+    // Link start & goal to their containing room (or nearest room on same floor)
+    const linkEndpoint = epIdx => {
+      const ep = nodes[epIdx];
+      if (ep.roomId && roomNodeIdx.has(ep.roomId)) {
+        connect(epIdx, roomNodeIdx.get(ep.roomId));
+        return;
+      }
+      let bestIdx = -1, bestD = Infinity;
+      for (const r of roomsByFloor.get(ep.floorId) || []) {
+        const idx = roomNodeIdx.get(r.id);
+        const d = Math.hypot(nodes[idx].x - ep.x, nodes[idx].z - ep.z);
+        if (d < bestD) { bestD = d; bestIdx = idx; }
+      }
+      if (bestIdx >= 0) connect(epIdx, bestIdx);
+    };
+    linkEndpoint(0);
+    linkEndpoint(1);
+
+    // Direct connection if start and goal are in the same room on the same floor
+    if (nodes[0].floorId === nodes[1].floorId && nodes[0].roomId && nodes[0].roomId === nodes[1].roomId) {
+      connect(0, 1, 0.95);
+    }
+
+    // Open doors connect touching rooms on the same floor
+    for (const d of data.doors || []) {
+      if (!d.points || d.points.length !== 2) continue;
+      const st = overrides[d.id] ?? d.initial ?? 'open';
+      if (st === 'closed' && !opts.ignoreClosedDoors) continue;
+      const mid = [(d.points[0][0] + d.points[1][0]) / 2, (d.points[0][1] + d.points[1][1]) / 2];
+      const fid = d.floorId;
+      const touching = [];
+      for (const r of roomsByFloor.get(fid) || []) {
+        const onEdge = r.points.some((p, i) => segmentDistance(mid, p, r.points[(i + 1) % r.points.length]) <= 0.45);
+        if (onEdge || pointInPolygon(mid, r.points)) touching.push(r.id);
+      }
+      if (touching.length >= 2) {
+        const dIdx = addNode({ id: `door:${d.id}`, x: mid[0], z: mid[1], y: elevationOf(fid), floorId: fid, roomId: null, via: 'door' });
+        for (const rid of touching) {
+          if (roomNodeIdx.has(rid)) connect(dIdx, roomNodeIdx.get(rid));
+          if (nodes[0].roomId === rid) connect(0, dIdx);
+          if (nodes[1].roomId === rid) connect(1, dIdx);
+        }
+      }
+    }
+
+    // Same-floor open-air / open-edge rooms touching directly also connect
+    for (const [fid, fRooms] of roomsByFloor.entries()) {
+      for (let i = 0; i < fRooms.length; i++) {
+        for (let j = i + 1; j < fRooms.length; j++) {
+          const a = fRooms[i], b = fRooms[j];
+          const openPass = roomIsWallless(a) || roomIsWallless(b) || roomOpenEdgeList(a).length > 0 || roomOpenEdgeList(b).length > 0;
+          if (!openPass) continue;
+          const edge = sharedRoomEdge(a.points, b.points, 0.25);
+          if (!edge) continue;
+          const mid = edge.ptAt((edge.s0 + edge.s1) / 2);
+          const eIdx = addNode({ id: `open:${a.id}:${b.id}`, x: mid[0], z: mid[1], y: elevationOf(fid), floorId: fid, roomId: null, via: 'open-edge' });
+          connect(eIdx, roomNodeIdx.get(a.id));
+          connect(eIdx, roomNodeIdx.get(b.id));
+        }
+      }
+    }
+
+    // Stairs connect lowFloor room <-> lowMouth <-> lowEdge <-> highEdge <-> highMouth <-> upperFloor room
+    for (const st of data.stairs || []) {
+      const ramp = resolveStairRamp(st, roomsByFloor, elevationOf);
+      if (!ramp) continue;
+      const findNearestRoomOnFloor = (pt, fid) => {
+        const direct = roomAt(pt[0], pt[1], fid);
+        if (direct) return direct.id;
+        let best = null, bestD = Infinity;
+        for (const r of roomsByFloor.get(fid) || []) {
+          const b = boxOf(r.points);
+          const cx = Math.max(b.minX, Math.min(b.maxX, pt[0]));
+          const cz = Math.max(b.minZ, Math.min(b.maxZ, pt[1]));
+          const d = Math.hypot(pt[0] - cx, pt[1] - cz);
+          if (d < bestD) { bestD = d; best = r.id; }
+        }
+        return best;
+      };
+      const lowRoomId = findNearestRoomOnFloor(ramp.lowMouth, ramp.lowFloorId);
+      const highRoomId = findNearestRoomOnFloor(ramp.highMouth, ramp.upperFloorId);
+      if (!lowRoomId || !highRoomId) continue;
+
+      const nLowMouth = addNode({ id: `st:${st.id}:lm`, x: ramp.lowMouth[0], z: ramp.lowMouth[1], y: ramp.lowElev, floorId: ramp.lowFloorId, roomId: lowRoomId, via: 'stair-entry' });
+      const nLowEdge = addNode({ id: `st:${st.id}:le`, x: ramp.lowEdge[0], z: ramp.lowEdge[1], y: ramp.lowElev, floorId: ramp.lowFloorId, roomId: lowRoomId, via: 'stair' });
+      const nHighEdge = addNode({ id: `st:${st.id}:he`, x: ramp.highEdge[0], z: ramp.highEdge[1], y: ramp.upperElev, floorId: ramp.upperFloorId, roomId: highRoomId, via: 'stair' });
+      const nHighMouth = addNode({ id: `st:${st.id}:hm`, x: ramp.highMouth[0], z: ramp.highMouth[1], y: ramp.upperElev, floorId: ramp.upperFloorId, roomId: highRoomId, via: 'stair-exit' });
+
+      connect(roomNodeIdx.get(lowRoomId), nLowMouth);
+      if (nodes[0].roomId === lowRoomId) connect(0, nLowMouth);
+      if (nodes[1].roomId === lowRoomId) connect(1, nLowMouth);
+      connect(nLowMouth, nLowEdge);
+      connect(nLowEdge, nHighEdge, 1.05);
+      connect(nHighEdge, nHighMouth);
+      connect(nHighMouth, roomNodeIdx.get(highRoomId));
+      if (nodes[0].roomId === highRoomId) connect(0, nHighMouth);
+      if (nodes[1].roomId === highRoomId) connect(1, nHighMouth);
+    }
+
+    // Vertical ladders connect lowFloor room <-> bottomExit <-> climbPos (low/high) <-> topExit <-> upperFloor room
+    if (opts.allowLadders !== false) {
+      const findNearestRoomForLadder = (pt, fid) => {
+        const direct = roomAt(pt[0], pt[1], fid);
+        if (direct) return direct.id;
+        let best = null, bestD = Infinity;
+        for (const r of roomsByFloor.get(fid) || []) {
+          const b = boxOf(r.points);
+          const cx = Math.max(b.minX, Math.min(b.maxX, pt[0]));
+          const cz = Math.max(b.minZ, Math.min(b.maxZ, pt[1]));
+          const d = Math.hypot(pt[0] - cx, pt[1] - cz);
+          if (d < bestD) { bestD = d; best = r.id; }
+        }
+        return best;
+      };
+      for (const obj of data.objects || []) {
+        if (obj.kind !== 'ladder') continue;
+        const lad = resolveLadderGeometry(data, obj, { overrides });
+        if (!lad || !lad.climbable || !lad.isCrossFloor) continue;
+        if (opts.forNpc && !lad.npcClimbable) continue;
+        const lowRoomId = findNearestRoomForLadder(lad.bottomExit, lad.lowFloorId);
+        const highRoomId = findNearestRoomForLadder(lad.topExit, lad.upperFloorId);
+        if (!lowRoomId || !highRoomId) continue;
+
+        const nBotMouth = addNode({ id: `lad:${obj.id}:bm`, x: lad.bottomExit[0], z: lad.bottomExit[1], y: lad.bottomY, floorId: lad.lowFloorId, roomId: lowRoomId, via: 'ladder-entry', ladderId: obj.id });
+        const nBotClimb = addNode({ id: `lad:${obj.id}:bc`, x: lad.climbPos[0], z: lad.climbPos[1], y: lad.bottomY, floorId: lad.lowFloorId, roomId: lowRoomId, via: 'ladder', ladderId: obj.id });
+        const nTopClimb = addNode({ id: `lad:${obj.id}:tc`, x: lad.climbPos[0], z: lad.climbPos[1], y: lad.topY, floorId: lad.upperFloorId, roomId: highRoomId, via: 'ladder', ladderId: obj.id });
+        const nTopMouth = addNode({ id: `lad:${obj.id}:tm`, x: lad.topExit[0], z: lad.topExit[1], y: lad.topY, floorId: lad.upperFloorId, roomId: highRoomId, via: 'ladder-exit', ladderId: obj.id });
+
+        connect(roomNodeIdx.get(lowRoomId), nBotMouth);
+        if (nodes[0].roomId === lowRoomId) connect(0, nBotMouth);
+        if (nodes[1].roomId === lowRoomId) connect(1, nBotMouth);
+        connect(nBotMouth, nBotClimb);
+        connect(nBotClimb, nTopClimb, 1.45);
+        connect(nTopClimb, nTopMouth);
+        connect(nTopMouth, roomNodeIdx.get(highRoomId));
+        if (nodes[0].roomId === highRoomId) connect(0, nTopMouth);
+        if (nodes[1].roomId === highRoomId) connect(1, nTopMouth);
+      }
+    }
+
+    // A* search from 0 (__start__) to 1 (__goal__)
+    const gScore = new Float64Array(nodes.length).fill(Infinity);
+    const fScore = new Float64Array(nodes.length).fill(Infinity);
+    const prev = new Int32Array(nodes.length).fill(-1);
+    const closed = new Uint8Array(nodes.length);
+    const h = i => Math.hypot(nodes[i].x - nodes[1].x, nodes[i].z - nodes[1].z, (nodes[i].y - nodes[1].y) * 1.4);
+    gScore[0] = 0;
+    fScore[0] = h(0);
+    const open = [0];
+
+    while (open.length) {
+      let bestPos = 0;
+      for (let k = 1; k < open.length; k++) if (fScore[open[k]] < fScore[open[bestPos]]) bestPos = k;
+      const cur = open.splice(bestPos, 1)[0];
+      if (cur === 1) break;
+      if (closed[cur]) continue;
+      closed[cur] = 1;
+      for (const edge of adj[cur]) {
+        if (closed[edge.to]) continue;
+        const cand = gScore[cur] + edge.w;
+        if (cand < gScore[edge.to]) {
+          prev[edge.to] = cur;
+          gScore[edge.to] = cand;
+          fScore[edge.to] = cand + h(edge.to);
+          open.push(edge.to);
+        }
+      }
+    }
+
+    if (prev[1] === -1 && nodes[0].id !== nodes[1].id) return null;
+    const path = [];
+    for (let cur = 1; cur !== -1; cur = prev[cur]) {
+      const n = nodes[cur];
+      path.push({ x: Number(n.x.toFixed(2)), z: Number(n.z.toFixed(2)), y: Number(n.y.toFixed(2)), floorId: n.floorId, via: n.via });
+    }
+    path.reverse();
+    return path;
+  }
+
+  // Canonical Trigger Types & Event Actions catalog (shared by 2D editor, 3D interactive walkthrough, AI tools & Unity export).
+  const TRIGGER_TYPES = [
+    { id: 'interact', badge: 'F', label: '按 F 交互', labelEn: 'Press F Interact', genres: ['通用', 'ARPG', '解谜'], defaultRadius: 2.4, desc: '走到触发物旁按 F 键触发（支持反复开关）' },
+    { id: 'enter_zone', badge: '踩', label: '进入区域 / 绊线', labelEn: 'Enter Zone / Tripwire', genres: ['通用', 'ARPG', '潜行'], defaultRadius: 1.8, desc: '走入触发区或房间时自动触发' },
+    { id: 'pressure_plate', badge: '压', label: '踩压踏板', labelEn: 'Pressure Plate', genres: ['解谜', 'ARPG'], defaultRadius: 1.5, desc: '站上激活，可勾选离开后自动复位' },
+    { id: 'kill', badge: '杀', label: '击杀目标', labelEn: 'Defeat Enemy', genres: ['ARPG', '潜行'], defaultRadius: 3.2, desc: '走近敌人按 F 模拟击杀后立即触发' },
+    { id: 'clear_room', badge: '清', label: '清空房间', labelEn: 'Clear Room', genres: ['ARPG', '副本波次'], desc: '击败指定房间内全部敌人后自动触发' },
+    { id: 'capture_point', badge: '占', label: '占点 / 读条', labelEn: 'Capture / Hold', genres: ['PVP', '搜打撤'], defaultRadius: 2.2, defaultHoldSec: 2.5, desc: '在圈内停留读条至 100% 触发' },
+    { id: 'stealth_sight', badge: '视', label: '潜行视线警戒', labelEn: 'Stealth Sight Cone', genres: ['潜行'], defaultSightRange: 8.0, defaultSightAngle: 65, defaultHoldSec: 1.2, desc: '带实墙遮挡的扇形视锥，暴露读满即触发警报/事件' },
+  ];
+
+  const EVENT_ACTIONS = [
+    { id: 'set_door', label: '开关门（开 / 关 / 切换）', labelEn: 'Open / Close / Toggle Door', genres: ['通用'] },
+    { id: 'set_object_state', label: '切换机关 / 闸门 / 平台状态', labelEn: 'Switch Gate / Object State', genres: ['解谜', 'ARPG', 'PVP'] },
+    { id: 'move_npc', label: '移动 NPC / 敌人到指定房间', labelEn: 'Move NPC / Patrol to Room', genres: ['潜行', 'ARPG', '剧情'] },
+    { id: 'alert_npc', label: '惊动 / 警戒敌人侦查', labelEn: 'Alert / Chase Enemies', genres: ['潜行', 'ARPG'] },
+    { id: 'spawn_npc', label: '刷出伏击 / 增援敌人', labelEn: 'Spawn Ambush Enemy', genres: ['ARPG', '副本'] },
+    { id: 'teleport_player', label: '传送玩家到指定房间', labelEn: 'Teleport Player to Room', genres: ['PVP', 'ARPG'] },
+    { id: 'show_message', label: '弹出关卡 / 剧情提示横幅', labelEn: 'Show Level / Story Banner', genres: ['通用'] },
+  ];
+
+  const TRIGGER_TYPE_MAP = new Map(TRIGGER_TYPES.map(t => [t.id, t]));
+
+  const DEFAULT_ENEMY_SPEED = 3.2;
+  const DEFAULT_ENEMY_SIGHT_RANGE = 8.0;
+  const DEFAULT_ENEMY_SIGHT_ANGLE = 65;
+  const DEFAULT_ENEMY_HP = 100;
+
+  function resolveEnemySpeed(enemy) {
+    const v = Number(enemy?.speed);
+    return Number.isFinite(v) && v > 0 ? v : DEFAULT_ENEMY_SPEED;
+  }
+
+  function resolveEnemyHp(enemy) {
+    const v = Number(enemy?.hp);
+    return Number.isFinite(v) && v > 0 ? Math.round(v) : DEFAULT_ENEMY_HP;
+  }
+
+  // Unified authoritative sight resolver shared across 3D detection, 3D cone rendering & 2D cone rendering.
+  // Precedence:
+  //   1. Explicit rule override (rule.triggerConfig.overrideSight === true && valid positive value)
+  //   2. Entity's own sightRange / sightAngle (authoritative enemy configuration)
+  //   3. Legacy stealth_sight rule fallback (when entity lacks its own sight fields)
+  //   4. Safe defaults (8.0m / 65°)
+  function resolveEnemySight(entity, ruleOrRules = null) {
+    const ent = entity && typeof entity === 'object' ? entity : {};
+    let matchedRule = null;
+    if (Array.isArray(ruleOrRules)) {
+      matchedRule = ruleOrRules.find(r =>
+        r && r.triggerType === 'stealth_sight' && Array.isArray(r.from) && ent.id && r.from.includes(ent.id)
+      ) || null;
+    } else if (ruleOrRules && typeof ruleOrRules === 'object') {
+      matchedRule = ruleOrRules;
+    }
+    const cfg = matchedRule?.triggerConfig && typeof matchedRule.triggerConfig === 'object' ? matchedRule.triggerConfig : null;
+    const finitePos = (v, max = Infinity) => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 && n <= max ? n : null;
+    };
+    const ownRange = finitePos(ent.sightRange, 200);
+    const ownAngle = finitePos(ent.sightAngle, 360);
+    const ruleRange = cfg ? finitePos(cfg.sightRange, 200) : null;
+    const ruleAngle = cfg ? finitePos(cfg.sightAngle, 360) : null;
+    const forceRuleOverride = Boolean(cfg && cfg.overrideSight === true);
+
+    let range = DEFAULT_ENEMY_SIGHT_RANGE;
+    let rangeSource = 'default';
+    if (forceRuleOverride && ruleRange !== null) {
+      range = ruleRange;
+      rangeSource = 'rule_override';
+    } else if (ownRange !== null) {
+      range = ownRange;
+      rangeSource = 'enemy';
+    } else if (ruleRange !== null) {
+      range = ruleRange;
+      rangeSource = 'rule_legacy';
+    }
+
+    let angleDeg = DEFAULT_ENEMY_SIGHT_ANGLE;
+    let angleSource = 'default';
+    if (forceRuleOverride && ruleAngle !== null) {
+      angleDeg = ruleAngle;
+      angleSource = 'rule_override';
+    } else if (ownAngle !== null) {
+      angleDeg = ownAngle;
+      angleSource = 'enemy';
+    } else if (ruleAngle !== null) {
+      angleDeg = ruleAngle;
+      angleSource = 'rule_legacy';
+    }
+
+    const rawFacing = Number(ent.facing);
+    const facingDeg = Number.isFinite(rawFacing) ? (((rawFacing % 360) + 360) % 360) : 0;
+    const yaw = (facingDeg * Math.PI) / 180;
+    const showSightRange = ent.showSightRange === true;
+
+    return {
+      range,
+      angleDeg,
+      halfAngleRad: (angleDeg * Math.PI) / 360,
+      facingDeg,
+      yaw,
+      showSightRange,
+      rangeSource,
+      angleSource,
+    };
+  }
+
+  // Unified enemy patrol config resolver (backward-compatible with old maps lacking patrol fields).
+  function resolveEnemyPatrol(enemy, data = null) {
+    const ent = enemy && typeof enemy === 'object' ? enemy : {};
+    const enabled = ent.autoPatrol === true;
+    const loop = ent.patrolLoop !== false;
+    let point = null;
+    let floorId = ent.patrolFloorId || ent.floorId || null;
+    let roomId = typeof ent.patrolRoomId === 'string' && ent.patrolRoomId ? ent.patrolRoomId : null;
+
+    if (Array.isArray(ent.patrolPoint) && ent.patrolPoint.length >= 2 &&
+        Number.isFinite(Number(ent.patrolPoint[0])) && Number.isFinite(Number(ent.patrolPoint[1]))) {
+      point = [Number(ent.patrolPoint[0]), Number(ent.patrolPoint[1])];
+    } else if (roomId && data && Array.isArray(data.rooms)) {
+      const rm = data.rooms.find(r => r.id === roomId);
+      if (rm && Array.isArray(rm.points) && rm.points.length >= 3) {
+        const c = polyCenter(rm.points);
+        point = pointInPolygon(c, rm.points) ? [Number(c[0].toFixed(2)), Number(c[1].toFixed(2))] : [rm.points[0][0], rm.points[0][1]];
+        floorId = rm.floorId || floorId;
+      }
+    }
+    if (point && data && Array.isArray(data.rooms)) {
+      const hitRoom = data.rooms.find(r => (!floorId || r.floorId === floorId) && Array.isArray(r.points) && r.points.length >= 3 && pointInPolygon(point, r.points));
+      if (hitRoom) {
+        roomId = hitRoom.id;
+        floorId = hitRoom.floorId;
+      }
+    }
+    return { enabled, loop, point, roomId, floorId };
+  }
+
+  function inferTriggerType(rule, data) {
+    if (!rule) return 'interact';
+    if (rule.triggerType && TRIGGER_TYPE_MAP.has(rule.triggerType)) return rule.triggerType;
+    const text = String(rule.trigger || '').toLowerCase();
+    if (/视线|视野|潜行|sight|stealth|alarm|警报/.test(text)) return 'stealth_sight';
+    if (/占点|读条|撤离|capture|hold/.test(text)) return 'capture_point';
+    if (/踏板|踩压|pressure|plate/.test(text)) return 'pressure_plate';
+    if (/清房|全清|clear/.test(text)) return 'clear_room';
+    if (/击杀|击败|杀|kill|defeat/.test(text)) {
+      const firstFrom = Array.isArray(rule.from) ? rule.from[0] : null;
+      if (firstFrom && data && (data.rooms || []).some(r => r.id === firstFrom)) return 'clear_room';
+      return 'kill';
+    }
+    if (/进入|绊线|踩入|enter|zone|trip/.test(text)) return 'enter_zone';
+    const firstFrom = Array.isArray(rule.from) ? rule.from[0] : null;
+    if (firstFrom && data) {
+      if ((data.enemies || []).some(e => e.id === firstFrom)) return 'kill';
+      if ((data.rooms || []).some(r => r.id === firstFrom)) {
+        const hasEnemies = (data.enemies || []).some(e => e.roomId === firstFrom);
+        return hasEnemies ? 'clear_room' : 'enter_zone';
+      }
+      const obj = (data.objects || []).find(o => o.id === firstFrom);
+      if (obj) {
+        if (obj.kind === 'pressure-plate') return 'pressure_plate';
+        if (obj.kind === 'trigger-zone') return 'enter_zone';
+        if (obj.kind === 'extract') return 'capture_point';
+      }
+    }
+    return 'interact';
+  }
+
+  function collectTriggerRules(data) {
+    if (!data) return [];
+    const out = [];
+    const pushRule = (item, collection) => {
+      if (!item || !item.id) return;
+      const from = Array.isArray(item.from) ? item.from.filter(Boolean) : [];
+      if (!from.length) return;
+      const to = Array.isArray(item.to) ? item.to.filter(t => t && t.id) : [];
+      const actions = Array.isArray(item.actions) ? item.actions.filter(a => a && a.type) : [];
+      if (!to.length && !actions.length) return;
+      const triggerType = inferTriggerType(item, data);
+      const meta = TRIGGER_TYPE_MAP.get(triggerType) || TRIGGER_TYPES[0];
+      const rawCfg = item.triggerConfig && typeof item.triggerConfig === 'object' ? { ...item.triggerConfig } : {};
+      const triggerConfig = triggerType === 'pressure_plate'
+        ? { ...rawCfg, ...normalizePressurePlateConfig(rawCfg, { preserveExplicit: true }) }
+        : rawCfg;
+      out.push({
+        id: item.id,
+        name: item.name || item.id,
+        _collection: collection,
+        from,
+        to,
+        actions,
+        triggerType,
+        triggerMeta: meta,
+        triggerConfig,
+        require: item.require === 'any' ? 'any' : 'all',
+        trigger: item.trigger || meta.label,
+        raw: item,
+      });
+    };
+    for (const lk of data.links || []) pushRule(lk, 'links');
+    for (const ev of data.events || []) pushRule(ev, 'events');
+    return out;
+  }
+
+  // === v1.5.0 Canonical Pressure Plate Normalization (fixes releaseReset:false bug + 3 modes + weight/activator) ===
+  const PLATE_MODES = ['hold', 'latch', 'toggle'];
+  const PLATE_ACTIVATORS = ['any', 'player', 'crate', 'weight'];
+
+  function normalizePressurePlateConfig(rawCfg = {}, opts = {}) {
+    const cfg = rawCfg && typeof rawCfg === 'object' ? rawCfg : {};
+    let plateMode = null;
+    if (PLATE_MODES.includes(cfg.plateMode)) {
+      plateMode = cfg.plateMode;
+    } else if (cfg.toggle === true) {
+      plateMode = 'toggle';
+    } else if (typeof cfg.releaseReset === 'boolean') {
+      plateMode = cfg.releaseReset ? 'hold' : 'latch';
+    } else {
+      plateMode = opts.defaultMode && PLATE_MODES.includes(opts.defaultMode) ? opts.defaultMode : 'hold';
+    }
+    const releaseReset = plateMode === 'hold';
+    const activator = PLATE_ACTIVATORS.includes(cfg.activator) ? cfg.activator : 'any';
+    const finiteOpt = v => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : NaN;
+    const minWeightVal = finiteOpt(cfg.minWeight);
+    const minWeight = Number.isFinite(minWeightVal) && minWeightVal >= 0 ? minWeightVal : 0;
+    const playerWeightVal = finiteOpt(cfg.playerWeight);
+    const playerWeight = Number.isFinite(playerWeightVal) && playerWeightVal > 0 ? playerWeightVal : 60;
+    const vTolVal = finiteOpt(cfg.verticalTolerance);
+    const verticalTolerance = Number.isFinite(vTolVal) && vTolVal > 0 ? vTolVal : 0.45;
+    return {
+      plateMode,
+      releaseReset,
+      activator,
+      minWeight,
+      playerWeight,
+      verticalTolerance,
+    };
+  }
+
+  // === v1.5.0 Unified Player Metrics (Climbing + Disabled-By-Default Jumping, Compatible with Legacy Maps) ===
+  function normalizePlayerMetrics(rawPlayer = {}) {
+    const p = rawPlayer && typeof rawPlayer === 'object' ? rawPlayer : {};
+    const numOpt = v => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : NaN;
+    const height = numOpt(p.height) > 0.4 ? numOpt(p.height) : 1.8;
+    const radius = numOpt(p.radius) > 0.1 ? numOpt(p.radius) : 0.35;
+    const walkSpeed = numOpt(p.walkSpeed) > 0.5 ? numOpt(p.walkSpeed) : 4.0;
+    const runSpeed = numOpt(p.runSpeed) >= walkSpeed ? numOpt(p.runSpeed) : Number((walkSpeed * 1.45).toFixed(2));
+    const eyeHeight = numOpt(p.eyeHeight) > 0.3
+      ? Math.min(height - 0.05, numOpt(p.eyeHeight))
+      : Number(Math.min(height - 0.15, 1.65).toFixed(2));
+    const stepHeight = numOpt(p.stepHeight) >= 0 ? numOpt(p.stepHeight) : 0.25;
+    const interactionRange = numOpt(p.interactionRange) > 0 ? numOpt(p.interactionRange) : 2.2;
+
+    const rawClimb = p.climb && typeof p.climb === 'object' ? p.climb : {};
+    const climbMin = numOpt(rawClimb.minHeight) >= 0.05 ? numOpt(rawClimb.minHeight) : 0.3;
+    const climbMax = numOpt(rawClimb.maxHeight) >= climbMin ? numOpt(rawClimb.maxHeight) : 1.2;
+    const climb = {
+      enabled: rawClimb.enabled !== false,
+      minHeight: climbMin,
+      maxHeight: climbMax,
+      detectDistance: numOpt(rawClimb.detectDistance) > 0.1 ? numOpt(rawClimb.detectDistance) : 0.6,
+      duration: numOpt(rawClimb.duration) > 0.05 ? numOpt(rawClimb.duration) : 0.45,
+      maxSlopeDeg: numOpt(rawClimb.maxSlopeDeg) >= 0 ? Math.min(85, numOpt(rawClimb.maxSlopeDeg)) : 30,
+      minLedgeDepth: numOpt(rawClimb.minLedgeDepth) > 0.1 ? numOpt(rawClimb.minLedgeDepth) : 0.55,
+      headroom: numOpt(rawClimb.headroom) > 0.5 ? numOpt(rawClimb.headroom) : height,
+      allowChained: rawClimb.allowChained !== false,
+      triggerMode: rawClimb.triggerMode === 'auto' ? 'auto' : 'manual',
+      allowGenericObstacles: rawClimb.allowGenericObstacles !== false,
+      requireClimbableTag: rawClimb.requireClimbableTag === true,
+    };
+
+    const rawJump = p.jump && typeof p.jump === 'object' ? p.jump : {};
+    const gravity = numOpt(rawJump.gravity) > 0.5 ? numOpt(rawJump.gravity) : 9.81;
+    const primaryParam = rawJump.primaryParam === 'initialVelocity' ? 'initialVelocity' : 'targetHeight';
+    let targetHeight = numOpt(rawJump.targetHeight) > 0.05 ? numOpt(rawJump.targetHeight) : 0.8;
+    let initialVelocity = numOpt(rawJump.initialVelocity) > 0.2
+      ? numOpt(rawJump.initialVelocity)
+      : Number(Math.sqrt(2 * gravity * targetHeight).toFixed(4));
+    if (primaryParam === 'targetHeight') {
+      initialVelocity = Number(Math.sqrt(2 * gravity * targetHeight).toFixed(4));
+    } else {
+      targetHeight = Number(((initialVelocity * initialVelocity) / (2 * gravity)).toFixed(4));
+    }
+    const jump = {
+      enabled: rawJump.enabled === true, // STRICTLY OFF BY DEFAULT!
+      primaryParam,
+      targetHeight,
+      initialVelocity,
+      gravity,
+      fallGravityMultiplier: numOpt(rawJump.fallGravityMultiplier) >= 0.5 ? numOpt(rawJump.fallGravityMultiplier) : 1.6,
+      airControl: Number.isFinite(numOpt(rawJump.airControl)) ? Math.max(0, Math.min(1, numOpt(rawJump.airControl))) : 0.75,
+      allowRunJump: rawJump.allowRunJump !== false,
+      maxFallSpeed: numOpt(rawJump.maxFallSpeed) > 1 ? numOpt(rawJump.maxFallSpeed) : 18,
+      jumpBufferSec: numOpt(rawJump.jumpBufferSec) >= 0 ? numOpt(rawJump.jumpBufferSec) : 0.12,
+      coyoteTimeSec: numOpt(rawJump.coyoteTimeSec) >= 0 ? numOpt(rawJump.coyoteTimeSec) : 0.10,
+      variableJumpHeight: rawJump.variableJumpHeight !== false,
+      earlyReleaseCut: Number.isFinite(numOpt(rawJump.earlyReleaseCut)) ? Math.max(0.1, Math.min(1, numOpt(rawJump.earlyReleaseCut))) : 0.5,
+      allowDoubleJump: rawJump.allowDoubleJump === true, // OFF BY DEFAULT!
+      fixedTickHz: numOpt(rawJump.fixedTickHz) >= 20 ? Math.min(240, numOpt(rawJump.fixedTickHz)) : 60,
+    };
+
+    return {
+      radius,
+      height,
+      eyeHeight,
+      walkSpeed,
+      runSpeed,
+      stepHeight,
+      rollDistance: Number.isFinite(Number(p.rollDistance)) ? Number(p.rollDistance) : 3.0,
+      rollDuration: Number.isFinite(Number(p.rollDuration)) ? Number(p.rollDuration) : 0.3,
+      interactionRange,
+      climb,
+      jump,
+    };
+  }
+
+  // === v1.5.0 Movable Crate / Push-Carry-Stackable Object Normalization ===
+  function normalizeMovableObject(obj = {}) {
+    const raw = obj && typeof obj === 'object' ? obj : {};
+    const m = raw.movable && typeof raw.movable === 'object' ? raw.movable : {};
+    const enabled = m.enabled === true || (raw.kind === 'movable-crate' && m.enabled !== false);
+    const box = Array.isArray(raw.points) && raw.points.length >= 3 ? boxOf(raw.points) : { minX: 0, maxX: 1, minZ: 0, maxZ: 1 };
+    const width = Number((box.maxX - box.minX).toFixed(3)) || 1.0;
+    const depth = Number((box.maxZ - box.minZ).toFixed(3)) || 1.0;
+    const height = Number.isFinite(Number(raw.height)) && Number(raw.height) > 0 ? Number(raw.height) : 1.0;
+    const baseHeight = Number.isFinite(Number(raw.baseHeight)) ? Number(raw.baseHeight) : 0;
+    const cx = Number(((box.minX + box.maxX) / 2).toFixed(3));
+    const cz = Number(((box.minZ + box.maxZ) / 2).toFixed(3));
+    const initPos = Array.isArray(m.initialPosition) && m.initialPosition.length >= 2
+      ? [Number(m.initialPosition[0]), Number(m.initialPosition[1]), Number(m.initialPosition[2] ?? baseHeight)]
+      : [cx, cz, baseHeight];
+    const resetPos = Array.isArray(m.resetPosition) && m.resetPosition.length >= 2
+      ? [Number(m.resetPosition[0]), Number(m.resetPosition[1]), Number(m.resetPosition[2] ?? baseHeight)]
+      : [...initPos];
+    return {
+      enabled,
+      weight: Number.isFinite(Number(m.weight ?? raw.weight)) && Number(m.weight ?? raw.weight) > 0 ? Number(m.weight ?? raw.weight) : 10,
+      solid: raw.solid !== false,
+      pushable: m.pushable !== false,
+      carryable: m.carryable !== false,
+      climbable: typeof raw.climbable === 'boolean' ? raw.climbable : (m.climbable !== false),
+      walkable: typeof raw.walkable === 'boolean' ? raw.walkable : (m.walkable !== false),
+      activatesPressurePlate: m.activatesPressurePlate !== false,
+      pushSpeed: Number.isFinite(Number(m.pushSpeed)) && Number(m.pushSpeed) > 0.2 ? Number(m.pushSpeed) : 2.2,
+      carrySpeedMultiplier: Number.isFinite(Number(m.carrySpeedMultiplier)) && Number(m.carrySpeedMultiplier) > 0.1 ? Math.min(1.2, Number(m.carrySpeedMultiplier)) : 0.78,
+      stackable: m.stackable !== false,
+      width,
+      depth,
+      height,
+      baseHeight,
+      initialPosition: initPos,
+      resetPosition: resetPos,
+    };
+  }
+
+  // === v1.5.3 Unified Horizontal + Vertical Jump Physics & Measurement (1:1 with workbench-3d.js) ===
+  // Explicit horizontal model: 'air_control_speed_multiplier'.
+  // Airborne horizontal velocity = (sprinting && allowRunJump ? runSpeed : walkSpeed) * clamp(airControl, 0, 1).
+  // Runtime (workbench-3d.js), measure_player_metrics, Validator & Solver ALL call this exact helper.
+  const JUMP_HORIZONTAL_MODEL = 'air_control_speed_multiplier';
+
+  function computePlayerHorizontalSpeed(rawPlayer = {}, { grounded = true, sprinting = false, carrySpeedMultiplier = 1, assumeJumpEnabled = false } = {}) {
+    const pm = normalizePlayerMetrics(rawPlayer);
+    const jumpActive = assumeJumpEnabled || pm.jump.enabled;
+    const canSprint = grounded || !jumpActive || pm.jump.allowRunJump;
+    let spd = (sprinting && canSprint) ? pm.runSpeed : pm.walkSpeed;
+    if (Number.isFinite(carrySpeedMultiplier) && carrySpeedMultiplier > 0 && carrySpeedMultiplier !== 1) {
+      spd *= carrySpeedMultiplier;
+    }
+    if (!grounded && jumpActive) {
+      spd *= Math.max(0, Math.min(1, pm.jump.airControl));
+    }
+    return Number(spd.toFixed(6));
+  }
+
+  function stepJumpTick(sim, jumpCfg, dt, { holdJump = true, ceilingY = Infinity, cutApplied = false, airSpeedMs = 0 } = {}) {
+    const g = sim.vy > 0 ? jumpCfg.gravity : jumpCfg.gravity * jumpCfg.fallGravityMultiplier;
+    sim.vy -= g * dt;
+    if (sim.vy < -jumpCfg.maxFallSpeed) sim.vy = -jumpCfg.maxFallSpeed;
+    if (!holdJump && jumpCfg.variableJumpHeight && !cutApplied && sim.vy > 0) {
+      sim.vy *= jumpCfg.earlyReleaseCut;
+      cutApplied = true;
+    }
+    sim.y += sim.vy * dt;
+    if (Number.isFinite(sim.x) && Number.isFinite(airSpeedMs) && airSpeedMs !== 0) {
+      sim.x += airSpeedMs * dt;
+    }
+    if (sim.y + sim.height > ceilingY) {
+      sim.y = Math.max(0, ceilingY - sim.height);
+      if (sim.vy > 0) sim.vy = 0;
+      sim.hitCeiling = true;
+    }
+    sim.t += dt;
+    return cutApplied;
+  }
+
+  function simulateJumpArc(playerMetrics, {
+    sprinting = false,
+    speedMs,
+    rawAirSpeed = false,
+    holdJump = true,
+    ceilingClearanceM = Infinity,
+    useDoubleJump = false,
+    assumeJumpEnabled = true,
+    targetHeights = [-2, -1, -0.5, 0, 0.25, 0.5, 0.75, 1.0, 1.25],
+  } = {}) {
+    const pm = normalizePlayerMetrics(playerMetrics);
+    const jc = pm.jump;
+    const reachByDelta = {};
+    for (const dh of targetHeights) reachByDelta[String(dh)] = null;
+    if (!assumeJumpEnabled && !jc.enabled) {
+      return {
+        apexM: 0,
+        apexTimeSec: 0,
+        airtimeSec: 0,
+        flatDistanceM: 0,
+        landingSpeedMs: 0,
+        airSpeedMs: 0,
+        hitCeiling: false,
+        reachByDelta,
+      };
+    }
+    // Derive exact airborne horizontal speed using the SAME motion rule as workbench-3d.js!
+    let airSpeedMs;
+    if (rawAirSpeed && Number.isFinite(speedMs)) {
+      airSpeedMs = Math.max(0, Number(speedMs));
+    } else if (Number.isFinite(speedMs)) {
+      airSpeedMs = Math.max(0, Number(speedMs)) * Math.max(0, Math.min(1, jc.airControl));
+    } else {
+      airSpeedMs = computePlayerHorizontalSpeed(pm, { grounded: false, sprinting, assumeJumpEnabled: true });
+    }
+    const dt = 1 / jc.fixedTickHz;
+    const sim = { x: 0, y: 0, vy: jc.initialVelocity, t: 0, height: pm.height, hitCeiling: false };
+    let apex = 0, apexTime = 0, doubleUsed = false, cutApplied = false;
+    let landingTime = 0, landingX = 0, landingSpeed = 0;
+    const maxTicks = Math.ceil(jc.fixedTickHz * 12);
+
+    for (let tick = 1; tick <= maxTicks; tick++) {
+      const prevY = sim.y;
+      const prevX = sim.x;
+      if (useDoubleJump && jc.allowDoubleJump && !doubleUsed && sim.vy <= 0 && sim.t > dt * 2) {
+        sim.vy = jc.initialVelocity;
+        doubleUsed = true;
+      }
+      cutApplied = stepJumpTick(sim, jc, dt, {
+        holdJump: holdJump || tick === 0,
+        ceilingY: ceilingClearanceM,
+        cutApplied,
+        airSpeedMs,
+      });
+      if (sim.y > apex) { apex = sim.y; apexTime = sim.t; }
+
+      // Record descending crossings for each target delta height
+      if (sim.vy <= 0) {
+        for (const dh of targetHeights) {
+          if (prevY >= dh && sim.y <= dh && reachByDelta[String(dh)] === null) {
+            const frac = prevY === sim.y ? 1 : (prevY - dh) / (prevY - sim.y);
+            reachByDelta[String(dh)] = Number((prevX + (sim.x - prevX) * frac).toFixed(3));
+          }
+        }
+      }
+      if (sim.y <= 0 && landingTime === 0 && tick > 1) {
+        const frac = prevY === sim.y ? 1 : prevY / (prevY - sim.y);
+        landingTime = Number(((tick - 1 + frac) * dt).toFixed(4));
+        landingX = Number((prevX + (sim.x - prevX) * frac).toFixed(3));
+        landingSpeed = Number(Math.abs(sim.vy).toFixed(3));
+        if (reachByDelta['0'] === null) reachByDelta['0'] = landingX;
+      }
+      if (sim.y <= Math.min(-2.5, ...targetHeights) - 0.1) break;
+    }
+
+    return {
+      apexM: Number(apex.toFixed(3)),
+      apexTimeSec: Number(apexTime.toFixed(4)),
+      airtimeSec: landingTime,
+      flatDistanceM: landingX,
+      landingSpeedMs: landingSpeed,
+      airSpeedMs: Number(airSpeedMs.toFixed(4)),
+      hitCeiling: sim.hitCeiling,
+      reachByDelta,
+    };
+  }
+
+  function measureJumpMetrics(rawPlayer = {}, opts = {}) {
+    const pm = normalizePlayerMetrics(rawPlayer);
+    const jc = pm.jump;
+    const airWalkSpeedMs = computePlayerHorizontalSpeed(pm, { grounded: false, sprinting: false, assumeJumpEnabled: true });
+    const airRunSpeedMs = computePlayerHorizontalSpeed(pm, { grounded: false, sprinting: true, assumeJumpEnabled: true });
+    const ceilClr = opts.ceilingClearanceM ?? Infinity;
+
+    const walkArc = simulateJumpArc(pm, { sprinting: false, holdJump: true, ceilingClearanceM: ceilClr, useDoubleJump: false, assumeJumpEnabled: true });
+    const runArc = simulateJumpArc(pm, { sprinting: true, holdJump: true, ceilingClearanceM: ceilClr, useDoubleJump: false, assumeJumpEnabled: true });
+    const shortHopArc = jc.variableJumpHeight
+      ? simulateJumpArc(pm, { sprinting: false, holdJump: false, ceilingClearanceM: ceilClr, assumeJumpEnabled: true })
+      : null;
+    const doubleArc = jc.allowDoubleJump
+      ? simulateJumpArc(pm, { sprinting: true, holdJump: true, ceilingClearanceM: ceilClr, useDoubleJump: true, assumeJumpEnabled: true })
+      : null;
+
+    // ZERO fake collider overhang bonus: real 3D room groundHeightAt uses player center containment,
+    // so effective gap reach MUST NOT exceed what the real controller can physically clear!
+    const colliderBonusM = 0;
+    const coyoteWalkBonusM = Number((airWalkSpeedMs * jc.coyoteTimeSec).toFixed(3));
+    const coyoteRunBonusM = Number((airRunSpeedMs * jc.coyoteTimeSec).toFixed(3));
+    const simEffectiveGapWalkM = walkArc.flatDistanceM;
+    const simEffectiveGapRunM = runArc.flatDistanceM;
+    const simEffectiveGapMaxM = jc.allowRunJump ? simEffectiveGapRunM : simEffectiveGapWalkM;
+
+    const simCeilingChecks = {};
+    const zeroCeilingChecks = {};
+    for (const clr of [2.0, 2.2, 2.5, 3.0]) {
+      const cArc = simulateJumpArc(pm, { sprinting: true, holdJump: true, ceilingClearanceM: clr, assumeJumpEnabled: true });
+      simCeilingChecks[`${clr}m`] = { apexM: cArc.apexM, flatDistanceM: cArc.flatDistanceM, clipped: cArc.hitCeiling };
+      zeroCeilingChecks[`${clr}m`] = { apexM: 0, flatDistanceM: 0, clipped: false };
+    }
+
+    const previewWhenEnabled = {
+      horizontalSpeedModel: JUMP_HORIZONTAL_MODEL,
+      airControl: jc.airControl,
+      airWalkSpeedMs: Number(airWalkSpeedMs.toFixed(4)),
+      airRunSpeedMs: Number(airRunSpeedMs.toFixed(4)),
+      actualApexM: walkArc.apexM,
+      shortHopApexM: shortHopArc ? shortHopArc.apexM : null,
+      apexTimeSec: walkArc.apexTimeSec,
+      airtimeSec: walkArc.airtimeSec,
+      landingSpeedMs: walkArc.landingSpeedMs,
+      standJumpDistanceM: walkArc.flatDistanceM,
+      runJumpDistanceM: runArc.flatDistanceM,
+      effectiveGapWalkM: simEffectiveGapWalkM,
+      effectiveGapRunM: simEffectiveGapRunM,
+      effectiveGapMaxM: simEffectiveGapMaxM,
+      coyoteWalkBonusM,
+      coyoteRunBonusM,
+      doubleJumpApexM: doubleArc ? doubleArc.apexM : null,
+      doubleJumpDistanceM: doubleArc ? doubleArc.flatDistanceM : null,
+      reachByHeightDeltaWalk: walkArc.reachByDelta,
+      reachByHeightDeltaRun: runArc.reachByDelta,
+      ceilingImpact: simCeilingChecks,
+      designMarginGuide: {
+        conservativeMainRatio: 0.70,
+        highSkillOptionalRatio: 0.95,
+        suggestedMainGapWalkM: Number((simEffectiveGapWalkM * 0.70).toFixed(2)),
+        suggestedMainGapRunM: Number((simEffectiveGapRunM * 0.70).toFixed(2)),
+        suggestedOptionalGapRunM: Number((simEffectiveGapRunM * 0.95).toFixed(2)),
+        note: '70%/95% are tunable starting heuristics from measured controller metrics—always adjust by genre, landing pad size, and Design Intent.',
+      },
+    };
+
+    const active = jc.enabled === true;
+    const zeroReach = {};
+    for (const k of Object.keys(walkArc.reachByDelta)) zeroReach[k] = null;
+
+    return {
+      enabled: active,
+      canJump: active,
+      horizontalSpeedModel: JUMP_HORIZONTAL_MODEL,
+      airControl: jc.airControl,
+      airWalkSpeedMs: active ? Number(airWalkSpeedMs.toFixed(4)) : 0,
+      airRunSpeedMs: active ? Number(airRunSpeedMs.toFixed(4)) : 0,
+      fixedTickHz: jc.fixedTickHz,
+      primaryParam: jc.primaryParam,
+      configuredTargetHeightM: jc.targetHeight,
+      derivedInitialVelocityMs: jc.initialVelocity,
+      gravityMs2: jc.gravity,
+      fallGravityMultiplier: jc.fallGravityMultiplier,
+      idealFormulaApexM: Number(((jc.initialVelocity * jc.initialVelocity) / (2 * jc.gravity)).toFixed(3)),
+      actualApexM: active ? walkArc.apexM : 0,
+      shortHopApexM: active ? (shortHopArc ? shortHopArc.apexM : null) : null,
+      apexTimeSec: active ? walkArc.apexTimeSec : 0,
+      airtimeSec: active ? walkArc.airtimeSec : 0,
+      landingSpeedMs: active ? walkArc.landingSpeedMs : 0,
+      standJumpDistanceM: active ? walkArc.flatDistanceM : 0,
+      runJumpDistanceM: active ? runArc.flatDistanceM : 0,
+      effectiveGapWalkM: active ? simEffectiveGapWalkM : 0,
+      effectiveGapRunM: active ? simEffectiveGapRunM : 0,
+      effectiveGapMaxM: active ? simEffectiveGapMaxM : 0,
+      allowRunJump: jc.allowRunJump,
+      colliderOverhangBonusM: colliderBonusM,
+      coyoteWalkBonusM: active ? coyoteWalkBonusM : 0,
+      coyoteRunBonusM: active ? coyoteRunBonusM : 0,
+      doubleJumpApexM: active ? (doubleArc ? doubleArc.apexM : null) : null,
+      doubleJumpDistanceM: active ? (doubleArc ? doubleArc.flatDistanceM : null) : null,
+      reachByHeightDeltaWalk: active ? walkArc.reachByDelta : zeroReach,
+      reachByHeightDeltaRun: active ? runArc.reachByDelta : { ...zeroReach },
+      ceilingImpact: active ? simCeilingChecks : zeroCeilingChecks,
+      designMarginGuide: {
+        conservativeMainRatio: 0.70,
+        highSkillOptionalRatio: 0.95,
+        suggestedMainGapWalkM: active ? previewWhenEnabled.designMarginGuide.suggestedMainGapWalkM : 0,
+        suggestedMainGapRunM: active ? previewWhenEnabled.designMarginGuide.suggestedMainGapRunM : 0,
+        suggestedOptionalGapRunM: active ? previewWhenEnabled.designMarginGuide.suggestedOptionalGapRunM : 0,
+        note: '70%/95% are tunable starting heuristics from measured controller metrics—always adjust by genre, landing pad size, and Design Intent.',
+      },
+      previewWhenEnabled,
+    };
+  }
+
+  // === v1.5.1 Unified Runtime Climb & Headroom Evaluator (Active Stateful Geometry + Live Crates) ===
+  function getCeilingHeightAt(data, floorId, px, pz, fromY, opts = {}) {
+    let ceilingY = Infinity;
+    const floors = data?.floors || [];
+    let curElev = 0;
+    const elevByFloor = new Map();
+    for (let i = 0; i < floors.length; i++) {
+      const f = floors[i];
+      const e = Number.isFinite(f.elevation) ? f.elevation : 0;
+      elevByFloor.set(f.id, e);
+      if (f.id === floorId) curElev = e;
+    }
+    const ignoreSet = opts.ignoreIds ? new Set(opts.ignoreIds) : null;
+    const openingsByFloor = collectFloorOpenings(data, { overrides: opts.overrides });
+    // Check explicit room ceiling / wallHeight or upper floor slab above (px, pz)
+    const rooms = data?.rooms || [];
+    for (let i = 0; i < floors.length; i++) {
+      const f = floors[i];
+      if (f.id === floorId) continue;
+      const fe = elevByFloor.get(f.id) ?? 0;
+      if (fe > fromY + 0.1 && fe < ceilingY) {
+        const fOpenings = openingsByFloor.get(f.id) || [];
+        if (fOpenings.some(op => op.points?.length >= 3 && pointInPolygon([px, pz], op.points))) continue;
+        for (let ri = 0; ri < rooms.length; ri++) {
+          const r = rooms[ri];
+          if (r.floorId !== f.id || !r.points || r.points.length < 3) continue;
+          if (pointInPolygon([px, pz], r.points)) {
+            ceilingY = fe;
+            break;
+          }
+        }
+      }
+    }
+    // Check overhead solid/roof objects using authoritative runtime state (states[] + overrides + liveCrates)
+    const objects = data?.objects || [];
+    const hasLiveCrates = Boolean(opts.liveCrates && (opts.liveCrates instanceof Map ? opts.liveCrates.size > 0 : Object.keys(opts.liveCrates).length > 0));
+    for (let i = 0; i < objects.length; i++) {
+      const obj = objects[i];
+      if (obj.kind === 'ladder') continue;
+      if (ignoreSet && ignoreSet.has(obj.id)) continue;
+      // Fast O(1) skip for static ground-level objects that cannot possibly sit above fromY!
+      if (obj.kind !== 'roof' && !Array.isArray(obj.states) && !(hasLiveCrates && obj.movable?.enabled)) {
+        const staticBaseY = (elevByFloor.get(obj.floorId) ?? curElev) + (Number(obj.baseHeight) || 0);
+        if (staticBaseY <= fromY + 0.05) continue;
+        if (obj.solid === false) continue;
+      }
+      const rt = resolveRuntimeObject(data, obj, { overrides: opts.overrides, liveCrates: opts.liveCrates });
+      if (!rt.present || !rt.points || rt.points.length < 3) continue;
+      const baseY = Number.isFinite(rt.baseY) ? rt.baseY : curElev;
+      if (baseY <= fromY + 0.05 || baseY >= ceilingY) continue;
+      if (obj.kind === 'roof' || rt.solid !== false) {
+        if (rt.box && (px < rt.box.minX || px > rt.box.maxX || pz < rt.box.minZ || pz > rt.box.maxZ)) continue;
+        if (pointInPolygon([px, pz], rt.points)) {
+          ceilingY = Math.min(ceilingY, baseY);
+        }
+      }
+    }
+    return ceilingY;
+  }
+
+  function evaluateClimbCandidate(data, playerState, targetObj, opts = {}) {
+    const pm = opts.pm || normalizePlayerMetrics(data?.meta?.player);
+    const cc = pm.climb;
+    const reasons = [];
+    if (!cc.enabled) reasons.push('climb-disabled');
+    if (!targetObj) {
+      return { ok: false, reasons: ['invalid-target'], deltaY: 0, horizontalDistM: Infinity };
+    }
+    // Resolve authoritative runtime geometry & state (covers BOTH stateful objects AND live movable crates)
+    const rt = resolveRuntimeObject(data, targetObj, opts);
+    if (!rt.present) {
+      return {
+        ok: false,
+        reasons: [...reasons, 'target-state-absent'],
+        deltaY: 0,
+        horizontalDistM: Infinity,
+        stateId: rt.stateId,
+      };
+    }
+    if (!rt.points || rt.points.length < 3 || !rt.box) {
+      return { ok: false, reasons: [...reasons, 'invalid-target'], deltaY: 0, horizontalDistM: Infinity };
+    }
+    const movable = normalizeMovableObject(targetObj);
+    const explicitClimbable = typeof rt.climbable === 'boolean' ? rt.climbable : (movable.enabled ? movable.climbable : null);
+    const isClimbable = cc.requireClimbableTag
+      ? explicitClimbable === true
+      : (explicitClimbable !== false && (explicitClimbable === true || cc.allowGenericObstacles));
+    if (!isClimbable) reasons.push('target-not-climbable');
+    if (!rt.isStandable) reasons.push('target-not-standable');
+
+    const objFloorElev = rt.floorElev;
+    const targetTopY = rt.topY;
+    const playerFootY = Number.isFinite(playerState.footY) ? playerState.footY : objFloorElev;
+    const deltaY = Number((targetTopY - playerFootY).toFixed(3));
+
+    if (!cc.allowChained && playerFootY > objFloorElev + 0.12) {
+      reasons.push('chained-climb-disabled');
+    }
+    if (Number.isFinite(rt.slopeDeg) && rt.slopeDeg > cc.maxSlopeDeg) {
+      reasons.push(`slope-too-steep:${rt.slopeDeg.toFixed(1)}deg>${cc.maxSlopeDeg}deg`);
+    }
+    if (deltaY < cc.minHeight - 0.01) reasons.push(`too-low:${deltaY.toFixed(2)}m<${cc.minHeight}m`);
+    if (deltaY > cc.maxHeight + 0.01) reasons.push(`too-high:${deltaY.toFixed(2)}m>${cc.maxHeight}m`);
+
+    const px = playerState.x, pz = playerState.z;
+    const box = rt.box;
+    if (opts.fastReject && reasons.length > 0) {
+      return {
+        ok: false,
+        reasons,
+        deltaY,
+        horizontalDistM: Number(Math.max(0, pointToBoxDistance([px, pz], box) - pm.radius).toFixed(3)),
+        targetTopY: Number(targetTopY.toFixed(3)),
+        headroomM: null,
+        ledgeDepthM: 0,
+        landingPos: null,
+        stateId: rt.stateId,
+        activeBox: box,
+      };
+    }
+    // Fast O(1) AABB coarse filter ONLY — never used for final distance/containment/depth!
+    const coarseBoxDist = pointToBoxDistance([px, pz], box);
+    if (coarseBoxDist > cc.detectDistance + pm.radius + 0.65) {
+      const approxGap = Number(Math.max(0, coarseBoxDist - pm.radius).toFixed(3));
+      reasons.push(`too-far:${approxGap.toFixed(2)}m>${cc.detectDistance}m`);
+      return {
+        ok: false,
+        reasons,
+        deltaY,
+        horizontalDistM: approxGap,
+        targetTopY: Number(targetTopY.toFixed(3)),
+        headroomM: null,
+        ledgeDepthM: 0,
+        landingPos: null,
+        stateId: rt.stateId,
+        activeBox: box,
+      };
+    }
+
+    // Exact polygon distance, true interior landing point & actual local surface depth (handles L-shapes & concave polygons!)
+    const spot = findValidPolygonLandingSpot(px, pz, rt.points, {
+      playerRadius: pm.radius,
+      minLedgeDepth: cc.minLedgeDepth,
+      detectDistance: cc.detectDistance,
+      boxHint: box,
+    });
+    const edgeGapM = spot.edgeGapM;
+    const landX = spot.landX;
+    const landZ = spot.landZ;
+    const minLedge = spot.ledgeDepthM;
+
+    if (edgeGapM > cc.detectDistance + 0.02) {
+      reasons.push(`too-far:${edgeGapM.toFixed(2)}m>${cc.detectDistance}m`);
+    }
+    if (!spot.ok || !pointInPolygon([landX, landZ], rt.points)) {
+      reasons.push(`ledge-too-narrow:${minLedge.toFixed(2)}m<${cc.minLedgeDepth}m`);
+    }
+
+    // Multi-point player capsule headroom at landing spot + ascent midpoint + start
+    const ceilOpts = { overrides: opts.overrides, liveCrates: opts.liveCrates, ignoreIds: [targetObj.id] };
+    const hr = Math.min(pm.radius * 0.65, Math.max(0.05, spot.inscribedRadiusM * 0.8));
+    const landSamples = [
+      [landX, landZ],
+      [landX + hr, landZ], [landX - hr, landZ],
+      [landX, landZ + hr], [landX, landZ - hr],
+    ];
+    let ceilAtLand = Infinity;
+    for (const [sx, sz] of landSamples) {
+      if (pointInPolygon([sx, sz], rt.points)) {
+        ceilAtLand = Math.min(ceilAtLand, getCeilingHeightAt(data, rt.floorId, sx, sz, targetTopY, ceilOpts));
+      }
+    }
+    const ceilAtStart = getCeilingHeightAt(data, rt.floorId, px, pz, playerFootY, ceilOpts);
+    const ceilAtMid = getCeilingHeightAt(data, rt.floorId, (px + landX) * 0.5, (pz + landZ) * 0.5, (playerFootY + targetTopY) * 0.5, ceilOpts);
+    const headroomAtLand = ceilAtLand - targetTopY;
+    const headroomOnAscent = Math.min(ceilAtStart, ceilAtMid) - targetTopY;
+    const minHeadroom = Math.min(headroomAtLand, headroomOnAscent);
+    if (minHeadroom < cc.headroom - 0.02) {
+      reasons.push(`insufficient-headroom:${minHeadroom.toFixed(2)}m<${cc.headroom}m`);
+    }
+
+    // Exact polygon collision along entire climb ascent trajectory + top landing capsule footprint
+    const overrides = opts.overrides || {};
+    for (const d of data?.doors || []) {
+      if (!Array.isArray(d.points) || d.points.length < 2) continue;
+      if (d.floorId && rt.floorId && d.floorId !== rt.floorId) continue;
+      if ((overrides[d.id] ?? d.initial ?? 'open') !== 'closed') continue;
+      if (segmentsIntersect2D([px, pz], [landX, landZ], d.points[0], d.points[1])) {
+        reasons.push(`ascent-blocked-by-door:${d.id}`);
+        break;
+      }
+    }
+
+    const ascentSteps = [
+      { t: 0.35, y: playerFootY + deltaY * 0.35, tag: 'ascent-blocked-by' },
+      { t: 0.65, y: playerFootY + deltaY * 0.65, tag: 'ascent-blocked-by' },
+      { t: 1.0, y: targetTopY, tag: 'landing-blocked-by' },
+    ];
+    for (const other of data?.objects || []) {
+      if (other.id === targetObj.id) continue;
+      if (other.kind === 'roof') continue;
+      const oRt = resolveRuntimeObject(data, other, { overrides: opts.overrides, liveCrates: opts.liveCrates });
+      if (!oRt.present || oRt.solid === false || !oRt.points || oRt.points.length < 3 || !oRt.box) continue;
+      // Fast coarse vertical & horizontal reject against climb span
+      const maxSpanY = targetTopY + cc.headroom;
+      if (oRt.baseY >= maxSpanY - 0.05 || oRt.topY <= playerFootY + 0.08) continue;
+      const climbBox = {
+        minX: Math.min(px, landX) - pm.radius, maxX: Math.max(px, landX) + pm.radius,
+        minZ: Math.min(pz, landZ) - pm.radius, maxZ: Math.max(pz, landZ) + pm.radius,
+      };
+      if (oRt.box.maxX < climbBox.minX || oRt.box.minX > climbBox.maxX ||
+          oRt.box.maxZ < climbBox.minZ || oRt.box.minZ > climbBox.maxZ) continue;
+
+      let blockedTag = null;
+      for (const st of ascentSteps) {
+        if (oRt.baseY < st.y + cc.headroom - 0.05 && oRt.topY > st.y + 0.08) {
+          const sx = px + (landX - px) * st.t;
+          const sz = pz + (landZ - pz) * st.t;
+          const exactD = pointToPolygonDistance([sx, sz], oRt.points, oRt.box);
+          const clearR = st.t === 1.0 ? pm.radius * 0.65 : pm.radius * 0.72;
+          if (exactD < clearR) {
+            blockedTag = st.tag;
+            break;
+          }
+        }
+      }
+      if (blockedTag) {
+        reasons.push(`${blockedTag}:${other.id}`);
+        break;
+      }
+    }
+
+    return {
+      ok: reasons.length === 0,
+      reasons,
+      deltaY,
+      horizontalDistM: edgeGapM,
+      targetTopY: Number(targetTopY.toFixed(3)),
+      headroomM: Number.isFinite(minHeadroom) ? Number(minHeadroom.toFixed(2)) : null,
+      ledgeDepthM: Number(minLedge.toFixed(2)),
+      inscribedRadiusM: spot.inscribedRadiusM,
+      landingPos: [Number(landX.toFixed(3)), Number(landZ.toFixed(3)), Number(targetTopY.toFixed(3))],
+      stateId: rt.stateId,
+      activeBox: box,
+    };
+  }
+
+  // === v1.5.0 Complete Unified Trigger & Event Validation (Shared across Agent, 2D, 3D & Pipeline) ===
+  function validateTriggerRules(data) {
+    const errors = [...validateEntityCapabilities(data)];
+    if (!data || typeof data !== 'object') return errors;
+    if (data.events !== undefined && !Array.isArray(data.events)) {
+      errors.push({ code: 'events-not-array', id: 'events', msg: 'data.events 必须是数组' });
+    }
+    if (data.links !== undefined && !Array.isArray(data.links)) {
+      errors.push({ code: 'links-not-array', id: 'links', msg: 'data.links 必须是数组' });
+    }
+    const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
+    const roomIds = new Set((data.rooms || []).map(r => r.id));
+    const objectMap = new Map((data.objects || []).map(o => [o.id, o]));
+    const doorMap = new Map((data.doors || []).map(d => [d.id, d]));
+    const enemyIds = new Set((data.enemies || []).map(e => e.id));
+    const usedIds = new Set([
+      ...(data.floors || []).map(x => x.id),
+      ...roomIds,
+      ...objectMap.keys(),
+      ...enemyIds,
+      ...doorMap.keys(),
+      ...(data.routes || []).map(x => x.id),
+      ...(data.stairs || []).map(x => x.id),
+      ...(data.water || []).map(x => x.id),
+      ...(Array.isArray(data.links) ? data.links.map(x => x?.id).filter(Boolean) : []),
+    ]);
+    const validActions = new Set(['move_npc', 'alert_npc', 'spawn_npc', 'teleport_player', 'show_message']);
+    const isValidPoint2 = pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1]));
+
+    const validateConfig = (cfg, rid, prefix, tType) => {
+      if (cfg === undefined) return;
+      if (!isPlainObject(cfg)) {
+        errors.push({ code: `${prefix}-config-invalid`, id: rid, msg: `${rid}: triggerConfig 必须是对象` });
+        return;
+      }
+      if (cfg.delaySec !== undefined && (!Number.isFinite(Number(cfg.delaySec)) || Number(cfg.delaySec) < 0)) {
+        errors.push({ code: `${prefix}-config-invalid`, id: rid, msg: `${rid}: triggerConfig.delaySec 必须是非负数` });
+      }
+      if (cfg.holdSec !== undefined && (!Number.isFinite(Number(cfg.holdSec)) || Number(cfg.holdSec) <= 0)) {
+        errors.push({ code: `${prefix}-config-invalid`, id: rid, msg: `${rid}: triggerConfig.holdSec 必须是正数` });
+      }
+      if (cfg.radius !== undefined && (!Number.isFinite(Number(cfg.radius)) || Number(cfg.radius) <= 0)) {
+        errors.push({ code: `${prefix}-config-invalid`, id: rid, msg: `${rid}: triggerConfig.radius 必须是正数` });
+      }
+      if (cfg.sightRange !== undefined && (!Number.isFinite(Number(cfg.sightRange)) || Number(cfg.sightRange) <= 0)) {
+        errors.push({ code: `${prefix}-config-invalid`, id: rid, msg: `${rid}: triggerConfig.sightRange 必须是正数` });
+      }
+      if (cfg.sightAngle !== undefined && (!Number.isFinite(Number(cfg.sightAngle)) || Number(cfg.sightAngle) <= 0 || Number(cfg.sightAngle) > 360)) {
+        errors.push({ code: `${prefix}-config-invalid`, id: rid, msg: `${rid}: triggerConfig.sightAngle 必须在 (0, 360]` });
+      }
+      if (cfg.releaseReset !== undefined && typeof cfg.releaseReset !== 'boolean') {
+        errors.push({ code: `${prefix}-config-invalid`, id: rid, msg: `${rid}: triggerConfig.releaseReset 必须是布尔值` });
+      }
+      if (cfg.repeatable !== undefined && typeof cfg.repeatable !== 'boolean') {
+        errors.push({ code: `${prefix}-config-invalid`, id: rid, msg: `${rid}: triggerConfig.repeatable 必须是布尔值` });
+      }
+      if (cfg.toggle !== undefined && typeof cfg.toggle !== 'boolean') {
+        errors.push({ code: `${prefix}-config-invalid`, id: rid, msg: `${rid}: triggerConfig.toggle 必须是布尔值` });
+      }
+      if (cfg.plateMode !== undefined && !PLATE_MODES.includes(cfg.plateMode)) {
+        errors.push({ code: `${prefix}-plate-mode-invalid`, id: rid, msg: `${rid}: plateMode 必须是 ${PLATE_MODES.join('/')}` });
+      }
+      if (cfg.activator !== undefined && !PLATE_ACTIVATORS.includes(cfg.activator)) {
+        errors.push({ code: `${prefix}-activator-invalid`, id: rid, msg: `${rid}: activator 必须是 ${PLATE_ACTIVATORS.join('/')}` });
+      }
+      if (cfg.minWeight !== undefined && (!Number.isFinite(Number(cfg.minWeight)) || Number(cfg.minWeight) < 0)) {
+        errors.push({ code: `${prefix}-weight-invalid`, id: rid, msg: `${rid}: minWeight 必须是非负数` });
+      }
+      if (tType === 'pressure_plate' && cfg.plateMode && typeof cfg.releaseReset === 'boolean') {
+        const expectedReset = cfg.plateMode === 'hold';
+        if (cfg.plateMode === 'latch' && cfg.releaseReset === true) {
+          errors.push({ code: `${prefix}-plate-conflict`, id: rid, msg: `${rid}: plateMode='latch' 与 releaseReset=true 语义冲突` });
+        }
+        if (cfg.plateMode === 'hold' && cfg.releaseReset === false) {
+          errors.push({ code: `${prefix}-plate-conflict`, id: rid, msg: `${rid}: plateMode='hold' 与 releaseReset=false 语义冲突` });
+        }
+        void expectedReset;
+      }
+    };
+
+    const validateFromByTriggerType = (fromList, tType, rid, prefix) => {
+      for (const fid of fromList) {
+        if (!objectMap.has(fid) && !enemyIds.has(fid) && !roomIds.has(fid)) {
+          errors.push({ code: `${prefix}-from-unknown`, id: rid, msg: `${rid}: 触发源 ${fid} 不是已有的物件、敌人或房间` });
+          continue;
+        }
+        if (tType === 'kill' && !enemyIds.has(fid)) {
+          errors.push({ code: `${prefix}-from-type-mismatch`, id: rid, msg: `${rid}: kill 触发器只能绑定敌人实体，不能绑定 ${fid}` });
+        }
+        if (tType === 'clear_room' && !roomIds.has(fid)) {
+          errors.push({ code: `${prefix}-from-type-mismatch`, id: rid, msg: `${rid}: clear_room 触发器只能绑定房间实体，不能绑定 ${fid}` });
+        }
+        if (tType === 'pressure_plate' && enemyIds.has(fid)) {
+          errors.push({ code: `${prefix}-from-type-mismatch`, id: rid, msg: `${rid}: pressure_plate 触发器不能绑定敌人 ${fid}` });
+        }
+      }
+    };
+
+    const validateActionList = (actions, rid, prefix) => {
+      for (const act of actions) {
+        if (!act || !validActions.has(act.type)) {
+          errors.push({ code: `${prefix}-action-unknown`, id: rid, msg: `${rid}: 未知动作类型 ${act?.type}` });
+          continue;
+        }
+        if (act.type === 'move_npc') {
+          if (!enemyIds.has(act.targetId)) {
+            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: move_npc 目标敌人 ${act.targetId} 不存在` });
+          }
+          const hasRoom = typeof act.toRoomId === 'string' && act.toRoomId.length > 0;
+          const hasPt = isValidPoint2(act.toPoint);
+          if (!hasRoom && !hasPt) {
+            errors.push({ code: `${prefix}-action-missing-dest`, id: rid, msg: `${rid}: move_npc 必须提供有效的 toRoomId 或 toPoint 目标位置` });
+          } else if (hasRoom && !roomIds.has(act.toRoomId)) {
+            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: move_npc 目标房间 ${act.toRoomId} 不存在` });
+          }
+        } else if (act.type === 'alert_npc') {
+          if (act.targetId && !enemyIds.has(act.targetId)) errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: alert_npc 目标敌人 ${act.targetId} 不存在` });
+          if (act.roomId && !roomIds.has(act.roomId)) errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: alert_npc 目标房间 ${act.roomId} 不存在` });
+          if (!act.targetId && !act.roomId) errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: alert_npc 需要 targetId 或 roomId` });
+        } else if (act.type === 'spawn_npc') {
+          if (!enemyIds.has(act.targetId)) errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: spawn_npc 目标敌人 ${act.targetId} 不存在` });
+        } else if (act.type === 'teleport_player') {
+          const hasRoom = typeof act.toRoomId === 'string' && act.toRoomId.length > 0;
+          const hasPt = isValidPoint2(act.toPoint);
+          if (!hasRoom && !hasPt) {
+            errors.push({ code: `${prefix}-action-missing-dest`, id: rid, msg: `${rid}: teleport_player 必须提供有效的 toRoomId 或 toPoint 目的地` });
+          } else if (hasRoom && !roomIds.has(act.toRoomId)) {
+            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: teleport_player 目标房间 ${act.toRoomId} 不存在` });
+          }
+        } else if (act.type === 'show_message') {
+          if (typeof act.text !== 'string' || !act.text.trim()) {
+            errors.push({ code: `${prefix}-action-missing-text`, id: rid, msg: `${rid}: show_message 必须提供非空 text 文本` });
+          }
+        }
+      }
+    };
+
+    // 1. Validate data.events[]
+    if (Array.isArray(data.events)) {
+      for (let i = 0; i < data.events.length; i++) {
+        const ev = data.events[i];
+        if (!isPlainObject(ev)) {
+          errors.push({ code: 'event-invalid', id: `events[${i}]`, msg: `events[${i}] 必须是对象` });
+          continue;
+        }
+        const eid = ev.id || `events[${i}]`;
+        if (typeof ev.id !== 'string' || !ID_RE.test(ev.id)) {
+          errors.push({ code: 'event-id-invalid', id: eid, msg: `事件 id 非法: ${ev.id}` });
+        } else if (usedIds.has(ev.id)) {
+          errors.push({ code: 'event-id-dup', id: ev.id, msg: `事件 id 与已有实体重复: ${ev.id}` });
+        } else {
+          usedIds.add(ev.id);
+        }
+        const tType = ev.triggerType || inferTriggerType(ev, data);
+        if (ev.triggerType !== undefined && !TRIGGER_TYPE_MAP.has(ev.triggerType)) {
+          errors.push({ code: 'event-trigger-unknown', id: eid, msg: `事件 ${eid}: 未知 triggerType "${ev.triggerType}"` });
+        }
+        if (ev.require !== undefined && !['all', 'any'].includes(ev.require)) {
+          errors.push({ code: 'event-require-invalid', id: eid, msg: `事件 ${eid}: require 必须是 all 或 any` });
+        }
+        if (!Array.isArray(ev.from) || !ev.from.length) {
+          errors.push({ code: 'event-from-empty', id: eid, msg: `事件 ${eid}: from 必须是非空触发源 ID 数组` });
+        } else {
+          validateFromByTriggerType(ev.from, tType, eid, 'event');
+        }
+        validateConfig(ev.triggerConfig, eid, 'event', tType);
+        if (!Array.isArray(ev.actions) || !ev.actions.length) {
+          errors.push({ code: 'event-actions-empty', id: eid, msg: `事件 ${eid}: actions 必须是非空动作数组` });
+        } else {
+          validateActionList(ev.actions, eid, 'event');
+        }
+      }
+    }
+
+    // 2. Semantic validation for data.links[] (triggerType, triggerConfig, typed from[], optional actions[])
+    if (Array.isArray(data.links)) {
+      for (let i = 0; i < data.links.length; i++) {
+        const lk = data.links[i];
+        if (!isPlainObject(lk)) continue;
+        const lid = lk.id || `links[${i}]`;
+        const tType = lk.triggerType || inferTriggerType(lk, data);
+        if (lk.triggerType !== undefined && !TRIGGER_TYPE_MAP.has(lk.triggerType)) {
+          errors.push({ code: 'link-trigger-unknown', id: lid, msg: `连线 ${lid}: 未知 triggerType "${lk.triggerType}"` });
+        }
+        if (lk.require !== undefined && !['all', 'any'].includes(lk.require)) {
+          errors.push({ code: 'link-require-invalid', id: lid, msg: `连线 ${lid}: require 必须是 all 或 any` });
+        }
+        if (Array.isArray(lk.from) && lk.from.length) {
+          validateFromByTriggerType(lk.from, tType, lid, 'link');
+        }
+        validateConfig(lk.triggerConfig, lid, 'link', tType);
+        if (lk.actions !== undefined) {
+          if (!Array.isArray(lk.actions)) {
+            errors.push({ code: 'link-actions-invalid', id: lid, msg: `连线 ${lid}: actions 必须是数组` });
+          } else {
+            validateActionList(lk.actions, lid, 'link');
+          }
+        }
+        if (Array.isArray(lk.to)) {
+          for (const tgt of lk.to) {
+            if (!tgt || !tgt.id) continue;
+            if (!doorMap.has(tgt.id) && !objectMap.has(tgt.id)) {
+              errors.push({ code: 'link-target-unknown', id: lid, msg: `连线 ${lid}: 目标 ${tgt.id} 不存在或已删除` });
+            } else if (doorMap.has(tgt.id) && !['open', 'closed'].includes(tgt.state)) {
+              errors.push({ code: 'link-target-state-invalid', id: lid, msg: `连线 ${lid}: 门 ${tgt.id} 状态必须是 open 或 closed` });
+            } else if (objectMap.has(tgt.id)) {
+              const obj = objectMap.get(tgt.id);
+              if (Array.isArray(obj.states) && obj.states.length && !obj.states.some(s => s.id === tgt.state)) {
+                errors.push({ code: 'link-target-state-invalid', id: lid, msg: `连线 ${lid}: 物件 ${tgt.id} 不包含状态 "${tgt.state}"` });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return errors;
+  }
+
+  // Backward-compatible export: validateEvents now runs full trigger & event validation.
+  function validateEvents(data) {
+    return validateTriggerRules(data);
+  }
+
+  // === v1.5.3 Unified Intra-Room Spatial Navigation & Connected-Region Partitioner ===
+  // Shared by Solver, Goal Validator, Trace Verifier & Diagnostics: NEVER treats same roomId as connected.
+  // Evaluates real 2D polygon obstacles, non-open room walls, player vs rectangular-crate collision clearance,
+  // realistic climb/jump-over feasibility (accounting for airControl, standability & obstacle span),
+  // and dual-radius sub-cell uncertainty.
+  function analyzeIntraRoomNavigation(data, room, opts = {}) {
+    const empty = {
+      trivial: true,
+      roomId: room?.id || null,
+      regionCount: 1,
+      cellSize: 0.25,
+      barriers: [],
+      regionIdOf: () => 0,
+      pointsConnected: () => ({ connected: true, uncertain: false, regA: 0, regB: 0 }),
+    };
+    if (!data || !room || !Array.isArray(room.points) || room.points.length < 3) return empty;
+    const pm = opts.pm || normalizePlayerMetrics(data?.meta?.player);
+    const jumpMetrics = opts.jumpMetrics || measureJumpMetrics(pm);
+    const maxJumpUp = Number.isFinite(opts.maxJumpUp)
+      ? opts.maxJumpUp
+      : (pm.jump.enabled ? (jumpMetrics.actualApexM + pm.stepHeight) : 0);
+    const floors = data?.floors || [];
+    const floorElev = fid => (floors.find(f => f.id === fid)?.elevation) ?? 0;
+    const elev = floorElev(room.floorId);
+    const clearanceRadius = Number.isFinite(opts.clearanceRadius) ? Math.max(0.08, opts.clearanceRadius) : (pm.radius + 0.01);
+    const allowClimbOver = opts.allowClimbOver !== false;
+    const crateHeight = Number.isFinite(opts.crateHeight) ? opts.crateHeight : 1.0;
+    const useRectCrate = !allowClimbOver &&
+      Number.isFinite(opts.crateHalfW) && Number.isFinite(opts.crateHalfD) &&
+      Math.abs(opts.crateHalfW - opts.crateHalfD) > 0.03;
+    const crateHalfW = useRectCrate ? Math.max(0.08, opts.crateHalfW) : clearanceRadius;
+    const crateHalfD = useRectCrate ? Math.max(0.08, opts.crateHalfD) : clearanceRadius;
+    const maxClearSpan = Math.max(clearanceRadius, crateHalfW + 0.03, crateHalfD + 0.03);
+    const overrides = opts.overrides || {};
+    const openGates = opts.openGates instanceof Set ? opts.openGates : null;
+    const ignoreIds = opts.ignoreIds instanceof Set ? opts.ignoreIds : null;
+
+    const rBox = boxOf(room.points);
+    const spanX = Math.max(0.1, rBox.maxX - rBox.minX);
+    const spanZ = Math.max(0.1, rBox.maxZ - rBox.minZ);
+    const isAxisRect = room.points.length === 4 &&
+      room.points.every(p =>
+        (Math.abs(p[0] - rBox.minX) < 0.02 || Math.abs(p[0] - rBox.maxX) < 0.02) &&
+        (Math.abs(p[1] - rBox.minZ) < 0.02 || Math.abs(p[1] - rBox.maxZ) < 0.02)
+      );
+
+    // Collect active solid barriers on this room's floor overlapping roomBox
+    const barriers = [];
+    for (const obj of data?.objects || []) {
+      if (ignoreIds && ignoreIds.has(obj.id)) continue;
+      if (openGates && openGates.has(obj.id)) continue;
+      if (NON_STANDABLE_OBJECT_KINDS.has(obj.kind)) continue;
+      const caps = getObjectCapabilities(data, obj, { overrides });
+      const rt = caps.rt;
+      if (!rt.present || !rt.solid || !rt.points || rt.points.length < 3 || !rt.box) continue;
+      if (rt.floorId && room.floorId && rt.floorId !== room.floorId) continue;
+      // Movable crates that CAN actually move are excluded from static room barriers;
+      // immovable crates (movable.enabled=true, pushable=false, carryable=false) remain solid barriers!
+      if (caps.isMovable && caps.canMove) continue;
+      // Fast coarse box overlap with room
+      if (rt.box.maxX < rBox.minX - maxClearSpan || rt.box.minX > rBox.maxX + maxClearSpan ||
+          rt.box.maxZ < rBox.minZ - maxClearSpan || rt.box.minZ > rBox.maxZ + maxClearSpan) continue;
+
+      if (allowClimbOver) {
+        // Vertical span check for player capsule
+        if (rt.baseY >= elev + pm.height - 0.12 || rt.topY <= elev + pm.stepHeight + 0.04) continue;
+        // Can player realistically climb onto OR jump over this obstacle?
+        const dy = rt.topY - elev;
+        const obsSpan = Math.min(rt.box.maxX - rt.box.minX, rt.box.maxZ - rt.box.minZ);
+        let midX = (rt.box.minX + rt.box.maxX) * 0.5;
+        let midZ = (rt.box.minZ + rt.box.maxZ) * 0.5;
+        if (!pointInPolygon([midX, midZ], rt.points)) {
+          const cp0 = closestPointOnPolygonEdge([midX, midZ], rt.points);
+          midX = cp0.x + cp0.nx * 0.2;
+          midZ = cp0.z + cp0.nz * 0.2;
+        }
+        const ceilTop = getCeilingHeightAt(data, room.floorId, midX, midZ, rt.topY, { overrides, ignoreIds: [obj.id] });
+        const topHeadroom = ceilTop - rt.topY;
+        const canClimbOver = pm.climb.enabled && caps.canClimb && caps.canStandOn &&
+          dy >= pm.climb.minHeight - 0.01 && dy <= pm.climb.maxHeight + 0.01 &&
+          rt.slopeDeg <= pm.climb.maxSlopeDeg &&
+          obsSpan >= pm.climb.minLedgeDepth - 0.01 &&
+          topHeadroom >= pm.climb.headroom - 0.02;
+
+        // Jumping onto/over MUST verify real horizontal arc reach (respecting airControl & obstacle span!):
+        // - Standable obstacle: must be able to jump UP AND translate horizontally onto it (>= radius*0.75)
+        // - Non-standable obstacle: must cleanly clear BOTH its height AND full span (+ 2*playerRadius)!
+        let canJumpTraverse = false;
+        if (pm.jump.enabled && jumpMetrics.effectiveGapMaxM > 0.05 && topHeadroom >= pm.height - 0.02) {
+          const dyKey = String(Number(Math.max(0, dy).toFixed(2)));
+          const arc = simulateJumpArc(pm, {
+            sprinting: pm.jump.allowRunJump,
+            holdJump: true,
+            ceilingClearanceM: ceilTop - elev,
+            useDoubleJump: pm.jump.allowDoubleJump,
+            assumeJumpEnabled: false,
+            targetHeights: [Number(Math.max(0, dy).toFixed(2))],
+          });
+          const reachAtDy = arc.reachByDelta[dyKey] ?? 0;
+          if (caps.canStandOn && rt.slopeDeg <= 45) {
+            // Standable obstacle: can jump onto top surface and walk across
+            canJumpTraverse = (arc.apexM + pm.stepHeight >= dy - 0.01) && (reachAtDy >= pm.radius * 0.75);
+          } else {
+            // Non-standable obstacle: cannot land on top, MUST clear entire obstacle width + player diameter!
+            canJumpTraverse = (arc.apexM >= dy + 0.04) && (reachAtDy >= obsSpan + pm.radius * 2 + 0.10);
+          }
+        }
+        if (canClimbOver || canJumpTraverse) continue;
+      } else {
+        // Crate transport: EVERY solid obstacle overlapping crate vertical span is a hard barrier!
+        if (rt.baseY >= elev + crateHeight + 0.05 || rt.topY <= elev + Math.max(0.05, Math.min(0.18, pm.stepHeight))) continue;
+      }
+      const bIsRect = rt.points.length === 4 &&
+        rt.points.every(p =>
+          (Math.abs(p[0] - rt.box.minX) < 0.02 || Math.abs(p[0] - rt.box.maxX) < 0.02) &&
+          (Math.abs(p[1] - rt.box.minZ) < 0.02 || Math.abs(p[1] - rt.box.maxZ) < 0.02)
+        );
+      barriers.push({ id: obj.id, points: rt.points, box: rt.box, isAxisRect: bIsRect });
+    }
+
+    // Fast path: simple undivided rectangular room wider than 2*clearance along BOTH axes
+    if (barriers.length === 0 && isAxisRect &&
+        spanX >= (useRectCrate ? crateHalfW * 2 + 0.12 : clearanceRadius * 2 + 0.12) &&
+        spanZ >= (useRectCrate ? crateHalfD * 2 + 0.12 : clearanceRadius * 2 + 0.12)) {
+      return empty;
+    }
+
+    // Collect solid non-open room boundary wall segments (exempting doorway & open-edge spans)
+    const wallSegs = [];
+    const doorOpenings = [];
+    for (const d of (opts.doorsOnFloor || data?.doors || [])) {
+      if (d.floorId && room.floorId && d.floorId !== room.floorId) continue;
+      if (!Array.isArray(d.points) || d.points.length < 2) continue;
+      const mid = [(d.points[0][0] + d.points[1][0]) * 0.5, (d.points[0][1] + d.points[1][1]) * 0.5];
+      const dLen = Math.hypot(d.points[1][0] - d.points[0][0], d.points[1][1] - d.points[0][1]) || 1;
+      const dW = Number.isFinite(Number(d.width)) && Number(d.width) > 0 ? Number(d.width) : dLen;
+      doorOpenings.push({ mid, halfSpan: dW * 0.5 + 0.45 });
+    }
+    const openEdgeSet = new Set(roomOpenEdgeList(room));
+    if (!roomIsWallless(room)) {
+      for (let i = 0; i < room.points.length; i++) {
+        if (openEdgeSet.has(i)) continue;
+        wallSegs.push([room.points[i], room.points[(i + 1) % room.points.length]]);
+      }
+    }
+
+    const strictR = clearanceRadius;
+    const relaxedDelta = Number.isFinite(opts.relaxedDelta) ? opts.relaxedDelta : 0.085;
+    const relaxedR = Math.max(0.05, clearanceRadius - relaxedDelta);
+    const strictWallR = strictR;
+    const relaxedWallR = relaxedR;
+    const strictPad = 0.025;
+    const relaxedPad = -0.06;
+    const closedAxisRectWalls = isAxisRect && !roomIsWallless(room) && openEdgeSet.size === 0;
+
+    const nearDoorOpening = (cx, cz) => {
+      for (let i = 0; i < doorOpenings.length; i++) {
+        const op = doorOpenings[i];
+        const dx = cx - op.mid[0], dz = cz - op.mid[1];
+        if (dx * dx + dz * dz <= op.halfSpan * op.halfSpan) return true;
+      }
+      return false;
+    };
+
+    const rectClearsWallsAndBarriers = (cx, cz, hw, hd) => {
+      const rxMin = cx - hw, rxMax = cx + hw, rzMin = cz - hd, rzMax = cz + hd;
+      if (wallSegs.length && !nearDoorOpening(cx, cz)) {
+        if (closedAxisRectWalls) {
+          if (rxMin < rBox.minX || rxMax > rBox.maxX || rzMin < rBox.minZ || rzMax > rBox.maxZ) return false;
+        } else {
+          const rPts = [[rxMin, rzMin], [rxMax, rzMin], [rxMax, rzMax], [rxMin, rzMax]];
+          for (let wi = 0; wi < wallSegs.length; wi++) {
+            const [wa, wb] = wallSegs[wi];
+            for (let k = 0; k < 4; k++) {
+              if (segmentsIntersect2D(rPts[k], rPts[(k + 1) % 4], wa, wb)) return false;
+            }
+          }
+        }
+      }
+      for (let bi = 0; bi < barriers.length; bi++) {
+        const b = barriers[bi];
+        if (rxMax <= b.box.minX || rxMin >= b.box.maxX || rzMax <= b.box.minZ || rzMin >= b.box.maxZ) continue;
+        if (b.isAxisRect) return false;
+        if (polygonsOverlapOrNear(boxToPolygonPoints({ minX: rxMin, maxX: rxMax, minZ: rzMin, maxZ: rzMax }), b.points, 0.001, { minX: rxMin, maxX: rxMax, minZ: rzMin, maxZ: rzMax }, b.box)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const buildGridAtResolution = cellSize => {
+      const cols = Math.max(1, Math.ceil(spanX / cellSize));
+      const rows = Math.max(1, Math.ceil(spanZ / cellSize));
+      const total = cols * rows;
+      const strictFree = new Uint8Array(total);
+      const relaxedFree = new Uint8Array(total);
+
+      for (let r = 0; r < rows; r++) {
+        const cz = rBox.minZ + (r + 0.5) * cellSize;
+        for (let c = 0; c < cols; c++) {
+          const cx = rBox.minX + (c + 0.5) * cellSize;
+          if (!isAxisRect && !pointInPolygon([cx, cz], room.points)) continue;
+
+          if (useRectCrate) {
+            const relW = Math.max(0.05, crateHalfW + relaxedPad);
+            const relD = Math.max(0.05, crateHalfD + relaxedPad);
+            if (!rectClearsWallsAndBarriers(cx, cz, relW, relD)) continue;
+            const idx = r * cols + c;
+            relaxedFree[idx] = 1;
+            if (rectClearsWallsAndBarriers(cx, cz, crateHalfW + strictPad, crateHalfD + strictPad)) {
+              strictFree[idx] = 1;
+            }
+            continue;
+          }
+
+          let minWallDist = Infinity;
+          if (wallSegs.length && !nearDoorOpening(cx, cz)) {
+            if (closedAxisRectWalls) {
+              minWallDist = Math.min(cx - rBox.minX, rBox.maxX - cx, cz - rBox.minZ, rBox.maxZ - cz);
+            } else {
+              for (let wi = 0; wi < wallSegs.length; wi++) {
+                const seg = wallSegs[wi];
+                const wd = segmentDistance([cx, cz], seg[0], seg[1]);
+                if (wd < minWallDist) minWallDist = wd;
+                if (minWallDist < relaxedWallR) break;
+              }
+            }
+          }
+          if (minWallDist < relaxedWallR) continue;
+
+          let minObsDist = Infinity;
+          for (let bi = 0; bi < barriers.length; bi++) {
+            const b = barriers[bi];
+            if (cx < b.box.minX - strictR || cx > b.box.maxX + strictR ||
+                cz < b.box.minZ - strictR || cz > b.box.maxZ + strictR) continue;
+            const d = b.isAxisRect
+              ? pointToBoxDistance([cx, cz], b.box)
+              : pointToPolygonDistance([cx, cz], b.points, b.box);
+            if (d < minObsDist) minObsDist = d;
+            if (minObsDist < relaxedR) break;
+          }
+          if (minObsDist < relaxedR) continue;
+
+          const idx = r * cols + c;
+          relaxedFree[idx] = 1;
+          if (minObsDist >= strictR && minWallDist >= strictWallR) {
+            strictFree[idx] = 1;
+          }
+        }
+      }
+
+      const floodLabel = freeArr => {
+        const labels = typeof Int32Array === 'function' ? new Int32Array(total) : new Array(total);
+        labels.fill(-1);
+        let nextId = 0;
+        const q = typeof Int32Array === 'function' ? new Int32Array(total) : new Array(total);
+        for (let i = 0; i < total; i++) {
+          if (!freeArr[i] || labels[i] >= 0) continue;
+          const id = nextId++;
+          labels[i] = id;
+          let head = 0, tail = 0;
+          q[tail++] = i;
+          while (head < tail) {
+            const cur = q[head++];
+            const cr = (cur / cols) | 0;
+            const cc = cur - cr * cols;
+            if (cc > 0) { const n = cur - 1; if (freeArr[n] && labels[n] < 0) { labels[n] = id; q[tail++] = n; } }
+            if (cc + 1 < cols) { const n = cur + 1; if (freeArr[n] && labels[n] < 0) { labels[n] = id; q[tail++] = n; } }
+            if (cr > 0) { const n = cur - cols; if (freeArr[n] && labels[n] < 0) { labels[n] = id; q[tail++] = n; } }
+            if (cr + 1 < rows) { const n = cur + cols; if (freeArr[n] && labels[n] < 0) { labels[n] = id; q[tail++] = n; } }
+          }
+        }
+        return { labels, count: nextId };
+      };
+
+      const strictCC = floodLabel(strictFree);
+      const relaxedCC = floodLabel(relaxedFree);
+      return { cellSize, cols, rows, strictCC, relaxedCC };
+    };
+
+    // Coarse-to-fine grid: 0.24m coarse pass proves undivided rooms in <0.5ms (a barrier blocks >= 2*strictR >= 0.72m,
+    // so 4-connected 0.24m paths can NEVER leak through barriers). Refine to 0.10m ONLY when split/tight!
+    const coarseStep = Math.max(0.22, Math.min(0.36, Math.max(spanX, spanZ) / 60));
+    const fineStep = Math.max(0.10, Math.min(0.22, Math.max(spanX, spanZ) / 140));
+    let built = buildGridAtResolution(coarseStep);
+    if (built.strictCC.count !== 1 && fineStep < coarseStep - 0.02) {
+      built = buildGridAtResolution(fineStep);
+    }
+    const { cellSize, cols, rows, strictCC, relaxedCC } = built;
+
+    const crossesBarrier = (ptA, ptB) => {
+      const minX = Math.min(ptA[0], ptB[0]), maxX = Math.max(ptA[0], ptB[0]);
+      const minZ = Math.min(ptA[1], ptB[1]), maxZ = Math.max(ptA[1], ptB[1]);
+      for (const b of barriers) {
+        if (b.box.maxX < minX || b.box.minX > maxX || b.box.maxZ < minZ || b.box.minZ > maxZ) continue;
+        for (let i = 0; i < b.points.length; i++) {
+          if (segmentsIntersect2D(ptA, ptB, b.points[i], b.points[(i + 1) % b.points.length])) return true;
+        }
+      }
+      return false;
+    };
+
+    const snapInGrid = (pt, labels, searchM = Math.max(0.95, clearanceRadius + 0.55)) => {
+      if (!Array.isArray(pt)) return -1;
+      const c0 = Math.max(0, Math.min(cols - 1, Math.floor((pt[0] - rBox.minX) / cellSize)));
+      const r0 = Math.max(0, Math.min(rows - 1, Math.floor((pt[1] - rBox.minZ) / cellSize)));
+      const direct = labels[r0 * cols + c0];
+      if (direct >= 0) return direct;
+      const maxRing = Math.max(1, Math.ceil(searchM / cellSize));
+      let bestLabel = -1, bestD = Infinity;
+      for (let ring = 1; ring <= maxRing; ring++) {
+        for (let dr = -ring; dr <= ring; dr++) {
+          for (let dc = -ring; dc <= ring; dc++) {
+            if (Math.abs(dr) !== ring && Math.abs(dc) !== ring) continue;
+            const rr = r0 + dr, cc = c0 + dc;
+            if (rr < 0 || rr >= rows || cc < 0 || cc >= cols) continue;
+            const lbl = labels[rr * cols + cc];
+            if (lbl < 0) continue;
+            const cx = rBox.minX + (cc + 0.5) * cellSize;
+            const cz = rBox.minZ + (rr + 0.5) * cellSize;
+            const d = Math.hypot(cx - pt[0], cz - pt[1]);
+            if (d > searchM || d >= bestD) continue;
+            if (crossesBarrier(pt, [cx, cz])) continue;
+            bestD = d;
+            bestLabel = lbl;
+          }
+        }
+        if (bestLabel >= 0) return bestLabel;
+      }
+      return -1;
+    };
+
+    return {
+      trivial: false,
+      roomId: room.id,
+      regionCount: strictCC.count,
+      cellSize,
+      barriers,
+      regionIdOf: pt => snapInGrid(pt, strictCC.labels),
+      pointsConnected(ptA, ptB, searchM) {
+        const regA = snapInGrid(ptA, strictCC.labels, searchM);
+        const regB = snapInGrid(ptB, strictCC.labels, searchM);
+        if (regA >= 0 && regA === regB) return { connected: true, uncertain: false, regA, regB };
+        const relA = snapInGrid(ptA, relaxedCC.labels, searchM);
+        const relB = snapInGrid(ptB, relaxedCC.labels, searchM);
+        if (relA >= 0 && relA === relB) {
+          return { connected: false, uncertain: true, regA, regB, reason: 'borderline-intra-room-clearance' };
+        }
+        return { connected: false, uncertain: false, regA, regB };
+      },
+    };
+  }
+
+  // === v1.5.3 Multi-Crate Physical Placement Capacity Check on a Single Pressure Plate ===
+  // Verifies whether N crates can physically occupy a plate simultaneously (either by stacking
+  // with sufficient ceiling headroom, or by non-overlapping side-by-side contact within host room).
+  function checkCratesFitOnPlate(plate, crateList, hostRoom, data, overrides = {}) {
+    if (!Array.isArray(crateList) || crateList.length <= 1) {
+      return { fits: true, uncertain: false, mode: 'single', reason: null };
+    }
+    if (!plate || !plate.box || !plate.points?.length) {
+      return { fits: false, uncertain: false, mode: null, reason: 'invalid-plate-geometry' };
+    }
+    // 1) Vertical stacking check: can crates stack atop one another on this plate?
+    const baseCandidates = crateList.filter(c => c.caps.canStack && c.caps.canStandOn);
+    if (baseCandidates.length > 0) {
+      const sorted = [...crateList].sort((a, b) => (b.caps.canStack ? 1 : 0) - (a.caps.canStack ? 1 : 0));
+      const base = sorted[0];
+      const uppers = sorted.slice(1);
+      const allUppersCarryable = uppers.every(u => u.caps.canCarry);
+      const chainStackable = base.caps.canStack && base.caps.canStandOn &&
+        uppers.slice(0, -1).every(u => u.caps.canStack && u.caps.canStandOn);
+      if (allUppersCarryable && chainStackable) {
+        const totalH = sorted.reduce((acc, c) => acc + c.caps.height, 0);
+        const ceilY = getCeilingHeightAt(data, plate.floorId, plate.center[0], plate.center[1], plate.elev, { overrides });
+        if (ceilY - plate.elev >= totalH + 0.05) {
+          return { fits: true, uncertain: false, mode: 'stacked', reason: null };
+        }
+      }
+    }
+    // 2) Side-by-side non-overlapping physical contact packing around plate footprint
+    const trySideBySide = (contactSlack, overlapTol) => {
+      const pb = plate.box;
+      const roomPts = hostRoom?.points?.length >= 3 ? hostRoom.points : null;
+      const placed = [];
+      const fitsBox = (cx, cz, hw, hd) => {
+        const b = { minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd };
+        const pts = boxToPolygonPoints(b);
+        if (!polygonsOverlapOrNear(pts, plate.points, contactSlack, b, pb)) return false;
+        if (roomPts) {
+          for (const corner of pts) {
+            if (!pointInPolygon(corner, roomPts)) return false;
+          }
+        }
+        for (const prev of placed) {
+          if (b.maxX > prev.minX + overlapTol && b.minX < prev.maxX - overlapTol &&
+              b.maxZ > prev.minZ + overlapTol && b.minZ < prev.maxZ - overlapTol) {
+            return false;
+          }
+        }
+        return b;
+      };
+      // Deterministic candidate grid over the plate's contact envelope
+      for (const c of crateList) {
+        const hw = c.caps.halfW || c.cfg.width * 0.5;
+        const hd = c.caps.halfD || c.cfg.depth * 0.5;
+        const xLo = pb.minX - hw - contactSlack * 0.5;
+        const xHi = pb.maxX + hw + contactSlack * 0.5;
+        const zLo = pb.minZ - hd - contactSlack * 0.5;
+        const zHi = pb.maxZ + hd + contactSlack * 0.5;
+        const stepsX = Math.max(3, Math.min(9, Math.ceil((xHi - xLo) / 0.35)));
+        const stepsZ = Math.max(3, Math.min(9, Math.ceil((zHi - zLo) / 0.35)));
+        let found = null;
+        for (let ix = 0; ix <= stepsX && !found; ix++) {
+          const cx = xLo + ((xHi - xLo) * ix) / stepsX;
+          for (let iz = 0; iz <= stepsZ && !found; iz++) {
+            const cz = zLo + ((zHi - zLo) * iz) / stepsZ;
+            const okBox = fitsBox(cx, cz, hw, hd);
+            if (okBox) found = okBox;
+          }
+        }
+        if (!found) return false;
+        placed.push(found);
+      }
+      return true;
+    };
+    if (trySideBySide(0.08, 0.02)) {
+      return { fits: true, uncertain: false, mode: 'side_by_side', reason: null };
+    }
+    if (trySideBySide(0.16, 0.08)) {
+      return { fits: false, uncertain: true, mode: null, reason: 'plate-multi-crate-space-borderline' };
+    }
+    return { fits: false, uncertain: false, mode: null, reason: 'plate-insufficient-space-for-crates' };
+  }
+
+  // === v1.5.3 Authoritative Level Goal Extractor ===
+  // Extracts explicit (data.goals / data.meta.goals) or canonical derived goals (extract/goal objects + main route terminal).
+  function extractLevelGoals(data) {
+    const rooms = (data?.rooms || []).filter(r => Array.isArray(r.points) && r.points.length >= 3);
+    const objects = data?.objects || [];
+    const floors = data?.floors || [];
+    const floorElev = id => (floors.find(f => f.id === id)?.elevation) ?? 0;
+    const roomOfPt = (pt, floorId) =>
+      rooms.find(r => (!floorId || r.floorId === floorId) && pointInPolygon(pt, r.points))?.id || null;
+    const polyInterior = pts => {
+      if (!Array.isArray(pts) || pts.length < 3) return [0, 0];
+      const b = boxOf(pts);
+      const mid = [(b.minX + b.maxX) * 0.5, (b.minZ + b.maxZ) * 0.5];
+      if (pointInPolygon(mid, pts)) return mid;
+      const cp = closestPointOnPolygonEdge(mid, pts);
+      return [cp.x + cp.nx * 0.25, cp.z + cp.nz * 0.25];
+    };
+
+    const explicitGoals = Array.isArray(data?.goals) && data.goals.length
+      ? data.goals
+      : (Array.isArray(data?.meta?.goals) && data.meta.goals.length ? data.meta.goals : null);
+
+    const goals = [];
+    if (explicitGoals) {
+      explicitGoals.forEach((g, idx) => {
+        if (!g || typeof g !== 'object') return;
+        const targetObj = g.targetId ? objects.find(o => o.id === g.targetId) : null;
+        const rt = targetObj ? resolveRuntimeObject(data, targetObj) : null;
+        const pt = Array.isArray(g.point) && g.point.length >= 2
+          ? [Number(g.point[0]), Number(g.point[1])]
+          : (rt?.points?.length >= 3 ? polyInterior(rt.points)
+            : (targetObj?.points?.length >= 3 ? polyInterior(targetObj.points) : null));
+        const floorId = g.floorId ?? rt?.floorId ?? targetObj?.floorId ?? floors[0]?.id ?? null;
+        const roomId = g.roomId || (pt ? roomOfPt(pt, floorId) : null);
+        const targetY = Number.isFinite(Number(g.targetY))
+          ? Number(g.targetY)
+          : (rt ? rt.baseY : floorElev(floorId));
+        goals.push({
+          id: g.id || `goal_${idx + 1}`,
+          kind: g.type || g.kind || (targetObj ? targetObj.kind : 'reach_point'),
+          label: g.label || g.name || targetObj?.name || g.targetId || `Goal ${idx + 1}`,
+          required: g.optional !== true && g.required !== false,
+          order: Number.isFinite(Number(g.order)) ? Number(g.order) : 0,
+          targetId: g.targetId || null,
+          requiredState: g.requiredState || null,
+          requiresRuleIds: Array.isArray(g.requiresRuleIds) ? g.requiresRuleIds : [],
+          roomId,
+          floorId,
+          point: pt,
+          targetY,
+        });
+      });
+      return goals;
+    }
+
+    // Derived standard gameplay goals: all extract / goal objects
+    const goalObjects = objects.filter(o => o.kind === 'extract' || o.kind === 'goal');
+    for (const obj of goalObjects) {
+      const rt = resolveRuntimeObject(data, obj);
+      const pts = rt.points?.length >= 3 ? rt.points : obj.points;
+      const pt = pts?.length >= 3 ? polyInterior(pts) : [0, 0];
+      const floorId = rt.floorId ?? obj.floorId ?? floors[0]?.id ?? null;
+      const roomId = roomOfPt(pt, floorId);
+      const targetY = rt.present ? rt.baseY : (floorElev(floorId) + (Number(obj.baseHeight) || 0));
+      goals.push({
+        id: `goal:${obj.id}`,
+        kind: obj.kind,
+        label: obj.name || obj.id,
+        required: true,
+        order: 0,
+        targetId: obj.id,
+        requiredState: null,
+        requiresRuleIds: [],
+        roomId,
+        floorId,
+        point: pt,
+        targetY,
+      });
+    }
+
+    // Main route terminal point (supports both 2D [x, z] and multi-floor 3D [x, z, elev] route points!)
+    const mainRoute = (data?.routes || []).find(r => r.kind === 'main' && Array.isArray(r.points) && r.points.length >= 2);
+    if (mainRoute) {
+      const ep = mainRoute.points[mainRoute.points.length - 1];
+      const endPt = [ep[0], ep[1]];
+      let endFloorId = mainRoute.floorId ?? floors[0]?.id ?? null;
+      if (ep.length >= 3 && Number.isFinite(Number(ep[2]))) {
+        const matchedFloor = floors.find(f => Math.abs((f.elevation ?? 0) - Number(ep[2])) <= 0.6);
+        if (matchedFloor) endFloorId = matchedFloor.id;
+      }
+      let endRoomId = roomOfPt(endPt, endFloorId);
+      if (!endRoomId) {
+        const anyRoom = rooms.find(r => pointInPolygon(endPt, r.points));
+        if (anyRoom) {
+          endRoomId = anyRoom.id;
+          endFloorId = anyRoom.floorId;
+        }
+      }
+      const coveredByGoalObj = goals.some(g =>
+        g.floorId === endFloorId && Array.isArray(g.point) && Math.hypot(g.point[0] - endPt[0], g.point[1] - endPt[1]) <= 3.5
+      );
+      if (!coveredByGoalObj && endRoomId) {
+        goals.push({
+          id: 'goal:main_route_end',
+          kind: 'route_end',
+          label: mainRoute.name ? `${mainRoute.name} 终点` : '主线终点',
+          required: true,
+          order: 0,
+          targetId: null,
+          requiredState: null,
+          requiresRuleIds: [],
+          roomId: endRoomId,
+          floorId: endFloorId,
+          point: endPt,
+          targetY: floorElev(endFloorId),
+        });
+      }
+    }
+    return goals;
+  }
+
+  // === v1.5.3 Independent Shared-Rule Solution Trace Verifier ===
+  // Replays a candidate Solution Trace step-by-step using ONLY the shared public runtime rules
+  // (resolveRuntimeObject, getObjectCapabilities, analyzeIntraRoomNavigation, evaluateClimbCandidate,
+  // simulateJumpArc, checkCratesFitOnPlate). Guarantees solver NEVER claims a clear without valid replay!
+  function verifySolutionTrace(data, trace = []) {
+    const failures = [];
+    if (!data || !Array.isArray(trace) || trace.length === 0) {
+      return { ok: false, verifiedSteps: 0, totalSteps: 0, failedStep: null, failures: ['empty-trace'] };
+    }
+    const pm = normalizePlayerMetrics(data?.meta?.player);
+    const jumpMetrics = measureJumpMetrics(pm);
+    const floors = data?.floors || [];
+    const floorElev = id => (floors.find(f => f.id === id)?.elevation) ?? 0;
+    const floorHeight = id => (floors.find(f => f.id === id)?.height) ?? 3.5;
+    const rooms = (data?.rooms || []).filter(r => Array.isArray(r.points) && r.points.length >= 3);
+    const roomById = new Map(rooms.map(r => [r.id, r]));
+    const objects = data?.objects || [];
+    const objectById = new Map(objects.map(o => [o.id, o]));
+    const doors = data?.doors || [];
+    const doorById = new Map(doors.map(d => [d.id, d]));
+    const rules = collectTriggerRules(data);
+
+    // Initialize clean runtime simulation state
+    const overrides = {};
+    const liveCrates = new Map();
+    for (const obj of objects) {
+      const mv = normalizeMovableObject(obj);
+      if (!mv.enabled) continue;
+      const rt = resolveRuntimeObject(data, obj, { overrides });
+      liveCrates.set(obj.id, {
+        id: obj.id,
+        cfg: mv,
+        x: mv.initialPosition[0],
+        z: mv.initialPosition[1],
+        baseY: floorElev(rt.floorId ?? obj.floorId) + (mv.initialPosition[2] ?? mv.baseHeight ?? 0),
+        floorId: rt.floorId ?? obj.floorId,
+        width: mv.width,
+        depth: mv.depth,
+        height: rt.height > 0 ? rt.height : mv.height,
+        weight: mv.weight,
+        carried: false,
+      });
+    }
+    const activated = new Set();
+    const latched = new Set();
+    const toggled = new Set();
+    let playerRoom = trace[0]?.roomId || rooms[0]?.id || null;
+    let playerPt = Array.isArray(trace[0]?.point) ? [...trace[0].point] : [0, 0];
+    let playerPlateId = null;
+
+    const evalPlatePhys = (plateObj, pCfg) => {
+      const rt = resolveRuntimeObject(data, plateObj, { overrides, liveCrates });
+      if (!rt.present || !rt.points?.length || !rt.box) return false;
+      const playerOn = playerPlateId === plateObj.id;
+      let crateCount = 0;
+      let crateWeight = 0;
+      const cratesOn = [];
+      for (const [cid, lc] of liveCrates.entries()) {
+        const cObj = objectById.get(cid);
+        const caps = getObjectCapabilities(data, cObj, { overrides, liveCrates });
+        if (!caps.present || !caps.canPressPlate || !caps.rt.box) continue;
+        if (Math.abs(caps.rt.baseY - rt.baseY) <= 0.45 &&
+            polygonsOverlapOrNear(caps.rt.points, rt.points, 0.10, caps.rt.box, rt.box)) {
+          crateCount++;
+          crateWeight += caps.weight;
+          cratesOn.push({ id: cid, caps, cfg: caps.movableCfg });
+        }
+      }
+      const hostRoom = rooms.find(r => r.floorId === rt.floorId && pointInPolygon(rt.center, r.points));
+      if (cratesOn.length >= 2) {
+        const fit = checkCratesFitOnPlate({ box: rt.box, points: rt.points, center: rt.center, floorId: rt.floorId, elev: rt.baseY }, cratesOn, hostRoom, data, overrides);
+        if (!fit.fits) return false;
+      }
+      const act = pCfg.activator || 'any';
+      if (act === 'player') return playerOn && pCfg.playerWeight >= (pCfg.minWeight || 0);
+      if (act === 'crate') return crateCount > 0 && crateWeight >= (pCfg.minWeight || 0);
+      return (playerOn || crateCount > 0) && ((playerOn ? pCfg.playerWeight : 0) + crateWeight) >= (pCfg.minWeight || 0);
+    };
+
+    const recomputeWorld = () => {
+      for (const k of Object.keys(overrides)) delete overrides[k];
+      for (const r of rules) {
+        if (r.triggerType === 'pressure_plate') {
+          const pCfg = normalizePressurePlateConfig(r.triggerConfig);
+          for (const fid of r.from || []) {
+            const obj = objectById.get(fid);
+            if (!obj || obj.kind !== 'pressure-plate') continue;
+            const key = `${r.id}:${fid}`;
+            if (pCfg.plateMode === 'latch' && evalPlatePhys(obj, pCfg)) latched.add(key);
+          }
+        }
+      }
+      for (const r of rules) {
+        const checkSrc = fid => {
+          const obj = objectById.get(fid);
+          if (r.triggerType === 'pressure_plate' && obj?.kind === 'pressure-plate') {
+            const pCfg = normalizePressurePlateConfig(r.triggerConfig);
+            const key = `${r.id}:${fid}`;
+            if (pCfg.plateMode === 'hold') return evalPlatePhys(obj, pCfg);
+            if (pCfg.plateMode === 'latch') return latched.has(key) || evalPlatePhys(obj, pCfg);
+            return toggled.has(key);
+          }
+          return activated.has(fid);
+        };
+        const sat = r.require === 'any' ? r.from.some(checkSrc) : r.from.every(checkSrc);
+        if (!sat) continue;
+        for (const t of r.to || []) {
+          if (t?.id && t?.state) overrides[t.id] = t.state;
+        }
+      }
+    };
+
+    recomputeWorld();
+    let verifiedSteps = 0;
+    const traceNavCache = new Map();
+    const ovSig = () => Object.keys(overrides).sort().map(k => `${k}=${overrides[k]}`).join(',');
+    const getTracePlayerGrid = room => {
+      const k = `P|${room.id}|${ovSig()}`;
+      if (traceNavCache.has(k)) return traceNavCache.get(k);
+      const g = analyzeIntraRoomNavigation(data, room, { pm, jumpMetrics, overrides, clearanceRadius: pm.radius + 0.01, allowClimbOver: true });
+      traceNavCache.set(k, g);
+      return g;
+    };
+    const getTraceCrateGrid = (room, caps) => {
+      const k = `C|${room.id}|${ovSig()}|${caps.halfW.toFixed(3)}x${caps.halfD.toFixed(3)}|${caps.height.toFixed(2)}`;
+      if (traceNavCache.has(k)) return traceNavCache.get(k);
+      const g = analyzeIntraRoomNavigation(data, room, {
+        pm, jumpMetrics, overrides, allowClimbOver: false,
+        clearanceRadius: caps.clearanceRadius, crateHalfW: caps.halfW, crateHalfD: caps.halfD, crateHeight: caps.height,
+      });
+      traceNavCache.set(k, g);
+      return g;
+    };
+
+    for (let idx = 0; idx < trace.length; idx++) {
+      const step = trace[idx];
+      if (!step || typeof step !== 'object') continue;
+      if (step.type === 'start') {
+        playerRoom = step.roomId;
+        playerPt = [...step.point];
+        verifiedSteps++;
+        continue;
+      }
+      const curRoom = roomById.get(playerRoom);
+      if (!curRoom) {
+        failures.push(`step[${idx}]: invalid playerRoom '${playerRoom}'`);
+        return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+      }
+      const pGrid = getTracePlayerGrid(curRoom);
+
+      if (step.type === 'traverse_edge') {
+        if (step.doorId) {
+          const d = doorById.get(step.doorId);
+          const dState = overrides[step.doorId] || d?.initial || 'open';
+          if (dState === 'closed') {
+            failures.push(`step[${idx}]: door '${step.doorId}' is closed`);
+            return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+          }
+        }
+        if (step.gateObjId) {
+          const gObj = objectById.get(step.gateObjId);
+          const gRt = gObj ? resolveRuntimeObject(data, gObj, { overrides }) : null;
+          if (gRt && gRt.present && gRt.solid) {
+            failures.push(`step[${idx}]: gate '${step.gateObjId}' is still closed/solid`);
+            return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+          }
+        }
+        if (step.mode === 'jump') {
+          if (!pm.jump.enabled) {
+            failures.push(`step[${idx}]: jump is disabled`);
+            return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+          }
+          const toRoom = roomById.get(step.toRoomId);
+          const headroom = toRoom ? Math.min(floorHeight(curRoom.floorId), floorHeight(toRoom.floorId)) : 3.5;
+          const dy = Number(step.deltaY) || 0;
+          const gap = Number(step.gapM) || 0;
+          const arc = simulateJumpArc(pm, { sprinting: pm.jump.allowRunJump, holdJump: true, ceilingClearanceM: headroom, useDoubleJump: pm.jump.allowDoubleJump, assumeJumpEnabled: false, targetHeights: [Number(dy.toFixed(2))] });
+          const reach = dy <= 0.01 ? arc.flatDistanceM : (arc.reachByDelta[String(Number(dy.toFixed(2)))] ?? 0);
+          if (gap > reach + 0.03 || arc.apexM + pm.stepHeight < dy - 0.02) {
+            failures.push(`step[${idx}]: jump gap=${gap}m dy=${dy}m exceeds real arc reach=${reach}m`);
+            return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+          }
+        }
+        if (Array.isArray(step.fromPt) && !pGrid.pointsConnected(playerPt, step.fromPt).connected) {
+          failures.push(`step[${idx}]: player cannot reach edge anchor in '${playerRoom}'`);
+          return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+        }
+        playerRoom = step.toRoomId;
+        playerPt = Array.isArray(step.toPt) ? [...step.toPt] : playerPt;
+        playerPlateId = null;
+        verifiedSteps++;
+        continue;
+      }
+
+      if (step.type === 'activate_trigger') {
+        const tObj = objectById.get(step.targetId);
+        if (tObj) {
+          const tRt = resolveRuntimeObject(data, tObj, { overrides, liveCrates });
+          if (!tRt.present) {
+            failures.push(`step[${idx}]: trigger '${step.targetId}' is not present`);
+            return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+          }
+        }
+        if (Array.isArray(step.targetPt) && !pGrid.pointsConnected(playerPt, step.targetPt).connected) {
+          failures.push(`step[${idx}]: player cannot reach trigger '${step.targetId}' in '${playerRoom}'`);
+          return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+        }
+        activated.add(step.targetId);
+        if (Array.isArray(step.nextPlayerPt)) playerPt = [...step.nextPlayerPt];
+        recomputeWorld();
+        verifiedSteps++;
+        continue;
+      }
+
+      if (step.type === 'step_plate') {
+        const pObj = objectById.get(step.plateId);
+        const pRt = pObj ? resolveRuntimeObject(data, pObj, { overrides, liveCrates }) : null;
+        if (!pRt || !pRt.present) {
+          failures.push(`step[${idx}]: plate '${step.plateId}' is absent`);
+          return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+        }
+        if (Array.isArray(step.targetPt) && !pGrid.pointsConnected(playerPt, step.targetPt).connected) {
+          failures.push(`step[${idx}]: player cannot reach plate '${step.plateId}' in '${playerRoom}'`);
+          return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+        }
+        // Check toggle transitions before updating
+        const prevPhys = new Map();
+        for (const r of rules) {
+          if (r.triggerType === 'pressure_plate' && (r.from || []).includes(step.plateId)) {
+            prevPhys.set(r.id, evalPlatePhys(pObj, normalizePressurePlateConfig(r.triggerConfig)));
+          }
+        }
+        playerPlateId = step.plateId;
+        if (Array.isArray(step.nextPlayerPt)) playerPt = [...step.nextPlayerPt];
+        for (const r of rules) {
+          if (r.triggerType === 'pressure_plate' && (r.from || []).includes(step.plateId)) {
+            const pCfg = normalizePressurePlateConfig(r.triggerConfig);
+            const isNow = evalPlatePhys(pObj, pCfg);
+            const key = `${r.id}:${step.plateId}`;
+            if (pCfg.plateMode === 'toggle' && !prevPhys.get(r.id) && isNow) {
+              if (toggled.has(key)) toggled.delete(key); else toggled.add(key);
+            }
+          }
+        }
+        recomputeWorld();
+        verifiedSteps++;
+        continue;
+      }
+
+      if (step.type === 'leave_plate') {
+        playerPlateId = null;
+        recomputeWorld();
+        verifiedSteps++;
+        continue;
+      }
+
+      if (step.type === 'move_crate') {
+        const cObj = objectById.get(step.crateId);
+        const caps = cObj ? getObjectCapabilities(data, cObj, { overrides, liveCrates }) : null;
+        if (!caps || !caps.present || !caps.canMove) {
+          failures.push(`step[${idx}]: crate '${step.crateId}' is absent or immovable (canMove=${caps?.canMove})`);
+          return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+        }
+        const lc = liveCrates.get(step.crateId);
+        if (!pGrid.pointsConnected(playerPt, [lc.x, lc.z]).connected) {
+          failures.push(`step[${idx}]: player cannot reach crate '${step.crateId}' in '${playerRoom}'`);
+          return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+        }
+        // Check same-room crate navigation if destination is in the same room
+        if (step.toRoomId === playerRoom && Array.isArray(step.toPt)) {
+          const cGrid = getTraceCrateGrid(curRoom, caps);
+          if (!cGrid.pointsConnected([lc.x, lc.z], step.toPt).connected) {
+            failures.push(`step[${idx}]: crate '${step.crateId}' blocked inside '${playerRoom}'`);
+            return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+          }
+        }
+        // Check multi-crate plate capacity if destination is a plate
+        if (step.toPlateId) {
+          const pObj = objectById.get(step.toPlateId);
+          const pRt = pObj ? resolveRuntimeObject(data, pObj, { overrides, liveCrates }) : null;
+          if (!pRt || !pRt.present) {
+            failures.push(`step[${idx}]: target plate '${step.toPlateId}' absent`);
+            return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+          }
+          const cratesOnTarget = [{ id: step.crateId, caps, cfg: caps.movableCfg }];
+          for (const [otherId, olc] of liveCrates.entries()) {
+            if (otherId === step.crateId) continue;
+            const oc = getObjectCapabilities(data, objectById.get(otherId), { overrides, liveCrates });
+            if (oc.present && oc.canPressPlate && oc.rt.box &&
+                Math.abs(oc.rt.baseY - pRt.baseY) <= 0.45 &&
+                polygonsOverlapOrNear(oc.rt.points, pRt.points, 0.10, oc.rt.box, pRt.box)) {
+              cratesOnTarget.push({ id: otherId, caps: oc, cfg: oc.movableCfg });
+            }
+          }
+          const dstRoom = roomById.get(step.toRoomId);
+          const fit = checkCratesFitOnPlate({ box: pRt.box, points: pRt.points, center: pRt.center, floorId: pRt.floorId, elev: pRt.baseY }, cratesOnTarget, dstRoom, data, overrides);
+          if (!fit.fits) {
+            failures.push(`step[${idx}]: crates do not physically fit on plate '${step.toPlateId}' (${fit.reason})`);
+            return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+          }
+        }
+        // Apply crate movement
+        const dstRoom = roomById.get(step.toRoomId);
+        lc.x = step.toPt[0];
+        lc.z = step.toPt[1];
+        lc.floorId = dstRoom?.floorId ?? lc.floorId;
+        lc.baseY = floorElev(lc.floorId);
+        playerRoom = step.toRoomId;
+        playerPt = [...step.toPt];
+        playerPlateId = null;
+        recomputeWorld();
+        verifiedSteps++;
+        continue;
+      }
+
+      if (step.type === 'complete_goal') {
+        if (step.targetId) {
+          const gObj = objectById.get(step.targetId);
+          const gRt = gObj ? resolveRuntimeObject(data, gObj, { overrides, liveCrates }) : null;
+          if (!gRt || !gRt.present) {
+            failures.push(`step[${idx}]: goal object '${step.targetId}' is not present`);
+            return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+          }
+        }
+        if (step.roomId && step.roomId !== playerRoom) {
+          failures.push(`step[${idx}]: player in '${playerRoom}', expected goal room '${step.roomId}'`);
+          return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+        }
+        if (Array.isArray(step.point) && !pGrid.pointsConnected(playerPt, step.point).connected) {
+          failures.push(`step[${idx}]: goal '${step.goalId}' point is disconnected from player in '${playerRoom}'`);
+          return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+        }
+        verifiedSteps++;
+        continue;
+      }
+
+      failures.push(`step[${idx}]: unknown-step-type '${step.type}'`);
+      return { ok: false, verifiedSteps, totalSteps: trace.length, failedStep: idx, failures };
+    }
+
+    return {
+      ok: failures.length === 0,
+      verifiedSteps,
+      totalSteps: trace.length,
+      failedStep: null,
+      failures,
+      finalState: { playerRoom, playerPt, overrides: { ...overrides } },
+    };
+  }
+
+  // === v1.5.3 Unified Capability-, Goal- & Spatial-Region-Aware Dynamic Reachability Analyzer ===
+  function analyzeDynamicReachability(data, opts = {}) {
+    const startTime = Date.now();
+    const maxStates = Number.isFinite(opts.maxStates) ? Math.max(50, opts.maxStates) : 1600;
+    const rawRoomCount = Array.isArray(data?.rooms) ? data.rooms.length : 0;
+    const maxTimeMs = Number.isFinite(opts.maxTimeMs) ? Math.max(20, opts.maxTimeMs) : (rawRoomCount > 30 ? 1500 : 650);
+    const pm = normalizePlayerMetrics(data?.meta?.player);
+    const jumpMetrics = measureJumpMetrics(pm);
+    const maxJumpGap = jumpMetrics.effectiveGapMaxM;
+    const maxJumpUp = jumpMetrics.actualApexM + pm.stepHeight;
+    const floors = data?.floors || [];
+    const floorMap = new Map(floors.map(f => [f.id, f]));
+    const floorElev = id => (floorMap.get(id)?.elevation) ?? 0;
+    const floorHeight = id => (floorMap.get(id)?.height) ?? 3.5;
+    const rooms = (data?.rooms || []).filter(r => Array.isArray(r.points) && r.points.length >= 3);
+    const roomById = new Map(rooms.map(r => [r.id, r]));
+    const objects = data?.objects || [];
+    const objectById = new Map(objects.map(o => [o.id, o]));
+    const doors = data?.doors || [];
+    const doorById = new Map(doors.map(d => [d.id, d]));
+    const stairs = data?.stairs || [];
+    const rules = collectTriggerRules(data);
+
+    const boxesTouch = (A, B, tol = 0.65) =>
+      Math.min(A.maxX, B.maxX) >= Math.max(A.minX, B.minX) - tol &&
+      Math.min(A.maxZ, B.maxZ) >= Math.max(A.minZ, B.minZ) - tol;
+
+    const boxesGap = (A, B) => {
+      const dx = Math.max(0, Math.max(A.minX - B.maxX, B.minX - A.maxX));
+      const dz = Math.max(0, Math.max(A.minZ - B.maxZ, B.minZ - A.maxZ));
+      return Math.hypot(dx, dz);
+    };
+
+    const boxesGapXY = (A, B) => ({
+      dx: Math.max(0, Math.max(A.minX - B.maxX, B.minX - A.maxX)),
+      dz: Math.max(0, Math.max(A.minZ - B.maxZ, B.minZ - A.maxZ)),
+    });
+
+    const isVoidChasm = r => !!(
+      r && r.kind === 'atrium' && r.wallHeight === 0 && floorElev(r.floorId) < 0 &&
+      !(data?.routes || []).some(rt => rt.floorId === r.floorId) &&
+      !(data?.enemies || []).some(e => e.roomId === r.id)
+    );
+
+    const roomBoxes = new Map(rooms.map(r => [r.id, boxOf(r.points)]));
+    const roomMinSpan = new Map(rooms.map(r => {
+      const b = roomBoxes.get(r.id);
+      return [r.id, Math.min(b.maxX - b.minX, b.maxZ - b.minZ)];
+    }));
+
+    const interiorPointOfPoly = pts => {
+      if (!Array.isArray(pts) || pts.length < 3) return [0, 0];
+      const b = boxOf(pts);
+      const mid = [(b.minX + b.maxX) * 0.5, (b.minZ + b.maxZ) * 0.5];
+      if (pointInPolygon(mid, pts)) return mid;
+      // Concave / L-shaped polygon: find deepest interior point along edge inward normals
+      let bestPt = pts[0], bestR = -1;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], c = pts[(i + 1) % pts.length];
+        const mx = (a[0] + c[0]) * 0.5, mz = (a[1] + c[1]) * 0.5;
+        const cp = closestPointOnPolygonEdge([mx, mz], pts);
+        for (const d of [0.25, 0.5, 1.0]) {
+          const cand = [mx + cp.nx * d, mz + cp.nz * d];
+          if (pointInPolygon(cand, pts)) {
+            const r = polygonEdgeDistance(cand, pts);
+            if (r > bestR) { bestR = r; bestPt = cand; }
+          }
+        }
+      }
+      return bestPt;
+    };
+
+    const roomCenters = new Map(rooms.map(r => [r.id, interiorPointOfPoly(r.points)]));
+    const pairBoundaryPts = (rA, rB) => {
+      const cA = roomCenters.get(rA?.id) || [0, 0];
+      const cB = roomCenters.get(rB?.id) || [0, 0];
+      if (!rA?.points || !rB?.points) return [cA, cB];
+      const eA = closestPointOnPolygonEdge(cB, rA.points);
+      const eB = closestPointOnPolygonEdge(cA, rB.points);
+      const ptA = pointInPolygon([eA.x + eA.nx * 0.45, eA.z + eA.nz * 0.45], rA.points)
+        ? [eA.x + eA.nx * 0.45, eA.z + eA.nz * 0.45] : cA;
+      const ptB = pointInPolygon([eB.x + eB.nx * 0.45, eB.z + eB.nz * 0.45], rB.points)
+        ? [eB.x + eB.nx * 0.45, eB.z + eB.nz * 0.45] : cB;
+      return [ptA, ptB];
+    };
+
+    const entityPoint = fid => {
+      if (roomById.has(fid)) return roomCenters.get(fid);
+      const obj = objectById.get(fid);
+      if (obj) {
+        const rt = resolveRuntimeObject(data, obj);
+        if (rt.points?.length >= 3) return interiorPointOfPoly(rt.points);
+      }
+      const en = (data?.enemies || []).find(e => e.id === fid);
+      if (en && Array.isArray(en.center)) return [en.center[0], en.center[1]];
+      return [0, 0];
+    };
+
+    const entityRoomId = fid => {
+      if (roomById.has(fid)) return fid;
+      const obj = objectById.get(fid);
+      if (obj) {
+        const rt = resolveRuntimeObject(data, obj);
+        if (rt.points?.length >= 3) {
+          const pt = interiorPointOfPoly(rt.points);
+          return rooms.find(r => r.floorId === (rt.floorId ?? obj.floorId) && pointInPolygon(pt, r.points))?.id || null;
+        }
+      }
+      const en = (data?.enemies || []).find(e => e.id === fid);
+      return en?.roomId || null;
+    };
+
+    // Identify start room, start 2D point & goal/extract rooms
+    const mainRoute = (data?.routes || []).find(r => r.kind === 'main' && r.points?.length);
+    let startRoomId = rooms[0]?.id || null;
+    let startPt = startRoomId ? roomCenters.get(startRoomId) : [0, 0];
+    const goalRoomIds = new Set();
+    if (mainRoute) {
+      const sp = mainRoute.points[0];
+      const ep = mainRoute.points[mainRoute.points.length - 1];
+      const matchS = rooms.find(r => (!mainRoute.floorId || r.floorId === mainRoute.floorId) && pointInPolygon([sp[0], sp[1]], r.points));
+      if (matchS) {
+        startRoomId = matchS.id;
+        startPt = [sp[0], sp[1]];
+      }
+      const matchE = rooms.find(r => (!mainRoute.floorId || r.floorId === mainRoute.floorId) && pointInPolygon([ep[0], ep[1]], r.points));
+      if (matchE) goalRoomIds.add(matchE.id);
+    }
+    for (const o of objects) {
+      if (o.kind === 'extract' || o.kind === 'goal') {
+        const rmId = entityRoomId(o.id);
+        if (rmId) goalRoomIds.add(rmId);
+      }
+    }
+
+    // Collect movable crates using Unified Object Capability Resolver (100% consistent with 3D Runtime!)
+    const movableCrates = objects
+      .map(o => ({ obj: o, caps: getObjectCapabilities(data, o) }))
+      .filter(x => x.caps.isMovable)
+      .sort((a, b) => a.obj.id.localeCompare(b.obj.id))
+      .map((x, idx) => {
+        const rt = x.caps.rt;
+        const cfg = x.caps.movableCfg;
+        const ob = rt.box || (x.obj.points?.length ? boxOf(x.obj.points) : { minX: 0, maxX: 1, minZ: 0, maxZ: 1 });
+        const initX = Array.isArray(x.caps.initialPosition) ? x.caps.initialPosition[0] : (ob.minX + ob.maxX) * 0.5;
+        const initZ = Array.isArray(x.caps.initialPosition) ? x.caps.initialPosition[1] : (ob.minZ + ob.maxZ) * 0.5;
+        const rm = rooms.find(r => r.floorId === (rt.floorId ?? x.obj.floorId) && pointInPolygon([initX, initZ], r.points));
+        return {
+          obj: x.obj,
+          cfg,
+          caps: x.caps,
+          rt,
+          index: idx,
+          id: x.obj.id,
+          minDim: x.caps.minDim,
+          clearanceRadius: x.caps.clearanceRadius,
+          canMove: x.caps.canMove,
+          initPt: [initX, initZ],
+          homeRoomId: rm?.id || null,
+          box: ob,
+          points: rt.points || boxToPolygonPoints(ob),
+        };
+      });
+
+    // Collect pressure plates (using authoritative runtime polygon geometry!)
+    const plateMap = new Map();
+    const plateRules = rules.filter(r => r.triggerType === 'pressure_plate');
+    const plateRuleCfg = new Map(plateRules.map(r => [r, normalizePressurePlateConfig(r.triggerConfig)]));
+    const isPlateEntity = (fid, rule) => {
+      const o = objectById.get(fid);
+      if (o) {
+        if (o.kind === 'pressure-plate') return true;
+        if (o.kind === 'interaction' || o.kind === 'power-source') return false;
+      }
+      return rule?.triggerType === 'pressure_plate';
+    };
+    for (const r of plateRules) {
+      for (const fid of r.from || []) {
+        if (!isPlateEntity(fid, r)) continue;
+        if (!plateMap.has(fid)) {
+          const obj = objectById.get(fid);
+          const rt = obj ? resolveRuntimeObject(data, obj) : null;
+          const pts = rt?.points?.length >= 3 ? rt.points : (obj?.points?.length >= 3 ? obj.points : null);
+          const ob = rt?.box || (pts ? boxOf(pts) : null);
+          const elev = rt ? rt.baseY : 0;
+          plateMap.set(fid, {
+            id: fid,
+            obj,
+            roomId: entityRoomId(fid),
+            floorId: rt?.floorId ?? obj?.floorId ?? null,
+            elev,
+            box: ob,
+            points: pts,
+            center: pts ? interiorPointOfPoly(pts) : [0, 0],
+            hostPlatformId: null, // populated below if plate sits atop an elevated platform!
+          });
+        }
+      }
+    }
+    const plates = [...plateMap.values()];
+
+    // Helper: can ONE crate physically contact two plates simultaneously?
+    const crateCanBridgePlates = (crate, p1, p2) => {
+      if (p1.id === p2.id) return true;
+      if (!p1.box || !p2.box) return false;
+      if (p1.floorId !== p2.floorId || Math.abs(p1.elev - p2.elev) > 0.45) return false;
+      const { dx, dz } = boxesGapXY(p1.box, p2.box);
+      const w = crate.cfg.width, d = crate.cfg.depth;
+      return (dx <= w + 0.18 && dz <= d + 0.18) || (dx <= d + 0.18 && dz <= w + 0.18);
+    };
+    const playerCanBridgePlates = (p1, p2) => {
+      if (p1.id === p2.id) return true;
+      if (!p1.box || !p2.box) return false;
+      if (p1.floorId !== p2.floorId || Math.abs(p1.elev - p2.elev) > 0.45) return false;
+      const { dx, dz } = boxesGapXY(p1.box, p2.box);
+      return Math.hypot(dx, dz) <= pm.radius * 1.2 + 0.15;
+    };
+
+    // Identify elevated solid walkable platforms & host platform for switches/plates sitting atop them
+    const elevatedPlatforms = [];
+    for (const obj of objects) {
+      if (!obj.points || obj.points.length < 3) continue;
+      if (['floor-finish', 'floor-inlay', 'combat-space', 'trigger-zone', 'pressure-plate', 'roof', 'loot', 'interaction', 'extract'].includes(obj.kind)) continue;
+      if (normalizeMovableObject(obj).enabled) continue;
+      const rt = resolveRuntimeObject(data, obj);
+      if (!rt.present || !rt.points || rt.points.length < 3 || !rt.box) continue;
+      const ob = rt.box;
+      const pInterior = interiorPointOfPoly(rt.points);
+      const cx = pInterior[0], cz = pInterior[1];
+      const hostRoom = rooms.find(r => r.floorId === (rt.floorId ?? obj.floorId) && pointInPolygon([cx, cz], r.points));
+      const hostFloorElev = rt.floorElev;
+      const baseY = rt.baseY;
+      const topY = rt.topY;
+      const deltaFromFloor = Number((topY - hostFloorElev).toFixed(3));
+      if (deltaFromFloor < 0.35 && obj.kind !== 'platform' && obj.kind !== 'ledge') continue;
+      // Evaluate direct climb from actual polygon edges (handles L-shapes & concave platforms!)
+      let directEval = null;
+      let approachPt = null;
+      const canEverDirectClimb = pm.climb.enabled && rt.isStandable && deltaFromFloor <= pm.climb.maxHeight + 0.01 && deltaFromFloor >= pm.climb.minHeight - 0.01;
+      for (let ei = 0; ei < rt.points.length; ei++) {
+        const a = rt.points[ei], b = rt.points[(ei + 1) % rt.points.length];
+        const mx = (a[0] + b[0]) * 0.5, mz = (a[1] + b[1]) * 0.5;
+        const cp = closestPointOnPolygonEdge([mx, mz], rt.points);
+        const ax = mx - cp.nx * (pm.radius + 0.15), az = mz - cp.nz * (pm.radius + 0.15);
+        if (hostRoom && !pointInPolygon([ax, az], hostRoom.points)) continue;
+        const ev = evaluateClimbCandidate(data, { x: ax, z: az, footY: hostFloorElev }, obj, { pm });
+        if (!directEval || (ev.ok && !directEval.ok)) {
+          directEval = ev;
+          approachPt = [ax, az];
+        }
+        if (directEval.ok || !canEverDirectClimb) break;
+      }
+      if (!directEval) {
+        const ax = ob.minX - pm.radius - 0.15;
+        directEval = evaluateClimbCandidate(data, { x: ax, z: cz, footY: hostFloorElev }, obj, { pm });
+        approachPt = [ax, cz];
+      }
+      const directReachable = deltaFromFloor <= pm.stepHeight ||
+        directEval.ok ||
+        (pm.jump.enabled && deltaFromFloor <= maxJumpUp && (directEval.headroomM === null || directEval.headroomM >= pm.height));
+      // Compute valid stepping-stone boxes for crate-assisted climb (ONLY for crates that CAN actually move!)
+      const validSpotBoxes = [];
+      const compatibleCrateIds = new Set();
+      if (!directReachable && rt.isStandable && pm.climb.enabled && pm.climb.allowChained) {
+        for (const c of movableCrates) {
+          if (!c.caps.canMove || !c.cfg.climbable || !c.cfg.walkable) continue;
+          const step1 = c.cfg.height;
+          const step2 = topY - (hostFloorElev + step1);
+          if (step1 < pm.climb.minHeight || step1 > pm.climb.maxHeight || step2 < 0 || step2 > pm.climb.maxHeight) continue;
+          const sideSpots = [
+            { box: { minX: cx - c.cfg.width / 2, maxX: cx + c.cfg.width / 2, minZ: ob.minZ - c.cfg.depth - 0.05, maxZ: ob.minZ - 0.05 }, px: cx, pz: ob.minZ - c.cfg.depth - pm.radius, cx2: cx, cz2: ob.minZ - c.cfg.depth / 2 },
+            { box: { minX: cx - c.cfg.width / 2, maxX: cx + c.cfg.width / 2, minZ: ob.maxZ + 0.05, maxZ: ob.maxZ + c.cfg.depth + 0.05 }, px: cx, pz: ob.maxZ + c.cfg.depth + pm.radius, cx2: cx, cz2: ob.maxZ + c.cfg.depth / 2 },
+            { box: { minX: ob.minX - c.cfg.width - 0.05, maxX: ob.minX - 0.05, minZ: cz - c.cfg.depth / 2, maxZ: cz + c.cfg.depth / 2 }, px: ob.minX - c.cfg.width - pm.radius, pz: cz, cx2: ob.minX - c.cfg.width / 2, cz2: cz },
+            { box: { minX: ob.maxX + 0.05, maxX: ob.maxX + c.cfg.width + 0.05, minZ: cz - c.cfg.depth / 2, maxZ: cz + c.cfg.depth / 2 }, px: ob.maxX + c.cfg.width + pm.radius, pz: cz, cx2: ob.maxX + c.cfg.width / 2, cz2: cz },
+          ];
+          for (const sp of sideSpots) {
+            if (hostRoom && !pointInPolygon([sp.cx2, sp.cz2], hostRoom.points)) continue;
+            const crateEval = evaluateClimbCandidate(data, { x: sp.px, z: sp.pz, footY: hostFloorElev }, c.obj, { pm, fastReject: true, overrideBaseY: hostFloorElev, overrideBox: sp.box });
+            if (!crateEval.ok) continue;
+            const platFromCrate = evaluateClimbCandidate(data, { x: sp.cx2, z: sp.cz2, footY: hostFloorElev + step1 }, obj, { pm, fastReject: true });
+            if (platFromCrate.ok) {
+              compatibleCrateIds.add(c.id);
+              validSpotBoxes.push({ box: sp.box, center: [sp.cx2, sp.cz2], floorId: rt.floorId ?? obj.floorId, elev: hostFloorElev });
+            }
+          }
+        }
+      }
+      elevatedPlatforms.push({
+        id: obj.id, obj, points: rt.points, box: ob, cx, cz, approachPt, hostRoom, hostRoomId: hostRoom?.id || null,
+        hostFloorElev, baseY, topY, deltaFromFloor, directEval, directReachable,
+        validSpotBoxes, compatibleCrateIds,
+      });
+    }
+    const platformById = new Map(elevatedPlatforms.map(p => [p.id, p]));
+
+    // Map switches & elevated plates to their host platform using EXACT polygon containment!
+    const entityHostPlatform = new Map();
+    for (const obj of objects) {
+      const rt = resolveRuntimeObject(data, obj);
+      if (!rt.present || !rt.points?.length) continue;
+      const [cx, cz] = interiorPointOfPoly(rt.points);
+      const oElev = rt.baseY;
+      for (const plat of elevatedPlatforms) {
+        if (plat.id === obj.id || (plat.obj.floorId !== (rt.floorId ?? obj.floorId))) continue;
+        if (Math.abs(oElev - plat.topY) <= 0.45 && pointInPolygon([cx, cz], plat.points)) {
+          entityHostPlatform.set(obj.id, plat.id);
+          if (plateMap.has(obj.id)) plateMap.get(obj.id).hostPlatformId = plat.id;
+          break;
+        }
+      }
+    }
+
+    // Build stepSites (sites where a crate can be parked as a climbing stepping stone!)
+    const stepSites = new Map(); // siteId -> { id, roomId, validSpotBoxes, center, compatibleCrateIds, targetKind, targetId }
+    for (const plat of elevatedPlatforms) {
+      if (!plat.directReachable && plat.compatibleCrateIds.size > 0 && plat.hostRoomId) {
+        const hasMountedEntity = [...entityHostPlatform.values()].includes(plat.id);
+        if (hasMountedEntity) {
+          const sp0 = plat.validSpotBoxes[0];
+          const center = sp0?.center || (sp0?.box ? [(sp0.box.minX + sp0.box.maxX) * 0.5, (sp0.box.minZ + sp0.box.maxZ) * 0.5] : [plat.cx, plat.cz]);
+          stepSites.set(`obj:${plat.id}`, {
+            id: `obj:${plat.id}`,
+            roomId: plat.hostRoomId,
+            validSpotBoxes: plat.validSpotBoxes,
+            center,
+            compatibleCrateIds: plat.compatibleCrateIds,
+            targetKind: 'platform',
+            targetId: plat.id,
+          });
+        }
+      }
+    }
+
+    // Helper: does parking a crate at stepSite ALSO physically press plate p?
+    const stepSiteOverlapsPlate = (siteId, plate) => {
+      const site = stepSites.get(siteId);
+      if (!site || !plate.box || !site.validSpotBoxes.length) return false;
+      return site.validSpotBoxes.some(sp =>
+        sp.floorId === plate.floorId &&
+        Math.abs(sp.elev - plate.elev) <= 0.45 &&
+        sp.box.maxX >= plate.box.minX - 0.10 && sp.box.minX <= plate.box.maxX + 0.10 &&
+        sp.box.maxZ >= plate.box.minZ - 0.10 && sp.box.minZ <= plate.box.maxZ + 0.10
+      );
+    };
+
+    // Build room edges & physical validation (including explicit connections[] & potential jump-only edges)
+    const edges = [];
+    const potentialJumpEdges = [];
+    const outOfMetricsLinks = [];
+    const crateTransportIssues = [];
+    const dynamicTargetIds = new Set();
+    for (const r of rules) {
+      for (const t of r.to || []) if (t?.id) dynamicTargetIds.add(t.id);
+    }
+
+    // 1) Door-mediated room edges
+    for (const d of doors) {
+      if (!Array.isArray(d.points) || d.points.length < 2) continue;
+      const mid = [(d.points[0][0] + d.points[1][0]) / 2, (d.points[0][1] + d.points[1][1]) / 2];
+      const dx = d.points[1][0] - d.points[0][0], dz = d.points[1][1] - d.points[0][1];
+      const len = Math.hypot(dx, dz) || 1;
+      const doorWidth = Number.isFinite(Number(d.width)) && Number(d.width) > 0 ? Number(d.width) : len;
+      const nx = -dz / len, nz = dx / len;
+      const pA = [mid[0] + nx * 0.45, mid[1] + nz * 0.45];
+      const pB = [mid[0] - nx * 0.45, mid[1] - nz * 0.45];
+      const rA = rooms.find(r => r.floorId === d.floorId && pointInPolygon(pA, r.points));
+      const rB = rooms.find(r => r.floorId === d.floorId && pointInPolygon(pB, r.points));
+      if (rA && rB && rA.id !== rB.id) {
+        const isDynamic = d.initial === 'closed' || dynamicTargetIds.has(d.id);
+        const mode = d.initial === 'closed' ? 'mechanism_unlock' : 'walk';
+        const doorAxis = Math.abs(dz) >= Math.abs(dx) ? 'z' : 'x';
+        edges.push({ from: rA.id, to: rB.id, mode, doorId: d.id, doorWidth, doorAxis, isDynamicDoor: isDynamic, fromPt: pA, toPt: pB });
+        edges.push({ from: rB.id, to: rA.id, mode, doorId: d.id, doorWidth, doorAxis, isDynamicDoor: isDynamic, fromPt: pB, toPt: pA });
+      }
+    }
+
+    // Helper: verify jump arc reach across horizontal gap & elevation dy using UNIFIED airControl motion rule!
+    const canJumpAcross = (gapM, dyM, headroomM) => {
+      if (!pm.jump.enabled) return { ok: false, reason: 'jump-disabled' };
+      if (headroomM < pm.height - 0.02) return { ok: false, reason: `insufficient-headroom:${headroomM.toFixed(2)}m<${pm.height}m` };
+      if (dyM > maxJumpUp + 0.02) return { ok: false, reason: `deltaY ${dyM.toFixed(2)}m > measured jump apex+step ${maxJumpUp.toFixed(2)}m` };
+      const arc = simulateJumpArc(pm, {
+        sprinting: pm.jump.allowRunJump,
+        holdJump: true,
+        ceilingClearanceM: headroomM,
+        useDoubleJump: pm.jump.allowDoubleJump,
+        assumeJumpEnabled: false,
+        targetHeights: [Number(dyM.toFixed(2))],
+      });
+      const reachAtDy = arc.reachByDelta[String(Number(dyM.toFixed(2)))];
+      const maxGapAtDy = dyM <= 0.01 ? arc.flatDistanceM : (reachAtDy !== null && reachAtDy !== undefined ? reachAtDy : 0);
+      if (arc.apexM + pm.stepHeight < dyM - 0.02) {
+        return { ok: false, reason: `jump-apex-short: ceiling-adjusted apex ${arc.apexM.toFixed(2)}m + step ${pm.stepHeight}m < +${dyM.toFixed(2)}m` };
+      }
+      if (gapM > maxGapAtDy + 0.02) {
+        return { ok: false, reason: `jump-arc-short: gap ${gapM.toFixed(2)}m at ${dyM >= 0 ? '+' : ''}${dyM.toFixed(2)}m exceeds real airControl reach ${maxGapAtDy.toFixed(2)}m` };
+      }
+      return { ok: true, reachM: maxGapAtDy, apexM: arc.apexM };
+    };
+
+    // Precompute authoritative room edges, open doors, floor openings, and roof objects for vertical boundary checks.
+    // Reuses resolveRoomEdges, openingCuts, collectFloorOpenings, resolveRuntimeObject, and player metrics (pm) —
+    // zero separate hardcoded barrier-height thresholds.
+    const resolvedEdgesByRoom = new Map(rooms.map(r => [r.id, resolveRoomEdges(r, floorHeight(r.floorId))]));
+    const floorOpeningsMap = collectFloorOpenings(data);
+    const openDoorsByFloor = new Map();
+    for (const d of doors) {
+      if (!Array.isArray(d.points) || d.points.length < 2) continue;
+      if (d.initial === 'closed') continue;
+      if (!openDoorsByFloor.has(d.floorId)) openDoorsByFloor.set(d.floorId, []);
+      openDoorsByFloor.get(d.floorId).push(d);
+    }
+    const roofObjects = objects.filter(obj => obj.kind === 'roof' && Array.isArray(obj.points) && obj.points.length >= 3);
+    const roofCanOpenStatefully = rfObj => {
+      if (!Array.isArray(rfObj?.states) || !rfObj.states.length) return false;
+      const hasOpenState = rfObj.states.some(s => s && (s.present === false || s.solid === false));
+      return hasOpenState && dynamicTargetIds.has(rfObj.id);
+    };
+    const nearestEdgeForPt = (room, pt) => {
+      const rEdges = resolvedEdgesByRoom.get(room.id) || [];
+      let best = null, bestD = Infinity;
+      for (const edge of rEdges) {
+        const d = segmentDistance(pt, edge.a, edge.b);
+        if (d < bestD) { bestD = d; best = edge; }
+      }
+      return best;
+    };
+    const edgeCutByOpenDoorAt = (room, edge, pt) => {
+      if (!edge || !pt) return false;
+      const fDoors = openDoorsByFloor.get(room.floorId);
+      if (!fDoors || !fDoors.length) return false;
+      const { length, cuts } = openingCuts(edge.a, edge.b, fDoors);
+      if (!cuts.length || length < 1e-6) return false;
+      const ux = (edge.b[0] - edge.a[0]) / length, uz = (edge.b[1] - edge.a[1]) / length;
+      const t = (pt[0] - edge.a[0]) * ux + (pt[1] - edge.a[1]) * uz;
+      return cuts.some(([s, e]) => t >= s - 0.35 && t <= e + 0.35);
+    };
+    // Matches workbench-3d.js collectWalkBlockers (run.height > 0.4) and player stepHeight.
+    const edgeBlocksWalk = (room, edge, pt) => {
+      if (!edge || edge.type === 'open') return false;
+      if (!(edge.height > Math.max(0.4, pm.stepHeight))) return false;
+      if (edgeCutByOpenDoorAt(room, edge, pt)) return false;
+      return true;
+    };
+    const resolveVerticalCrossingPts = (src, dst, fallbackSrc, fallbackDst) => {
+      const cSrc = roomCenters.get(src.id) || fallbackSrc;
+      const cDst = roomCenters.get(dst.id) || fallbackDst;
+      // When an upper balcony/mezzanine overlaps a larger lower atrium/hall, sample off its open drop edge into dst.
+      if (pointInPolygon(cSrc, dst.points)) {
+        const openEdges = (resolvedEdgesByRoom.get(src.id) || []).filter(e => e.type === 'open' || !edgeBlocksWalk(src, e, [(e.a[0] + e.b[0]) * 0.5, (e.a[1] + e.b[1]) * 0.5]));
+        if (openEdges.length) {
+          let bestPair = null, bestScore = Infinity;
+          for (const e of openEdges) {
+            const mid = [(e.a[0] + e.b[0]) * 0.5, (e.a[1] + e.b[1]) * 0.5];
+            const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1]) || 1;
+            const nx = -(e.b[1] - e.a[1]) / len, nz = (e.b[0] - e.a[0]) / len;
+            const pPlus = [mid[0] + nx * 0.45, mid[1] + nz * 0.45];
+            const pMinus = [mid[0] - nx * 0.45, mid[1] - nz * 0.45];
+            const insideSrc = pointInPolygon(pPlus, src.points) ? pPlus : (pointInPolygon(pMinus, src.points) ? pMinus : cSrc);
+            const outsideSrc = insideSrc === pPlus ? pMinus : pPlus;
+            if (pointInPolygon(outsideSrc, dst.points) && !pointInPolygon(outsideSrc, src.points)) {
+              const d = Math.hypot(outsideSrc[0] - cDst[0], outsideSrc[1] - cDst[1]);
+              if (d < bestScore) { bestScore = d; bestPair = [insideSrc, outsideSrc]; }
+            }
+          }
+          if (bestPair) return bestPair;
+        }
+      }
+      return [fallbackSrc, fallbackDst];
+    };
+    // Evaluates vertical boundary & overhead enclosure using authoritative architecture, floor openings,
+    // runtime roof states, and player metrics. Returns { blocked, gateObjId }.
+    const checkVerticalBoundary = (src, dst, dY, pSrc, pDst) => {
+      const srcEdge = nearestEdgeForPt(src, pSrc);
+      if (edgeBlocksWalk(src, srcEdge, pSrc)) return { blocked: true, gateObjId: null };
+
+      const dstEdge = nearestEdgeForPt(dst, pDst);
+      const dstElev = floorElev(dst.floorId);
+      const srcElev = floorElev(src.floorId);
+
+      // Stepping or climbing UP into dst is blocked if dst's boundary edge has a barrier (wall/low_wall/railing).
+      if (dY > 0) {
+        if (edgeBlocksWalk(dst, dstEdge, pDst)) return { blocked: true, gateObjId: null };
+        return { blocked: false, gateObjId: null };
+      }
+
+      if (dY < -0.2) {
+        const [px, pz] = pDst;
+        // 1) Upper-floor room slabs covering landing point pDst (respecting stair/ladder floor openings).
+        for (const other of rooms) {
+          if (other.id === dst.id || other.id === src.id) continue;
+          const oElev = floorElev(other.floorId);
+          if (!(oElev > dstElev + 0.1 && oElev <= srcElev + 0.5)) continue;
+          const ob = roomBoxes.get(other.id);
+          if (px < ob.minX || px > ob.maxX || pz < ob.minZ || pz > ob.maxZ) continue;
+          if (!pointInPolygon(pDst, other.points)) continue;
+          const fOpenings = floorOpeningsMap.get(other.floorId);
+          if (fOpenings && fOpenings.some(op => op.points?.length >= 3 && pointInPolygon(pDst, op.points))) continue;
+          return { blocked: true, gateObjId: null };
+        }
+
+        // 2) Roof objects evaluated via resolveRuntimeObject (honours stateful/dynamic roofs!).
+        let dynamicRoofGateId = null;
+        for (const rf of roofObjects) {
+          const rt = resolveRuntimeObject(data, rf);
+          if (!rt.present || rt.solid === false || !rt.points?.length) continue;
+          const rfElev = Number.isFinite(rt.baseY) ? rt.baseY : floorElev(rt.floorId ?? rf.floorId);
+          if (!(rfElev > dstElev + 0.1 && rfElev <= srcElev + 0.6)) continue;
+          if (rt.box && (px < rt.box.minX || px > rt.box.maxX || pz < rt.box.minZ || pz > rt.box.maxZ)) continue;
+          if (!pointInPolygon(pDst, rt.points)) continue;
+          if (roofCanOpenStatefully(rf)) {
+            if (!dynamicRoofGateId) dynamicRoofGateId = rf.id;
+            continue;
+          }
+          return { blocked: true, gateObjId: null };
+        }
+
+        // 3) Destination perimeter wall physical clearance (derived from pm.height & pm.stepHeight, no magic numbers).
+        const nonOverlapping = !pointInPolygon(pDst, src.points) && !pointInPolygon(pSrc, dst.points);
+        if (nonOverlapping && edgeBlocksWalk(dst, dstEdge, pDst)) {
+          const dstWallTopY = dstElev + dstEdge.height;
+          // Only a lower-floor wall rising ABOVE srcElev + pm.stepHeight protrudes into the upper player's path.
+          if (dstWallTopY > srcElev + pm.stepHeight) {
+            return { blocked: true, gateObjId: null };
+          }
+          // When dst is statically covered (not opened via a dynamic skylight roof), entering sideways requires pm.height vertical clearance.
+          if (!dynamicRoofGateId && dst.roofCoverage === 'covered') {
+            const dstCeilH = archNum(dst.ceilingHeight) && dst.ceilingHeight > 0 ? dst.ceilingHeight : floorHeight(dst.floorId);
+            const dstCeilY = dstElev + dstCeilH;
+            if (dstCeilY <= srcElev + 0.6 && (dstCeilY - dstWallTopY) < pm.height) {
+              return { blocked: true, gateObjId: null };
+            }
+          }
+        }
+
+        return { blocked: false, gateObjId: dynamicRoofGateId };
+      }
+      return { blocked: false, gateObjId: null };
+    };
+
+    // 2) Open-air / openEdge / elevation-step / jump / climb / crate-assisted climb / one-way drop between rooms
+    for (let i = 0; i < rooms.length; i++) {
+      for (let j = i + 1; j < rooms.length; j++) {
+        const a = rooms[i], b = rooms[j];
+        const A = roomBoxes.get(a.id), B = roomBoxes.get(b.id);
+        const gap = boxesGap(A, B);
+        const ya = floorElev(a.floorId), yb = floorElev(b.floorId);
+        const dy = yb - ya;
+        const [ptA, ptB] = pairBoundaryPts(a, b);
+        if (a.floorId === b.floorId) {
+          const alreadyDoor = edges.some(e => e.from === a.id && e.to === b.id);
+          const aOpenList = roomOpenEdgeList(a), bOpenList = roomOpenEdgeList(b);
+          const bothOpen = (roomIsWallless(a) || aOpenList.length > 0) && (roomIsWallless(b) || bOpenList.length > 0);
+          if (!alreadyDoor && gap <= 0.15 && (roomIsWallless(a) || roomIsWallless(b) || (aOpenList.length && bOpenList.length))) {
+            // Check if a stateful blocking gate object stands directly across the shared boundary
+            const midBox = {
+              minX: Math.max(A.minX, B.minX) - 0.4, maxX: Math.min(A.maxX, B.maxX) + 0.4,
+              minZ: Math.max(A.minZ, B.minZ) - 0.4, maxZ: Math.min(A.maxZ, B.maxZ) + 0.4,
+            };
+            const gateObj = objects.find(o => o.kind === 'gate' && Array.isArray(o.states) && o.points?.length >= 3 && o.floorId === a.floorId && boxesTouch(boxOf(o.points), midBox, 0.25));
+            const needsGate = gateObj ? gateObj.id : null;
+            edges.push({ from: a.id, to: b.id, mode: needsGate ? 'mechanism_unlock' : 'walk', gateObjId: needsGate, fromPt: ptA, toPt: ptB });
+            edges.push({ from: b.id, to: a.id, mode: needsGate ? 'mechanism_unlock' : 'walk', gateObjId: needsGate, fromPt: ptB, toPt: ptA });
+          } else if (!alreadyDoor && gap > 0.15 && gap <= 8.0 && bothOpen) {
+            const bridge = objects.find(o => o.walkable && o.points?.length >= 3 && boxesTouch(boxOf(o.points), A, 0.5) && boxesTouch(boxOf(o.points), B, 0.5));
+            if (bridge) {
+              const initAbsent = Array.isArray(bridge.states) && bridge.states.find(s => s.id === (bridge.initialState ?? bridge.states[0]?.id))?.present === false;
+              edges.push({ from: a.id, to: b.id, mode: initAbsent ? 'mechanism_unlock' : 'walk', bridgeObjId: initAbsent ? bridge.id : null, fromPt: ptA, toPt: ptB });
+              edges.push({ from: b.id, to: a.id, mode: initAbsent ? 'mechanism_unlock' : 'walk', bridgeObjId: initAbsent ? bridge.id : null, fromPt: ptB, toPt: ptA });
+            } else {
+              const jCheck = canJumpAcross(gap, 0, Math.min(floorHeight(a.floorId), floorHeight(b.floorId)));
+              if (jCheck.ok) {
+                edges.push({ from: a.id, to: b.id, mode: 'jump', gapM: Number(gap.toFixed(2)), fromPt: ptA, toPt: ptB });
+                edges.push({ from: b.id, to: a.id, mode: 'jump', gapM: Number(gap.toFixed(2)), fromPt: ptB, toPt: ptA });
+              } else {
+                if (!pm.jump.enabled && gap <= (jumpMetrics.previewWhenEnabled?.effectiveGapMaxM || 0)) {
+                  potentialJumpEdges.push({ from: a.id, to: b.id, gapM: Number(gap.toFixed(2)), requiredCapability: 'jump' });
+                  potentialJumpEdges.push({ from: b.id, to: a.id, gapM: Number(gap.toFixed(2)), requiredCapability: 'jump' });
+                }
+                if (aOpenList.length && bOpenList.length) {
+                  outOfMetricsLinks.push({ from: a.id, to: b.id, mode: 'jump', gapM: Number(gap.toFixed(2)), reason: jCheck.reason });
+                }
+              }
+            }
+          }
+        } else if (gap <= 1.2) {
+          const openDrop = roomIsWallless(a) || roomIsWallless(b) || roomOpenEdgeList(a).length || roomOpenEdgeList(b).length;
+          if (openDrop) {
+            const explicitConnPairs = new Set((Array.isArray(data?.connections) ? data.connections : []).filter(c => c?.from && c?.to).map(c => `${c.from}->${c.to}`));
+            const evalVerticalDir = (src, dst, dY, rawSrc, rawDst) => {
+              if (explicitConnPairs.has(`${src.id}->${dst.id}`)) return;
+              const [pSrc, pDst] = resolveVerticalCrossingPts(src, dst, rawSrc, rawDst);
+              const vCheck = checkVerticalBoundary(src, dst, dY, pSrc, pDst);
+              if (vCheck.blocked) return;
+              const dstHeadroom = floorHeight(dst.floorId);
+              if (dY > 0 && dY <= pm.stepHeight) {
+                edges.push({ from: src.id, to: dst.id, mode: 'auto_step', deltaY: dY, fromPt: pSrc, toPt: pDst });
+              } else if (dY > pm.stepHeight && pm.climb.enabled && dY <= pm.climb.maxHeight && gap <= pm.climb.detectDistance + pm.radius + 0.35 && dstHeadroom >= pm.climb.headroom) {
+                edges.push({ from: src.id, to: dst.id, mode: 'climb', deltaY: dY, fromPt: pSrc, toPt: pDst });
+              } else if (dY > pm.stepHeight && pm.climb.enabled && pm.climb.allowChained && dstHeadroom >= pm.climb.headroom) {
+                // Check crate-assisted climb between open-edge rooms (ONLY crates that can actually move!)
+                const compat = new Set();
+                for (const c of movableCrates) {
+                  if (c.caps.canMove && c.cfg.climbable && c.cfg.walkable &&
+                      c.cfg.height >= pm.climb.minHeight && c.cfg.height <= pm.climb.maxHeight &&
+                      dY - c.cfg.height >= 0 && dY - c.cfg.height <= pm.climb.maxHeight) {
+                    compat.add(c.id);
+                  }
+                }
+                if (compat.size > 0) {
+                  const siteId = `edge:${src.id}->${dst.id}`;
+                  const sBox = roomBoxes.get(src.id);
+                  const dBox = roomBoxes.get(dst.id);
+                  const edgeSpot = {
+                    minX: Math.max(sBox.minX, dBox.minX - 1.1), maxX: Math.min(sBox.maxX, dBox.maxX + 1.1),
+                    minZ: Math.max(sBox.minZ, dBox.minZ - 1.1), maxZ: Math.min(sBox.maxZ, dBox.maxZ + 1.1),
+                  };
+                  stepSites.set(siteId, {
+                    id: siteId, roomId: src.id, center: pSrc,
+                    validSpotBoxes: [{ box: edgeSpot, center: pSrc, floorId: src.floorId, elev: floorElev(src.floorId) }],
+                    compatibleCrateIds: compat, targetKind: 'edge', targetId: dst.id,
+                  });
+                  edges.push({ from: src.id, to: dst.id, mode: 'crate_assisted_climb', deltaY: dY, needsStepSite: siteId, fromPt: pSrc, toPt: pDst });
+                }
+              } else if (dY < -0.2) {
+                edges.push({
+                  from: src.id,
+                  to: dst.id,
+                  mode: 'one_way_drop',
+                  deltaY: dY,
+                  ...(vCheck.gateObjId ? { gateObjId: vCheck.gateObjId } : {}),
+                  fromPt: pSrc,
+                  toPt: pDst,
+                });
+              }
+            };
+            evalVerticalDir(a, b, dy, ptA, ptB);
+            evalVerticalDir(b, a, -dy, ptB, ptA);
+          }
+        }
+      }
+    }
+
+    // 3) Stairs (with width & exact mouth anchor points for player/crate intra-room navigation!)
+    const roomsByFloor = new Map();
+    for (const r of rooms) {
+      if (!roomsByFloor.has(r.floorId)) roomsByFloor.set(r.floorId, []);
+      roomsByFloor.get(r.floorId).push(r);
+    }
+    const snapStairAnchor = (room, candPt, fallbackMid) => {
+      if (candPt && pointInPolygon(candPt, room.points)) return candPt;
+      if (fallbackMid && pointInPolygon(fallbackMid, room.points)) return fallbackMid;
+      const e = closestPointOnPolygonEdge(candPt || fallbackMid || roomCenters.get(room.id), room.points);
+      const nudged = [e.x + e.nx * 0.45, e.z + e.nz * 0.45];
+      return pointInPolygon(nudged, room.points) ? nudged : (roomCenters.get(room.id) || [0, 0]);
+    };
+    for (const st of stairs) {
+      if (!st.points || st.points.length < 3) continue;
+      const sb = boxOf(st.points);
+      const stairWidth = Math.min(sb.maxX - sb.minX, sb.maxZ - sb.minZ);
+      const mid = [(sb.minX + sb.maxX) / 2, (sb.minZ + sb.maxZ) / 2];
+      const ramp = resolveStairRamp(st, roomsByFloor, floorElev);
+      const rFrom = rooms.find(r => r.floorId === st.fromFloorId && (pointInPolygon(mid, r.points) || boxesTouch(roomBoxes.get(r.id), sb, 0.8)));
+      const rTo = rooms.find(r => r.floorId === st.toFloorId && (pointInPolygon(mid, r.points) || boxesTouch(roomBoxes.get(r.id), sb, 0.8)));
+      if (rFrom && rTo && rFrom.id !== rTo.id) {
+        const candFrom = ramp ? (rFrom.floorId === ramp.lowFloorId ? ramp.lowMouth : ramp.highMouth) : mid;
+        const candTo = ramp ? (rTo.floorId === ramp.lowFloorId ? ramp.lowMouth : ramp.highMouth) : mid;
+        const ptFrom = snapStairAnchor(rFrom, candFrom, mid);
+        const ptTo = snapStairAnchor(rTo, candTo, mid);
+        const stairAxis = ramp ? ramp.axis : ((sb.maxX - sb.minX) >= (sb.maxZ - sb.minZ) ? 'x' : 'z');
+        edges.push({ from: rFrom.id, to: rTo.id, mode: 'stairs', stairId: st.id, stairWidth, stairAxis, fromPt: ptFrom, toPt: ptTo });
+        edges.push({ from: rTo.id, to: rFrom.id, mode: 'stairs', stairId: st.id, stairWidth, stairAxis, fromPt: ptTo, toPt: ptFrom });
+      }
+    }
+
+    // 3b) Cross-floor vertical ladders (player climbable; crates cannot climb ladders)
+    for (const obj of objects) {
+      if (obj.kind !== 'ladder') continue;
+      const lad = resolveLadderGeometry(data, obj);
+      if (!lad || !lad.isCrossFloor || !lad.climbable) continue;
+      const lb = lad.openingBox || boxOf(obj.points);
+      const rLow = rooms.find(r => r.floorId === lad.lowFloorId && (pointInPolygon(lad.bottomExit, r.points) || boxesTouch(roomBoxes.get(r.id), lb, 1.0)));
+      const rHigh = rooms.find(r => r.floorId === lad.upperFloorId && (pointInPolygon(lad.topExit, r.points) || boxesTouch(roomBoxes.get(r.id), lb, 1.0)));
+      if (rLow && rHigh && rLow.id !== rHigh.id) {
+        const ptLow = snapStairAnchor(rLow, lad.bottomExit, [lad.cx, lad.cz]);
+        const ptHigh = snapStairAnchor(rHigh, lad.topExit, [lad.cx, lad.cz]);
+        edges.push({ from: rLow.id, to: rHigh.id, mode: 'ladder', ladderId: obj.id, fromPt: ptLow, toPt: ptHigh });
+        edges.push({ from: rHigh.id, to: rLow.id, mode: 'ladder', ladderId: obj.id, fromPt: ptHigh, toPt: ptLow });
+      }
+    }
+
+    // 4) Teleports from events/links (gated on rule satisfaction!)
+    for (const rule of rules) {
+      for (const act of rule.actions || []) {
+        if (act.type === 'teleport_player' && act.toRoomId) {
+          for (const fid of rule.from) {
+            const srcRoomId = entityRoomId(fid);
+            if (srcRoomId && srcRoomId !== act.toRoomId) {
+              edges.push({
+                from: srcRoomId, to: act.toRoomId, mode: 'teleport', ruleId: rule.id, requiresRule: rule,
+                fromPt: entityPoint(fid), toPt: roomCenters.get(act.toRoomId) || [0, 0],
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // 5) Explicit capability connections (Case G: STRICT physical & capability validation — NEVER trust enabled alone!)
+    for (const conn of Array.isArray(data?.connections) ? data.connections : []) {
+      if (!conn || !conn.from || !conn.to) continue;
+      const mode = conn.mode || 'walk';
+      const rA = roomById.get(conn.from);
+      const rB = roomById.get(conn.to);
+      const [ptA, ptB] = rA && rB ? pairBoundaryPts(rA, rB) : [roomCenters.get(conn.from) || [0, 0], roomCenters.get(conn.to) || [0, 0]];
+      const gap = Number.isFinite(Number(conn.distance))
+        ? Number(conn.distance)
+        : (rA && rB ? boxesGap(roomBoxes.get(rA.id), roomBoxes.get(rB.id)) : 0);
+      const dy = Number.isFinite(Number(conn.deltaY))
+        ? Number(conn.deltaY)
+        : (rA && rB ? floorElev(rB.floorId) - floorElev(rA.floorId) : 0);
+      const headroom = Number.isFinite(Number(conn.headroom))
+        ? Number(conn.headroom)
+        : (rB ? floorHeight(rB.floorId) : 3.5);
+      const ledgeDepth = Number.isFinite(Number(conn.ledgeDepth))
+        ? Number(conn.ledgeDepth)
+        : (rB ? roomMinSpan.get(rB.id) : 2.0);
+      const needsDoor = conn.needsDoor && doorById.has(conn.needsDoor) ? conn.needsDoor : null;
+
+      if (mode === 'jump') {
+        const jCheck = canJumpAcross(gap, dy, headroom);
+        if (!jCheck.ok) {
+          outOfMetricsLinks.push({ from: conn.from, to: conn.to, mode, gapM: Number(gap.toFixed(2)), deltaY: Number(dy.toFixed(2)), headroomM: Number(headroom.toFixed(2)), reason: jCheck.reason });
+          if (!pm.jump.enabled) {
+            // Check whether jump WOULD succeed if enabled (using exact airControl arc!)
+            const simEnabledPm = normalizePlayerMetrics({ ...(data?.meta?.player || {}), jump: { ...(data?.meta?.player?.jump || {}), enabled: true } });
+            const simArc = simulateJumpArc(simEnabledPm, {
+              sprinting: simEnabledPm.jump.allowRunJump,
+              holdJump: true,
+              ceilingClearanceM: headroom,
+              useDoubleJump: simEnabledPm.jump.allowDoubleJump,
+              assumeJumpEnabled: true,
+              targetHeights: [Number(dy.toFixed(2))],
+            });
+            const simReach = dy <= 0.01 ? simArc.flatDistanceM : (simArc.reachByDelta[String(Number(dy.toFixed(2)))] ?? 0);
+            if (gap <= simReach + 0.02 && dy <= simArc.apexM + simEnabledPm.stepHeight + 0.02 && headroom >= simEnabledPm.height - 0.02) {
+              potentialJumpEdges.push({ from: conn.from, to: conn.to, gapM: Number(gap.toFixed(2)), deltaY: Number(dy.toFixed(2)), requiredCapability: 'jump' });
+            }
+          }
+          continue;
+        }
+        edges.push({ from: conn.from, to: conn.to, mode: 'jump', gapM: Number(gap.toFixed(2)), deltaY: Number(dy.toFixed(2)), doorId: needsDoor, isDynamicDoor: Boolean(needsDoor), oneWay: conn.oneWay === true, note: conn.note || null, fromPt: ptA, toPt: ptB });
+        if (!conn.oneWay && canJumpAcross(gap, -dy, rA ? floorHeight(rA.floorId) : 3.5).ok) {
+          edges.push({ from: conn.to, to: conn.from, mode: 'jump', gapM: Number(gap.toFixed(2)), deltaY: Number((-dy).toFixed(2)), doorId: needsDoor, isDynamicDoor: Boolean(needsDoor), note: conn.note || null, fromPt: ptB, toPt: ptA });
+        }
+        continue;
+      }
+
+      if (mode === 'climb') {
+        const cReasons = [];
+        if (!pm.climb.enabled) cReasons.push('climb-disabled');
+        if (dy < pm.climb.minHeight - 0.05) cReasons.push(`too-low:${dy.toFixed(2)}m<${pm.climb.minHeight}m`);
+        if (dy > pm.climb.maxHeight + 0.02) cReasons.push(`too-high:${dy.toFixed(2)}m>${pm.climb.maxHeight}m`);
+        if (gap > pm.climb.detectDistance + pm.radius + 0.25) cReasons.push(`too-far:${gap.toFixed(2)}m>${(pm.climb.detectDistance + pm.radius).toFixed(2)}m`);
+        if (headroom < pm.climb.headroom - 0.05) cReasons.push(`insufficient-headroom:${headroom.toFixed(2)}m<${pm.climb.headroom}m`);
+        if (ledgeDepth < pm.climb.minLedgeDepth - 0.05) cReasons.push(`ledge-too-narrow:${ledgeDepth.toFixed(2)}m<${pm.climb.minLedgeDepth}m`);
+        if (cReasons.length > 0) {
+          outOfMetricsLinks.push({ from: conn.from, to: conn.to, mode, gapM: Number(gap.toFixed(2)), deltaY: Number(dy.toFixed(2)), headroomM: Number(headroom.toFixed(2)), reason: cReasons.join('; ') });
+          continue;
+        }
+        edges.push({ from: conn.from, to: conn.to, mode: 'climb', deltaY: Number(dy.toFixed(2)), doorId: needsDoor, isDynamicDoor: Boolean(needsDoor), oneWay: conn.oneWay === true, note: conn.note || null, fromPt: ptA, toPt: ptB });
+        if (!conn.oneWay) {
+          edges.push({ from: conn.to, to: conn.from, mode: dy > pm.climb.maxHeight ? 'one_way_drop' : 'walk', deltaY: Number((-dy).toFixed(2)), doorId: needsDoor, isDynamicDoor: Boolean(needsDoor), note: conn.note || null, fromPt: ptB, toPt: ptA });
+        }
+        continue;
+      }
+
+      if (mode === 'crate_assisted_climb') {
+        const cReasons = [];
+        if (!pm.climb.enabled) cReasons.push('climb-disabled');
+        if (!pm.climb.allowChained) cReasons.push('chained-climb-disabled');
+        if (headroom < pm.climb.headroom - 0.05) cReasons.push(`insufficient-headroom:${headroom.toFixed(2)}m<${pm.climb.headroom}m`);
+        const compat = new Set();
+        for (const c of movableCrates) {
+          if (c.caps.canMove && c.cfg.climbable && c.cfg.walkable &&
+              c.cfg.height >= pm.climb.minHeight && c.cfg.height <= pm.climb.maxHeight &&
+              dy - c.cfg.height >= 0 && dy - c.cfg.height <= pm.climb.maxHeight) {
+            compat.add(c.id);
+          }
+        }
+        if (compat.size === 0) cReasons.push(`no-crate-bridges-deltaY:${dy.toFixed(2)}m`);
+        if (cReasons.length > 0) {
+          outOfMetricsLinks.push({ from: conn.from, to: conn.to, mode, deltaY: Number(dy.toFixed(2)), reason: cReasons.join('; ') });
+          continue;
+        }
+        const siteId = `conn:${conn.from}->${conn.to}`;
+        const spotBoxes = [];
+        const spotCenter = Array.isArray(conn.spotPoint) && conn.spotPoint.length >= 2 ? [conn.spotPoint[0], conn.spotPoint[1]] : ptA;
+        if (conn.spotPoint && Array.isArray(conn.spotPoint) && rA) {
+          spotBoxes.push({
+            box: { minX: conn.spotPoint[0] - 0.5, maxX: conn.spotPoint[0] + 0.5, minZ: conn.spotPoint[1] - 0.5, maxZ: conn.spotPoint[1] + 0.5 },
+            center: spotCenter, floorId: rA.floorId, elev: floorElev(rA.floorId),
+          });
+        }
+        stepSites.set(siteId, { id: siteId, roomId: conn.from, center: spotCenter, validSpotBoxes: spotBoxes, compatibleCrateIds: compat, targetKind: 'connection', targetId: conn.to });
+        edges.push({ from: conn.from, to: conn.to, mode: 'crate_assisted_climb', deltaY: Number(dy.toFixed(2)), needsStepSite: siteId, doorId: needsDoor, isDynamicDoor: Boolean(needsDoor), oneWay: conn.oneWay === true, note: conn.note || null, fromPt: spotCenter, toPt: ptB });
+        if (!conn.oneWay) edges.push({ from: conn.to, to: conn.from, mode: 'one_way_drop', deltaY: Number((-dy).toFixed(2)), doorId: needsDoor, isDynamicDoor: Boolean(needsDoor), fromPt: ptB, toPt: ptA });
+        continue;
+      }
+
+      edges.push({ from: conn.from, to: conn.to, mode, deltaY: Number(dy.toFixed(2)), doorId: needsDoor, isDynamicDoor: Boolean(needsDoor), oneWay: conn.oneWay === true, note: conn.note || null, fromPt: ptA, toPt: ptB });
+      if (!conn.oneWay) edges.push({ from: conn.to, to: conn.from, mode, deltaY: Number((-dy).toFixed(2)), doorId: needsDoor, isDynamicDoor: Boolean(needsDoor), note: conn.note || null, fromPt: ptB, toPt: ptA });
+    }
+
+    // 5b) Memoized Intra-Room Spatial Navigation Grids (P0-C: distinct player vs crate clearance & climb-over!)
+    const navGridCache = new Map();
+    const uncertainIntraRoomPaths = [];
+    const seenUncertainKeys = new Set();
+    const recordUncertainPath = (roomId, actor, detail) => {
+      const k = `${roomId}:${actor}:${detail}`;
+      if (seenUncertainKeys.has(k)) return;
+      seenUncertainKeys.add(k);
+      uncertainIntraRoomPaths.push({ roomId, actor, reason: detail });
+    };
+    const doorsByFloor = new Map();
+    for (const d of doors) {
+      const fid = d.floorId || '';
+      if (!doorsByFloor.has(fid)) doorsByFloor.set(fid, []);
+      doorsByFloor.get(fid).push(d);
+    }
+    const statefulObjsInRoom = new Map();
+    for (const r of rooms) {
+      const rBox = roomBoxes.get(r.id);
+      const sIds = objects
+        .filter(o => Array.isArray(o.states) && o.states.length > 0 && o.points?.length >= 3 && o.floorId === r.floorId && boxesTouch(boxOf(o.points), rBox, 0.5))
+        .map(o => o.id)
+        .sort();
+      statefulObjsInRoom.set(r.id, sIds);
+    }
+    const openGatesKeyForRoom = (roomId, openGates) => {
+      const sIds = statefulObjsInRoom.get(roomId) || [];
+      if (!sIds.length || !openGates || !openGates.size) return '';
+      return sIds.filter(id => openGates.has(id)).join(',');
+    };
+    const getPlayerGrid = (roomId, openGates) => {
+      const gk = openGatesKeyForRoom(roomId, openGates);
+      const key = `P|${roomId}|${gk}`;
+      if (navGridCache.has(key)) return navGridCache.get(key);
+      const r = roomById.get(roomId);
+      const grid = analyzeIntraRoomNavigation(data, r, {
+        pm, jumpMetrics, maxJumpUp,
+        clearanceRadius: pm.radius + 0.01,
+        relaxedDelta: 0.08,
+        allowClimbOver: true,
+        openGates,
+        doorsOnFloor: doorsByFloor.get(r?.floorId || '') || [],
+      });
+      navGridCache.set(key, grid);
+      return grid;
+    };
+    const getCrateGrid = (roomId, openGates, crate) => {
+      const gk = openGatesKeyForRoom(roomId, openGates);
+      const cr = crate.clearanceRadius;
+      const hw = crate.caps.halfW || crate.cfg.width * 0.5;
+      const hd = crate.caps.halfD || crate.cfg.depth * 0.5;
+      const ch = crate.cfg.height;
+      const key = `C|${roomId}|${gk}|${hw.toFixed(3)}x${hd.toFixed(3)}|${ch.toFixed(2)}`;
+      if (navGridCache.has(key)) return navGridCache.get(key);
+      const r = roomById.get(roomId);
+      const grid = analyzeIntraRoomNavigation(data, r, {
+        pm, jumpMetrics, maxJumpUp,
+        clearanceRadius: cr,
+        crateHalfW: hw,
+        crateHalfD: hd,
+        relaxedDelta: 0.085,
+        allowClimbOver: false,
+        crateHeight: ch,
+        openGates,
+        doorsOnFloor: doorsByFloor.get(r?.floorId || '') || [],
+      });
+      navGridCache.set(key, grid);
+      return grid;
+    };
+
+    // 6) Walk-only reachability baseline (intra-room spatial-region aware, no mechanisms/jump/climb/crates)
+    const walkReachable = new Set();
+    if (startRoomId) {
+      const initOpenGates = new Set();
+      for (const o of objects) {
+        if (Array.isArray(o.states) && o.states.length) {
+          const initSt = o.states.find(s => s.id === (o.initialState ?? o.states[0].id)) || o.states[0];
+          if (initSt.present === false || initSt.solid === false) initOpenGates.add(o.id);
+        }
+      }
+      const startReg = getPlayerGrid(startRoomId, initOpenGates).regionIdOf(startPt);
+      const walkVisited = new Set([`${startRoomId}#${startReg}`]);
+      const q = [{ roomId: startRoomId, pt: startPt }];
+      walkReachable.add(startRoomId);
+      while (q.length) {
+        const cur = q.shift();
+        const pg = getPlayerGrid(cur.roomId, initOpenGates);
+        for (const e of edges) {
+          if (e.from !== cur.roomId) continue;
+          if (e.doorId && doorById.get(e.doorId)?.initial === 'closed') continue;
+          if (e.gateObjId || e.bridgeObjId || e.needsStepSite || e.requiresRule) continue;
+          if (e.mode !== 'walk' && e.mode !== 'stairs' && e.mode !== 'ladder' && e.mode !== 'auto_step') continue;
+          const fromPt = e.fromPt || roomCenters.get(cur.roomId);
+          if (!pg.pointsConnected(cur.pt, fromPt).connected) continue;
+          const dstPt = e.toPt || roomCenters.get(e.to);
+          const dstReg = getPlayerGrid(e.to, initOpenGates).regionIdOf(dstPt);
+          const k = `${e.to}#${dstReg}`;
+          if (!walkVisited.has(k)) {
+            walkVisited.add(k);
+            walkReachable.add(e.to);
+            q.push({ roomId: e.to, pt: dstPt });
+          }
+        }
+      }
+    }
+
+    // 7) Concrete Resource-Aware State-Space Evaluation & Priority BFS
+    // Track ONLY relevant crates in the state vector (crates that can press a plate or act as a stepSite)
+    const activeCrates = movableCrates.filter(c =>
+      (plates.length > 0 && c.cfg.activatesPressurePlate) ||
+      (stepSites.size > 0 && c.cfg.climbable && c.cfg.walkable)
+    );
+    const activePlateList = plates;
+    const activeStepSites = [...stepSites.values()];
+
+    // Extract explicit / derived gameplay completion goals (P0-2 Goal Validator!)
+    const levelGoals = extractLevelGoals(data).map(g => ({
+      ...g,
+      hostPlatformId: g.targetId ? (entityHostPlatform.get(g.targetId) || null) : null,
+    }));
+    const requiredGoals = levelGoals.filter(g => g.required);
+    const hasStatefulCrates = activeCrates.some(c => c.caps.isStateful);
+    const getCrateCapsInState = (c, openObj) => {
+      if (!c.caps.isStateful) return c.caps;
+      return getObjectCapabilities(data, c.obj, { overrides: openObj?.overrides || {} });
+    };
+
+    const plateFitCache = new Map();
+    const checkPlateFitCached = (plate, crateList, overridesObj) => {
+      if (!crateList || crateList.length <= 1) return { fits: true, uncertain: false, mode: 'single', reason: null };
+      const k = `${plate.id}|${crateList.map(c => c.id).sort().join(',')}`;
+      if (plateFitCache.has(k)) return plateFitCache.get(k);
+      const res = checkCratesFitOnPlate(plate, crateList, roomById.get(plate.roomId), data, overridesObj || {});
+      plateFitCache.set(k, res);
+      return res;
+    };
+
+    // Check whether a specific crate can physically press a plate given current crateLocs, stateful presence & plate packing!
+    const evaluatePlatePhysicalInState = (plate, ruleCfgOrNorm, stateObj, overridesPre = null) => {
+      const pCfg = ruleCfgOrNorm && typeof ruleCfgOrNorm.plateMode === 'string' && typeof ruleCfgOrNorm.playerWeight === 'number'
+        ? ruleCfgOrNorm
+        : normalizePressurePlateConfig(ruleCfgOrNorm);
+      let playerOn = false;
+      if (stateObj.playerPlateId) {
+        const pHeld = plateMap.get(stateObj.playerPlateId);
+        if (pHeld && playerCanBridgePlates(pHeld, plate)) playerOn = true;
+      }
+      let crateCount = 0;
+      let crateWeight = 0;
+      const touchingCrates = [];
+      for (let i = 0; i < activeCrates.length; i++) {
+        const c = activeCrates[i];
+        const cCaps = c.caps.isStateful
+          ? getObjectCapabilities(data, c.obj, { overrides: overridesPre || {} })
+          : c.caps;
+        if (!cCaps.present || !cCaps.canPressPlate) continue;
+        const loc = stateObj.crateLocs[i];
+        let touches = false;
+        if (loc.startsWith('plate:')) {
+          const placedPlate = plateMap.get(loc.slice(6));
+          if (placedPlate && crateCanBridgePlates(c, placedPlate, plate)) touches = true;
+        } else if (loc.startsWith('step:')) {
+          if (stepSiteOverlapsPlate(loc.slice(5), plate)) touches = true;
+        }
+        if (touches) {
+          crateCount++;
+          crateWeight += cCaps.weight;
+          touchingCrates.push({ id: c.id, caps: cCaps, cfg: cCaps.movableCfg });
+        }
+      }
+      if (touchingCrates.length >= 2) {
+        const fit = checkPlateFitCached(plate, touchingCrates, overridesPre);
+        if (!fit.fits) return false;
+      }
+      const act = pCfg.activator || 'any';
+      let validActors = false;
+      let effWeight = 0;
+      if (act === 'player') {
+        validActors = playerOn;
+        effWeight = playerOn ? pCfg.playerWeight : 0;
+      } else if (act === 'crate') {
+        validActors = crateCount > 0;
+        effWeight = crateWeight;
+      } else if (act === 'weight') {
+        validActors = playerOn || crateCount > 0;
+        effWeight = (playerOn ? pCfg.playerWeight : 0) + crateWeight;
+      } else {
+        validActors = playerOn || crateCount > 0;
+        effWeight = (playerOn ? pCfg.playerWeight : 0) + crateWeight;
+      }
+      return validActors && effWeight >= (pCfg.minWeight || 0);
+    };
+
+    const isRuleSatisfiedInState = (rule, stateObj, overridesPre = null) => {
+      const checkSrc = fid => {
+        if (rule.triggerType === 'pressure_plate' && isPlateEntity(fid, rule)) {
+          const plate = plateMap.get(fid);
+          if (!plate) return false;
+          const pCfg = plateRuleCfg.get(rule) || normalizePressurePlateConfig(rule.triggerConfig);
+          const key = `${rule.id}:${fid}`;
+          if (pCfg.plateMode === 'hold') return evaluatePlatePhysicalInState(plate, pCfg, stateObj, overridesPre);
+          if (pCfg.plateMode === 'latch') return stateObj.latched.has(key) || evaluatePlatePhysicalInState(plate, pCfg, stateObj, overridesPre);
+          return stateObj.toggled.has(key);
+        }
+        return stateObj.activated.has(fid);
+      };
+      return rule.require === 'any' ? rule.from.some(checkSrc) : rule.from.every(checkSrc);
+    };
+
+    // Declaratively compute which doors/gates/bridges/stateful objects are active in stateObj (memoized on stateObj._open!)
+    const computeOpenTargets = stateObj => {
+      if (stateObj && stateObj._open) return stateObj._open;
+      const openDoors = new Set();
+      const openGates = new Set();
+      const extendedBridges = new Set();
+      const satisfiedRules = new Set();
+      const overrides = {};
+
+      // Initial defaults
+      for (const d of doors) if (d.initial !== 'closed') openDoors.add(d.id);
+      for (const o of objects) {
+        if (Array.isArray(o.states) && o.states.length) {
+          const initSt = o.states.find(s => s.id === (o.initialState ?? o.states[0].id)) || o.states[0];
+          if (initSt.present === false || initSt.solid === false) openGates.add(o.id);
+          if (o.walkable && initSt.present !== false) extendedBridges.add(o.id);
+        }
+      }
+      // Fixed-point 2-pass evaluation (handles rule A spawning a stateful crate/object that satisfies rule B!)
+      const passes = hasStatefulCrates ? 2 : 1;
+      for (let pass = 0; pass < passes; pass++) {
+        for (const r of rules) {
+          if (!isRuleSatisfiedInState(r, stateObj, overrides)) continue;
+          satisfiedRules.add(r.id);
+          for (const t of r.to || []) {
+            if (!t?.id) continue;
+            if (t.state) overrides[t.id] = t.state;
+            if (doorById.has(t.id)) {
+              if (t.state === 'open') openDoors.add(t.id);
+              else if (t.state === 'closed') openDoors.delete(t.id);
+            } else if (objectById.has(t.id)) {
+              const obj = objectById.get(t.id);
+              const stObj = Array.isArray(obj.states) ? obj.states.find(s => s.id === t.state) : null;
+              if (Array.isArray(obj.states) && obj.states.length) {
+                if (t.state === 'open' || stObj?.present === false || stObj?.solid === false) openGates.add(t.id);
+                else if (obj.kind === 'gate' || stObj?.solid === true || stObj?.present === true) openGates.delete(t.id);
+              }
+              if (obj.walkable) {
+                if (t.state === 'extended' || t.state === 'open' || stObj?.present !== false) extendedBridges.add(t.id);
+                else extendedBridges.delete(t.id);
+              }
+            }
+          }
+        }
+      }
+      const res = { openDoors, openGates, extendedBridges, satisfiedRules, overrides };
+      if (stateObj) stateObj._open = res;
+      return res;
+    };
+
+    const isEdgePassableForPlayer = (e, stateObj, open) => {
+      if (e.doorId && !open.openDoors.has(e.doorId)) return false;
+      if (e.gateObjId && !open.openGates.has(e.gateObjId)) return false;
+      if (e.bridgeObjId && !open.extendedBridges.has(e.bridgeObjId)) return false;
+      if (e.requiresRule && !open.satisfiedRules.has(e.requiresRule.id)) return false;
+      if (e.needsStepSite) {
+        const hasCrate = stateObj.crateLocs.some((loc, idx) => loc === `step:${e.needsStepSite}` && getCrateCapsInState(activeCrates[idx], open).present);
+        if (!hasCrate) return false;
+      }
+      return true;
+    };
+
+    const canCrateTraverseEdge = (crate, e, open, recordIssues = false) => {
+      const cCaps = getCrateCapsInState(crate, open);
+      if (!cCaps.present || !cCaps.canMove) return false;
+      if (e.doorId && !open.openDoors.has(e.doorId)) return false;
+      if (e.gateObjId && !open.openGates.has(e.gateObjId)) return false;
+      if (e.bridgeObjId && !open.extendedBridges.has(e.bridgeObjId)) return false;
+      if (e.mode === 'climb' || e.mode === 'jump' || e.mode === 'crate_assisted_climb' || e.mode === 'teleport') return false;
+      if (e.mode === 'ladder') {
+        if (recordIssues) crateTransportIssues.push({ crateId: crate.id, via: e.ladderId, reason: 'crate-cannot-use-ladder' });
+        return false;
+      }
+      if (e.mode === 'stairs') {
+        if (!cCaps.canCarry) {
+          if (recordIssues) crateTransportIssues.push({ crateId: crate.id, via: e.stairId, reason: 'push-only-crate-cannot-use-stairs' });
+          return false;
+        }
+        const crateSpanStair = e.stairAxis === 'x' ? cCaps.depth : (e.stairAxis === 'z' ? cCaps.width : cCaps.minDim);
+        if (Number.isFinite(e.stairWidth) && e.stairWidth < crateSpanStair + 0.08) {
+          if (recordIssues) crateTransportIssues.push({ crateId: crate.id, via: e.stairId, reason: `stair-too-narrow:${e.stairWidth.toFixed(2)}m<${(crateSpanStair + 0.08).toFixed(2)}m` });
+          return false;
+        }
+        return true;
+      }
+      if (e.doorId && Number.isFinite(e.doorWidth)) {
+        // Directional rectangular crate footprint across doorway (non-rotating axis-aligned crate!)
+        const crateSpanDoor = e.doorAxis === 'z' ? cCaps.depth : (e.doorAxis === 'x' ? cCaps.width : cCaps.minDim);
+        if (e.doorWidth < crateSpanDoor + 0.12) {
+          if (recordIssues) crateTransportIssues.push({ crateId: crate.id, via: e.doorId, reason: `door-too-narrow-for-crate:${e.doorWidth.toFixed(2)}m<${(crateSpanDoor + 0.12).toFixed(2)}m` });
+          return false;
+        }
+      }
+      const dstSpan = roomMinSpan.get(e.to);
+      if (Number.isFinite(dstSpan) && dstSpan < cCaps.minDim + 0.08) {
+        if (recordIssues) crateTransportIssues.push({ crateId: crate.id, via: e.to, reason: `corridor-too-narrow-for-crate:${dstSpan.toFixed(2)}m<${(cCaps.minDim + 0.08).toFixed(2)}m` });
+        return false;
+      }
+      if (e.mode === 'auto_step' && !cCaps.canCarry && (e.deltaY || 0) > Math.max(0.05, Math.min(0.15, pm.stepHeight))) return false;
+      return true;
+    };
+
+    const crateRoomOfLoc = loc => {
+      if (loc.startsWith('room:')) return loc.slice(5);
+      if (loc.startsWith('plate:')) return plateMap.get(loc.slice(6))?.roomId || null;
+      if (loc.startsWith('step:')) return stepSites.get(loc.slice(5))?.roomId || null;
+      return null;
+    };
+
+    const canReachPlatformInState = (platId, stateObj) => {
+      const plat = platformById.get(platId);
+      if (!plat) return true;
+      if (plat.directReachable) return true;
+      return stateObj.crateLocs.some((loc, idx) => loc === `step:obj:${platId}` && plat.compatibleCrateIds.has(activeCrates[idx].id));
+    };
+
+    const platformApproachPoint = (platId, fallbackPt) => {
+      const plat = platformById.get(platId);
+      if (!plat) return fallbackPt;
+      if (plat.directReachable && plat.approachPt) return plat.approachPt;
+      const site = stepSites.get(`obj:${platId}`);
+      if (site?.center) return site.center;
+      return plat.approachPt || fallbackPt;
+    };
+
+    // Symmetry- & Region-aware canonical state signature (lazy openGates + O(1) fast path for undivided rooms!)
+    const emptyGateSet = new Set();
+    const crateTypeKeys = activeCrates.map(c =>
+      `${c.cfg.weight}|${c.caps.canPush ? 1 : 0}${c.caps.canCarry ? 1 : 0}${c.cfg.climbable ? 1 : 0}${c.cfg.activatesPressurePlate ? 1 : 0}|${c.minDim.toFixed(2)}`
+    );
+    const stateSignature = (s, openPre) => {
+      let openCache = openPre || null;
+      const gatesForRoom = rId => {
+        const sIds = statefulObjsInRoom.get(rId);
+        if (!sIds || !sIds.length) return emptyGateSet;
+        if (!openCache) openCache = computeOpenTargets(s);
+        return openCache.openGates;
+      };
+      const pg = getPlayerGrid(s.playerRoom, gatesForRoom(s.playerRoom));
+      const pReg = (pg.trivial || pg.regionCount <= 1) ? 0 : pg.regionIdOf(s.playerPt || roomCenters.get(s.playerRoom));
+      // Group identical crates so swapping two identical crates produces the SAME canonical signature!
+      const grouped = new Map();
+      for (let i = 0; i < activeCrates.length; i++) {
+        const tk = crateTypeKeys[i];
+        if (!grouped.has(tk)) grouped.set(tk, []);
+        let locKey = s.crateLocs[i];
+        if (locKey.startsWith('room:')) {
+          const cRoom = locKey.slice(5);
+          const cg = getCrateGrid(cRoom, gatesForRoom(cRoom), activeCrates[i]);
+          const cReg = (cg.trivial || cg.regionCount <= 1) ? 0 : cg.regionIdOf(s.cratePts?.[i] || activeCrates[i].initPt);
+          locKey = `${locKey}#${cReg}`;
+        }
+        grouped.get(tk).push(locKey);
+      }
+      const cratePart = [...grouped.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([tk, locs]) => `${tk}=${locs.sort().join(',')}`).join(';');
+      return `${s.playerRoom}#${pReg}|${s.playerPlateId || ''}|${cratePart}|L:${[...s.latched].sort().join(',')}|T:${[...s.toggled].sort().join(',')}|A:${[...s.activated].sort().join(',')}`;
+    };
+
+    // Non-plate trigger sources (switches, enter_zone, kill, clear_room, capture_point)
+    const nonPlateSources = new Map(); // fid -> { id, roomId, pt, hostPlatformId }
+    for (const r of rules) {
+      for (const fid of r.from || []) {
+        if (r.triggerType === 'pressure_plate' && isPlateEntity(fid, r)) continue;
+        if (!nonPlateSources.has(fid)) {
+          nonPlateSources.set(fid, {
+            id: fid,
+            roomId: entityRoomId(fid),
+            pt: entityPoint(fid),
+            hostPlatformId: entityHostPlatform.get(fid) || null,
+          });
+        }
+      }
+    }
+
+    const reachedRooms = new Map(); // roomId -> { mode, via, sampleState }
+    const reachedRegionsByRoom = new Map(); // roomId -> Set<regId>
+    const reachedEntityIds = new Set();
+    const reachedInteractionIds = new Set();
+    const completedGoals = new Map(); // goalId -> { goal, state, trace }
+    const reachedStepSites = new Set();
+    let statesExplored = 0;
+    let budgetExceeded = false;
+    const seenIssues = new Set();
+
+    const reconstructTrace = (endState, goalObj = null) => {
+      const chain = [];
+      let ptr = endState;
+      let guard = 0;
+      while (ptr && guard++ < 512) {
+        if (ptr.action) chain.push(ptr.action);
+        ptr = ptr.parent || null;
+      }
+      chain.reverse();
+      if (goalObj) {
+        chain.push({
+          type: 'complete_goal',
+          goalId: goalObj.id,
+          kind: goalObj.kind,
+          targetId: goalObj.targetId || null,
+          roomId: goalObj.roomId,
+          floorId: goalObj.floorId,
+          point: goalObj.point ? [...goalObj.point] : null,
+          targetY: goalObj.targetY,
+        });
+      }
+      return chain;
+    };
+
+    const evaluateGoalsAndRegions = (cur, openPre = null) => {
+      const open = openPre || computeOpenTargets(cur);
+      const curPlayerPt = cur.playerPt || roomCenters.get(cur.playerRoom) || [0, 0];
+      const pGrid = getPlayerGrid(cur.playerRoom, open.openGates);
+      const pReg = pGrid.regionIdOf(curPlayerPt);
+      if (!reachedRegionsByRoom.has(cur.playerRoom)) reachedRegionsByRoom.set(cur.playerRoom, new Set());
+      if (pReg >= 0) reachedRegionsByRoom.get(cur.playerRoom).add(pReg);
+
+      // Record entity & interaction reachability inside cur.playerRoom
+      for (const src of nonPlateSources.values()) {
+        if (src.roomId !== cur.playerRoom || reachedInteractionIds.has(src.id)) continue;
+        if (src.hostPlatformId && !canReachPlatformInState(src.hostPlatformId, cur)) continue;
+        const targetPt = src.hostPlatformId ? platformApproachPoint(src.hostPlatformId, src.pt) : src.pt;
+        if (pGrid.pointsConnected(curPlayerPt, targetPt).connected) {
+          reachedInteractionIds.add(src.id);
+          reachedEntityIds.add(src.id);
+        }
+      }
+      for (const plate of activePlateList) {
+        if (plate.roomId !== cur.playerRoom || reachedInteractionIds.has(plate.id)) continue;
+        if (plate.hostPlatformId && !canReachPlatformInState(plate.hostPlatformId, cur)) continue;
+        const targetPt = plate.hostPlatformId ? platformApproachPoint(plate.hostPlatformId, plate.center) : plate.center;
+        if (pGrid.pointsConnected(curPlayerPt, targetPt).connected) {
+          reachedInteractionIds.add(plate.id);
+          reachedEntityIds.add(plate.id);
+        }
+      }
+      for (let i = 0; i < activeCrates.length; i++) {
+        const c = activeCrates[i];
+        if (reachedEntityIds.has(c.id)) continue;
+        const cCaps = getCrateCapsInState(c, open);
+        if (!cCaps.present) continue;
+        if (crateRoomOfLoc(cur.crateLocs[i]) !== cur.playerRoom) continue;
+        if (pGrid.pointsConnected(curPlayerPt, cur.cratePts?.[i] || c.initPt).connected) {
+          reachedEntityIds.add(c.id);
+        }
+      }
+
+      // Check level completion goals!
+      for (const g of levelGoals) {
+        if (completedGoals.has(g.id)) continue;
+        if (g.roomId && g.roomId !== cur.playerRoom) continue;
+        // Enforce explicit goal ordering if declared
+        if (g.order > 0) {
+          const prevPending = requiredGoals.some(other => other.order < g.order && !completedGoals.has(other.id));
+          if (prevPending) continue;
+        }
+        // Check stateful goal existence & requiredState
+        if (g.targetId && objectById.has(g.targetId)) {
+          const gObj = objectById.get(g.targetId);
+          const gRt = resolveRuntimeObject(data, gObj, { overrides: open.overrides });
+          if (!gRt.present) continue;
+          if (g.requiredState && gRt.stateId !== g.requiredState) continue;
+        }
+        // Check prerequisite rules if declared
+        if (g.requiresRuleIds?.length && !g.requiresRuleIds.every(rid => open.satisfiedRules.has(rid))) continue;
+        // Check elevated host platform reachability
+        if (g.hostPlatformId && !canReachPlatformInState(g.hostPlatformId, cur)) continue;
+        // Check real 2D intra-room connectivity to the exact goal point!
+        const checkPt = g.hostPlatformId ? platformApproachPoint(g.hostPlatformId, g.point) : g.point;
+        if (Array.isArray(checkPt)) {
+          const gConn = pGrid.pointsConnected(curPlayerPt, checkPt);
+          if (!gConn.connected) {
+            if (gConn.uncertain) {
+              recordUncertainPath(cur.playerRoom, 'player', `goal:${g.id}:${gConn.reason}`);
+            }
+            continue;
+          }
+        }
+        if (g.targetId) reachedEntityIds.add(g.targetId);
+        completedGoals.set(g.id, { goal: g, state: cur, trace: reconstructTrace(cur, g) });
+      }
+    };
+
+    const expandState = (cur, { recordGlobal = false } = {}) => {
+      const open = computeOpenTargets(cur);
+      const nextStates = []; // { state, priority }
+      const curPlayerPt = cur.playerPt || roomCenters.get(cur.playerRoom) || [0, 0];
+      const pGrid = getPlayerGrid(cur.playerRoom, open.openGates);
+
+      // Helper to apply latch/toggle updates after any physical plate change
+      const applyPlateEdges = (prevS, nextS) => {
+        const prevOv = computeOpenTargets(prevS).overrides;
+        for (const r of plateRules) {
+          const pCfg = plateRuleCfg.get(r) || normalizePressurePlateConfig(r.triggerConfig);
+          for (const fid of r.from || []) {
+            if (!isPlateEntity(fid, r)) continue;
+            const plate = plateMap.get(fid);
+            if (!plate) continue;
+            const key = `${r.id}:${fid}`;
+            const wasPhys = evaluatePlatePhysicalInState(plate, pCfg, prevS, prevOv);
+            const isPhys = evaluatePlatePhysicalInState(plate, pCfg, nextS, prevOv);
+            if (pCfg.plateMode === 'latch' && isPhys) nextS.latched.add(key);
+            if (pCfg.plateMode === 'toggle' && !wasPhys && isPhys) {
+              if (nextS.toggled.has(key)) nextS.toggled.delete(key);
+              else nextS.toggled.add(key);
+            }
+          }
+        }
+      };
+
+      // A) If player is currently standing on a plate, they can ONLY step off (releasing hold plates)
+      if (cur.playerPlateId) {
+        const offS = {
+          playerRoom: cur.playerRoom,
+          playerPt: curPlayerPt,
+          playerPlateId: null,
+          crateLocs: [...cur.crateLocs],
+          cratePts: [...cur.cratePts],
+          latched: new Set(cur.latched),
+          toggled: new Set(cur.toggled),
+          activated: new Set(cur.activated),
+          parent: recordGlobal ? cur : null,
+          action: recordGlobal ? { type: 'leave_plate', plateId: cur.playerPlateId, roomId: cur.playerRoom } : null,
+        };
+        applyPlateEdges(cur, offS);
+        const offOpen = computeOpenTargets(offS);
+        // Leaving a latch/toggle plate that KEPT doors/gates unlocked is immediate forward progress!
+        const keepsUnlock = offOpen.openDoors.size >= open.openDoors.size &&
+          offOpen.openGates.size >= open.openGates.size &&
+          (offS.latched.size > 0 || offS.toggled.size > 0);
+        nextStates.push({ state: offS, priority: keepsUnlock ? 9 : 1 });
+        return { open, nextStates };
+      }
+
+      // B) Player moves across currently open edges from cur.playerRoom (checking intra-room connectivity!)
+      for (const e of edges) {
+        if (e.from !== cur.playerRoom) continue;
+        if (!isEdgePassableForPlayer(e, cur, open)) continue;
+        if (isVoidChasm(roomById.get(e.to))) continue;
+        const edgeFromPt = e.fromPt || roomCenters.get(cur.playerRoom);
+        const pConn = pGrid.pointsConnected(curPlayerPt, edgeFromPt);
+        if (!pConn.connected) {
+          if (pConn.uncertain && recordGlobal) {
+            recordUncertainPath(cur.playerRoom, 'player', `edge:${e.doorId || e.to}:${pConn.reason}`);
+          }
+          continue;
+        }
+        const dstPt = e.toPt || roomCenters.get(e.to) || [0, 0];
+        const mvS = {
+          playerRoom: e.to,
+          playerPt: dstPt,
+          playerPlateId: null,
+          crateLocs: [...cur.crateLocs],
+          cratePts: [...cur.cratePts],
+          latched: new Set(cur.latched),
+          toggled: new Set(cur.toggled),
+          activated: new Set(cur.activated),
+          parent: recordGlobal ? cur : null,
+          action: recordGlobal ? {
+            type: 'traverse_edge',
+            fromRoomId: e.from,
+            toRoomId: e.to,
+            mode: e.mode,
+            doorId: e.doorId || null,
+            gateObjId: e.gateObjId || null,
+            bridgeObjId: e.bridgeObjId || null,
+            stairId: e.stairId || null,
+            gapM: e.gapM ?? null,
+            deltaY: e.deltaY ?? null,
+            fromPt: edgeFromPt,
+            toPt: dstPt,
+          } : null,
+        };
+        const isNewRoom = recordGlobal && !reachedRooms.has(e.to);
+        if (isNewRoom) {
+          reachedRooms.set(e.to, { mode: e.mode, via: e.doorId || e.gateObjId || e.bridgeObjId || e.stairId || e.ladderId || e.ruleId || e.needsStepSite || e.from, sampleState: mvS });
+        }
+        const leadsToGoalRoom = levelGoals.some(g => !completedGoals.has(g.id) && g.roomId === e.to);
+        nextStates.push({ state: mvS, priority: (isNewRoom || leadsToGoalRoom) ? 10 : 2 });
+      }
+
+      // C) Player activates a non-plate trigger source in cur.playerRoom (checking intra-room connectivity!)
+      for (const src of nonPlateSources.values()) {
+        if (src.roomId !== cur.playerRoom || cur.activated.has(src.id)) continue;
+        if (src.hostPlatformId && !canReachPlatformInState(src.hostPlatformId, cur)) continue;
+        if (objectById.has(src.id)) {
+          const sRt = resolveRuntimeObject(data, objectById.get(src.id), { overrides: open.overrides });
+          if (!sRt.present) continue;
+        }
+        const targetPt = src.hostPlatformId ? platformApproachPoint(src.hostPlatformId, src.pt) : src.pt;
+        const pConn = pGrid.pointsConnected(curPlayerPt, targetPt);
+        if (!pConn.connected) {
+          if (pConn.uncertain && recordGlobal) {
+            recordUncertainPath(cur.playerRoom, 'player', `trigger:${src.id}:${pConn.reason}`);
+          }
+          continue;
+        }
+        const nextPlayerPt = src.hostPlatformId ? curPlayerPt : targetPt;
+        const actS = {
+          playerRoom: cur.playerRoom,
+          playerPt: nextPlayerPt,
+          playerPlateId: null,
+          crateLocs: [...cur.crateLocs],
+          cratePts: [...cur.cratePts],
+          latched: new Set(cur.latched),
+          toggled: new Set(cur.toggled),
+          activated: new Set([...cur.activated, src.id]),
+          parent: recordGlobal ? cur : null,
+          action: recordGlobal ? {
+            type: 'activate_trigger',
+            targetId: src.id,
+            roomId: cur.playerRoom,
+            targetPt,
+            nextPlayerPt,
+            hostPlatformId: src.hostPlatformId || null,
+          } : null,
+        };
+        nextStates.push({ state: actS, priority: 9 });
+      }
+
+      // D) Player steps onto a pressure plate in cur.playerRoom (checking intra-room connectivity!)
+      for (const plate of activePlateList) {
+        if (plate.roomId !== cur.playerRoom) continue;
+        if (plate.hostPlatformId && !canReachPlatformInState(plate.hostPlatformId, cur)) continue;
+        const relevantRules = plateRules.filter(r => (r.from || []).includes(plate.id));
+        const affectsAny = relevantRules.some(r => {
+          const pCfg = plateRuleCfg.get(r) || normalizePressurePlateConfig(r.triggerConfig);
+          return pCfg.activator !== 'crate';
+        });
+        if (!affectsAny) continue;
+        const targetPt = plate.hostPlatformId ? platformApproachPoint(plate.hostPlatformId, plate.center) : plate.center;
+        const pConn = pGrid.pointsConnected(curPlayerPt, targetPt);
+        if (!pConn.connected) {
+          if (pConn.uncertain && recordGlobal) {
+            recordUncertainPath(cur.playerRoom, 'player', `plate:${plate.id}:${pConn.reason}`);
+          }
+          continue;
+        }
+        const nextPlayerPt = plate.hostPlatformId ? curPlayerPt : plate.center;
+        const stepS = {
+          playerRoom: cur.playerRoom,
+          playerPt: nextPlayerPt,
+          playerPlateId: plate.id,
+          crateLocs: [...cur.crateLocs],
+          cratePts: [...cur.cratePts],
+          latched: new Set(cur.latched),
+          toggled: new Set(cur.toggled),
+          activated: new Set(cur.activated),
+          parent: recordGlobal ? cur : null,
+          action: recordGlobal ? {
+            type: 'step_plate',
+            plateId: plate.id,
+            roomId: cur.playerRoom,
+            targetPt,
+            nextPlayerPt,
+          } : null,
+        };
+        applyPlateEdges(cur, stepS);
+        const stepOpen = computeOpenTargets(stepS);
+        const unlocksSomething = stepS.latched.size > cur.latched.size ||
+          stepS.toggled.size !== cur.toggled.size ||
+          stepOpen.openDoors.size > open.openDoors.size ||
+          stepOpen.openGates.size > open.openGates.size;
+        nextStates.push({ state: stepS, priority: unlocksSomething ? 9 : 1 });
+      }
+
+      // E) Player moves a crate located in cur.playerRoom (STRICTLY obeying capabilities + multi-crate plate space + intra-room crate navigation!)
+      for (let i = 0; i < activeCrates.length; i++) {
+        const c = activeCrates[i];
+        const cCaps = getCrateCapsInState(c, open);
+        // P0-A & P0-3 FIX: Absent OR immovable crate (pushable=false && carryable=false) can NEVER be moved!
+        if (!cCaps.present || !cCaps.canMove) continue;
+        const cRoom = crateRoomOfLoc(cur.crateLocs[i]);
+        if (cRoom !== cur.playerRoom) continue;
+        const crateCurPt = cur.cratePts?.[i] || c.initPt;
+        // Player must physically reach the crate inside cur.playerRoom first!
+        const pToCrate = pGrid.pointsConnected(curPlayerPt, crateCurPt);
+        if (!pToCrate.connected) {
+          if (pToCrate.uncertain && recordGlobal) {
+            recordUncertainPath(cur.playerRoom, 'player', `crate:${c.id}:${pToCrate.reason}`);
+          }
+          continue;
+        }
+        // Region-aware crate transport BFS under current open targets (distinct rectangular crate clearance & NO climb-over!)
+        const startCGrid = getCrateGrid(cRoom, open.openGates, c);
+        const startCReg = startCGrid.regionIdOf(crateCurPt);
+        const startNode = { roomId: cRoom, regId: startCReg, pt: crateCurPt, grid: startCGrid };
+        const reachedCrateNodes = new Map([[`${cRoom}#${startCReg}`, startNode]]);
+        const crateNodesByRoom = new Map([[cRoom, [startNode]]]);
+        const cq = [startNode];
+
+        while (cq.length) {
+          const node = cq.shift();
+          for (const e of edges) {
+            if (e.from !== node.roomId) continue;
+            if (isVoidChasm(roomById.get(e.to))) continue;
+            const logIssue = recordGlobal && !seenIssues.has(`${c.id}:${e.doorId || e.stairId || e.to}`);
+            if (!canCrateTraverseEdge(c, e, open, logIssue)) {
+              if (logIssue) seenIssues.add(`${c.id}:${e.doorId || e.stairId || e.to}`);
+              continue;
+            }
+            const eFromPt = e.fromPt || roomCenters.get(node.roomId);
+            const cConn = node.grid.pointsConnected(node.pt, eFromPt);
+            if (!cConn.connected) {
+              if (cConn.uncertain && recordGlobal) {
+                recordUncertainPath(node.roomId, `crate:${c.id}`, `edge:${e.doorId || e.to}:${cConn.reason}`);
+              }
+              continue;
+            }
+            const dstPt = e.toPt || roomCenters.get(e.to) || [0, 0];
+            const dstGrid = getCrateGrid(e.to, open.openGates, c);
+            const dstReg = dstGrid.regionIdOf(dstPt);
+            const dstKey = `${e.to}#${dstReg}`;
+            if (!reachedCrateNodes.has(dstKey)) {
+              const dstNode = { roomId: e.to, regId: dstReg, pt: dstPt, grid: dstGrid };
+              reachedCrateNodes.set(dstKey, dstNode);
+              if (!crateNodesByRoom.has(e.to)) crateNodesByRoom.set(e.to, []);
+              crateNodesByRoom.get(e.to).push(dstNode);
+              cq.push(dstNode);
+            }
+          }
+        }
+
+        const crateCanReachPtInRoom = (roomId, targetPt, tag) => {
+          const nodes = crateNodesByRoom.get(roomId);
+          if (!nodes || !nodes.length) return false;
+          let sawUncertain = false;
+          for (const n of nodes) {
+            const chk = n.grid.pointsConnected(n.pt, targetPt);
+            if (chk.connected) return true;
+            if (chk.uncertain) sawUncertain = true;
+          }
+          if (sawUncertain && recordGlobal) {
+            recordUncertainPath(roomId, `crate:${c.id}`, `${tag}:borderline-intra-room-clearance`);
+          }
+          return false;
+        };
+
+        // E1. Move crate onto a reachable pressure plate (checking multi-crate physical placement capacity!)
+        if (cCaps.canPressPlate) {
+          for (const plate of activePlateList) {
+            if (!plate.roomId || plate.hostPlatformId) continue;
+            const targetLoc = `plate:${plate.id}`;
+            if (cur.crateLocs[i] === targetLoc) continue;
+            if (!crateCanReachPtInRoom(plate.roomId, plate.center, targetLoc)) continue;
+            // Check physical multi-crate capacity if other active crates already occupy this plate!
+            const cratesOnPlate = [{ id: c.id, caps: cCaps, cfg: cCaps.movableCfg }];
+            for (let k = 0; k < activeCrates.length; k++) {
+              if (k === i) continue;
+              if (cur.crateLocs[k] === targetLoc) {
+                const okCaps = getCrateCapsInState(activeCrates[k], open);
+                if (okCaps.present) cratesOnPlate.push({ id: activeCrates[k].id, caps: okCaps, cfg: okCaps.movableCfg });
+              }
+            }
+            if (cratesOnPlate.length >= 2) {
+              const fit = checkPlateFitCached(plate, cratesOnPlate, open.overrides);
+              if (!fit.fits) {
+                if (fit.uncertain && recordGlobal) {
+                  recordUncertainPath(plate.roomId, `plate:${plate.id}`, fit.reason);
+                }
+                continue;
+              }
+            }
+            const mvS = {
+              playerRoom: plate.roomId,
+              playerPt: plate.center,
+              playerPlateId: null,
+              crateLocs: cur.crateLocs.map((v, k) => (k === i ? targetLoc : v)),
+              cratePts: cur.cratePts.map((v, k) => (k === i ? plate.center : v)),
+              latched: new Set(cur.latched),
+              toggled: new Set(cur.toggled),
+              activated: new Set(cur.activated),
+              parent: recordGlobal ? cur : null,
+              action: recordGlobal ? {
+                type: 'move_crate',
+                crateId: c.id,
+                fromRoomId: cRoom,
+                toRoomId: plate.roomId,
+                toPlateId: plate.id,
+                toPt: plate.center,
+              } : null,
+            };
+            applyPlateEdges(cur, mvS);
+            const nextOpen = computeOpenTargets(mvS);
+            const progress = nextOpen.openDoors.size > open.openDoors.size ||
+              nextOpen.openGates.size > open.openGates.size ||
+              nextOpen.satisfiedRules.size > open.satisfiedRules.size ||
+              mvS.latched.size > cur.latched.size;
+            const helpsWeightPlate = !progress && plate.roomId === cRoom && plateRules.some(r =>
+              (r.from || []).includes(plate.id) &&
+              !open.satisfiedRules.has(r.id) &&
+              (plateRuleCfg.get(r)?.minWeight || 0) > 0
+            );
+            nextStates.push({ state: mvS, priority: progress ? 9 : (helpsWeightPlate ? 7 : 4) });
+          }
+        }
+        // E2. Move crate to a reachable climb stepping-stone site
+        if (cCaps.canClimb && cCaps.canStandOn) {
+          for (const site of activeStepSites) {
+            if (!site.compatibleCrateIds.has(c.id)) continue;
+            const targetLoc = `step:${site.id}`;
+            if (cur.crateLocs[i] === targetLoc) continue;
+            const sitePt = site.center || roomCenters.get(site.roomId) || [0, 0];
+            if (!crateCanReachPtInRoom(site.roomId, sitePt, targetLoc)) continue;
+            if (recordGlobal) reachedStepSites.add(site.id);
+            const mvS = {
+              playerRoom: site.roomId,
+              playerPt: sitePt,
+              playerPlateId: null,
+              crateLocs: cur.crateLocs.map((v, k) => (k === i ? targetLoc : v)),
+              cratePts: cur.cratePts.map((v, k) => (k === i ? sitePt : v)),
+              latched: new Set(cur.latched),
+              toggled: new Set(cur.toggled),
+              activated: new Set(cur.activated),
+              parent: recordGlobal ? cur : null,
+              action: recordGlobal ? {
+                type: 'move_crate',
+                crateId: c.id,
+                fromRoomId: cRoom,
+                toRoomId: site.roomId,
+                toStepSiteId: site.id,
+                toPt: sitePt,
+              } : null,
+            };
+            applyPlateEdges(cur, mvS);
+            // Boost priority if this stepping stone unlocks an unactivated switch or uncompleted goal!
+            const unlocksPending = site.targetKind === 'platform' && (
+              [...nonPlateSources.values()].some(s => s.hostPlatformId === site.targetId && !cur.activated.has(s.id)) ||
+              levelGoals.some(g => g.hostPlatformId === site.targetId && !completedGoals.has(g.id))
+            );
+            const sameRoomStep = site.roomId === cRoom;
+            nextStates.push({ state: mvS, priority: (unlocksPending && sameRoomStep) ? 8 : (unlocksPending ? 7 : 5) });
+          }
+        }
+        // E3. Move crate off a plate (toggle reset) or into another room/region (lowQ: preserves completeness without polluting highQ!)
+        for (const node of reachedCrateNodes.values()) {
+          const targetLoc = `room:${node.roomId}`;
+          const sameRegion = node.roomId === cRoom && node.regId === startCReg;
+          if (sameRegion && !cur.crateLocs[i].startsWith('plate:')) continue;
+          const mvS = {
+            playerRoom: node.roomId,
+            playerPt: node.pt,
+            playerPlateId: null,
+            crateLocs: cur.crateLocs.map((v, k) => (k === i ? targetLoc : v)),
+            cratePts: cur.cratePts.map((v, k) => (k === i ? node.pt : v)),
+            latched: new Set(cur.latched),
+            toggled: new Set(cur.toggled),
+            activated: new Set(cur.activated),
+            parent: recordGlobal ? cur : null,
+            action: recordGlobal ? {
+              type: 'move_crate',
+              crateId: c.id,
+              fromRoomId: cRoom,
+              toRoomId: node.roomId,
+              toPt: node.pt,
+            } : null,
+          };
+          applyPlateEdges(cur, mvS);
+          nextStates.push({ state: mvS, priority: node.roomId !== cRoom ? 3 : 1 });
+        }
+      }
+
+      return { open, nextStates };
+    };
+
+    const playableRoomCount = rooms.filter(r => !isVoidChasm(r)).length;
+    if (startRoomId) {
+      // Initial crate locations: detect PRESENT crates ALREADY overlapping a pressure plate at t=0 (including immovable crates!)
+      const initCrateLocs = activeCrates.map(c => {
+        if (c.caps.present && c.caps.canPressPlate) {
+          const hitPlate = activePlateList.find(p =>
+            p.floorId === (c.rt.floorId ?? c.obj.floorId) &&
+            Math.abs(c.rt.baseY - p.elev) <= 0.45 &&
+            p.points &&
+            polygonsOverlapOrNear(c.points, p.points, 0.08, c.box, p.box)
+          );
+          if (hitPlate) return `plate:${hitPlate.id}`;
+        }
+        return `room:${c.homeRoomId || startRoomId}`;
+      });
+      const initState = {
+        playerRoom: startRoomId,
+        playerPt: startPt,
+        playerPlateId: null,
+        crateLocs: initCrateLocs,
+        cratePts: activeCrates.map(c => c.initPt),
+        latched: new Set(),
+        toggled: new Set(),
+        activated: new Set(),
+        parent: null,
+        action: { type: 'start', roomId: startRoomId, point: [...startPt] },
+      };
+      // Pre-latch any latch pressure plates that start physically depressed at t=0 (1:1 with 3D runtime tick 0!)
+      for (const r of plateRules) {
+        const pCfg = plateRuleCfg.get(r) || normalizePressurePlateConfig(r.triggerConfig);
+        if (pCfg.plateMode !== 'latch') continue;
+        for (const fid of r.from || []) {
+          if (!isPlateEntity(fid, r)) continue;
+          const plate = plateMap.get(fid);
+          if (plate && evaluatePlatePhysicalInState(plate, pCfg, initState)) {
+            initState.latched.add(`${r.id}:${fid}`);
+          }
+        }
+      }
+      reachedRooms.set(startRoomId, { mode: 'start', via: null, sampleState: initState });
+      evaluateGoalsAndRegions(initState);
+      // Best-First Goal-Directed Search (monotonic progress score + transition priority, 100% complete):
+      // Explores deeper unlocked states (new rooms, switches, doors, rules, unsatisfied plates) FIRST
+      // while retaining EVERY generated state in the open set for exhaustive fallback — ZERO physical shortcuts!
+      const scoreState = (st, pri) => {
+        const op = computeOpenTargets(st);
+        let s = pri * 12 +
+          op.openDoors.size * 30 +
+          op.satisfiedRules.size * 22 +
+          st.activated.size * 30 +
+          st.latched.size * 18;
+        // Bonus when player stands in a room containing an uncompleted required goal
+        if (requiredGoals.some(g => !completedGoals.has(g.id) && g.roomId === st.playerRoom)) s += 15;
+        return s;
+      };
+      // Binary max-heap for O(log N) best-first pop
+      const heap = [];
+      const heapPush = entry => {
+        heap.push(entry);
+        let i = heap.length - 1;
+        while (i > 0) {
+          const p = (i - 1) >> 1;
+          if (heap[p].score >= heap[i].score) break;
+          const tmp = heap[p]; heap[p] = heap[i]; heap[i] = tmp;
+          i = p;
+        }
+      };
+      const heapPop = () => {
+        const top = heap[0];
+        const last = heap.pop();
+        if (heap.length > 0) {
+          heap[0] = last;
+          let i = 0;
+          const n = heap.length;
+          while (true) {
+            const l = (i << 1) + 1, r = l + 1;
+            let best = i;
+            if (l < n && heap[l].score > heap[best].score) best = l;
+            if (r < n && heap[r].score > heap[best].score) best = r;
+            if (best === i) break;
+            const tmp = heap[i]; heap[i] = heap[best]; heap[best] = tmp;
+            i = best;
+          }
+        }
+        return top;
+      };
+      heapPush({ state: initState, score: scoreState(initState, 10) });
+      const visited = new Set([stateSignature(initState)]);
+
+      while (heap.length > 0) {
+        const allReqGoalsDone = requiredGoals.every(g => completedGoals.has(g.id));
+        if (reachedRooms.size >= playableRoomCount && allReqGoalsDone) break;
+        if (statesExplored >= maxStates || (Date.now() - startTime) > maxTimeMs) {
+          budgetExceeded = true;
+          break;
+        }
+        statesExplored++;
+        const cur = heapPop().state;
+        evaluateGoalsAndRegions(cur);
+        if (reachedRooms.size >= playableRoomCount && requiredGoals.every(g => completedGoals.has(g.id))) break;
+        const { nextStates } = expandState(cur, { recordGlobal: true });
+        for (const item of nextStates) {
+          const sig = stateSignature(item.state);
+          if (!visited.has(sig)) {
+            visited.add(sig);
+            evaluateGoalsAndRegions(item.state);
+            heapPush({ state: item.state, score: scoreState(item.state, item.priority) });
+          }
+        }
+      }
+    }
+
+    // 7b) Check potentially_reachable rooms (reachable ONLY if optional disabled Jump were enabled!)
+    const potentialReachableMap = new Map(); // roomId -> { reason, requiredCapability }
+    if (potentialJumpEdges.length > 0) {
+      const potReach = new Set([...reachedRooms.keys()]);
+      const pq = [...reachedRooms.keys()];
+      while (pq.length) {
+        const cur = pq.shift();
+        for (const pe of potentialJumpEdges) {
+          if (pe.from === cur && !potReach.has(pe.to)) {
+            potReach.add(pe.to);
+            pq.push(pe.to);
+            if (!reachedRooms.has(pe.to)) {
+              potentialReachableMap.set(pe.to, { reason: 'jump-disabled', requiredCapability: 'jump', gapM: pe.gapM });
+            }
+          }
+        }
+        for (const e of edges) {
+          if (e.from === cur && !potReach.has(e.to) && !e.doorId && !e.gateObjId && !e.bridgeObjId) {
+            potReach.add(e.to);
+            pq.push(e.to);
+            if (!reachedRooms.has(e.to)) {
+              potentialReachableMap.set(e.to, { reason: 'jump-disabled', requiredCapability: 'jump' });
+            }
+          }
+        }
+      }
+    }
+
+    // 8) Platform / Elevated Object Reachability Analysis (uses real allowChained & crate reachability)
+    const platformAnalysis = [];
+    for (const plat of elevatedPlatforms) {
+      const roomReached = !plat.hostRoomId || reachedRooms.has(plat.hostRoomId);
+      let status = 'unreachable';
+      let method = null;
+      let crateUsed = null;
+      let reasons = [...plat.directEval.reasons];
+
+      if (!roomReached) {
+        status = 'mechanism_gated_room';
+        reasons = ['host-room-unreachable'];
+      } else if (plat.deltaFromFloor <= pm.stepHeight) {
+        status = 'walk_reachable';
+        method = 'auto_step';
+        reasons = [];
+      } else if (plat.directEval.ok) {
+        status = 'climb_reachable';
+        method = 'climb';
+        reasons = [];
+      } else if (pm.jump.enabled && plat.deltaFromFloor <= maxJumpUp && (plat.directEval.headroomM === null || plat.directEval.headroomM >= pm.height)) {
+        status = 'jump_reachable';
+        method = 'jump';
+        reasons = [];
+      } else if (pm.climb.enabled && pm.climb.allowChained) {
+        const roomSample = plat.hostRoomId ? reachedRooms.get(plat.hostRoomId)?.sampleState : null;
+        const roomOpen = roomSample ? computeOpenTargets(roomSample) : { openGates: new Set() };
+        const siteKey = `obj:${plat.id}`;
+        const reachableCompat = movableCrates.find(c => {
+          if (!c.caps.canMove || !plat.compatibleCrateIds.has(c.id)) return false;
+          if (c.homeRoomId && !reachedRooms.has(c.homeRoomId)) return false;
+          if (stepSites.has(siteKey) && !budgetExceeded) return reachedStepSites.has(siteKey);
+          if (plat.hostRoomId && c.homeRoomId === plat.hostRoomId && plat.validSpotBoxes[0]?.center) {
+            return getCrateGrid(plat.hostRoomId, roomOpen.openGates, c).pointsConnected(c.initPt, plat.validSpotBoxes[0].center).connected;
+          }
+          return true;
+        });
+        if (reachableCompat) {
+          status = 'crate_assisted_climb';
+          method = 'crate_assisted_climb';
+          crateUsed = reachableCompat.id;
+          reasons = [];
+        } else {
+          // Check 2-crate stack if stackable & carryable crates exist in reached rooms
+          const stackables = movableCrates.filter(c =>
+            c.caps.canMove && (!c.homeRoomId || reachedRooms.has(c.homeRoomId)) && c.cfg.stackable && c.caps.canCarry && c.cfg.climbable && c.cfg.walkable
+          );
+          if (stackables.length >= 2) {
+            const h1 = stackables[0].cfg.height;
+            const h2 = h1 + stackables[1].cfg.height;
+            const step3 = plat.topY - (plat.hostFloorElev + h2);
+            if (h1 <= pm.climb.maxHeight && stackables[1].cfg.height <= pm.climb.maxHeight && step3 >= 0 && step3 <= pm.climb.maxHeight) {
+              status = 'crate_assisted_climb';
+              method = 'stacked_crate_climb';
+              crateUsed = `${stackables[0].id}+${stackables[1].id}`;
+              reasons = [];
+            }
+          }
+        }
+      } else if (pm.climb.enabled && !pm.climb.allowChained) {
+        reasons.push('chained-climb-disabled');
+      }
+      platformAnalysis.push({
+        id: plat.id,
+        name: plat.obj.name || plat.id,
+        floorId: plat.obj.floorId,
+        hostRoomId: plat.hostRoomId,
+        deltaY: plat.deltaFromFloor,
+        targetTopY: Number(plat.topY.toFixed(3)),
+        headroomM: plat.directEval.headroomM,
+        status,
+        method,
+        crateUsed,
+        reasons,
+      });
+    }
+
+    // 9) Classify ALL rooms with crisp 4-way canonical reachability taxonomy
+    const hasCustomProximity = Array.isArray(data?.meta?.proximity) && data.meta.proximity.length > 0;
+    const roomStates = {};
+    const confirmedReachableRooms = [];
+    const potentiallyReachableRooms = [];
+    const trulyUnreachableRooms = [];
+    const capabilityOnlyRooms = [];
+    const requiresManualVerification = [];
+
+    for (const r of rooms) {
+      if (isVoidChasm(r)) {
+        roomStates[r.id] = {
+          reachability: 'void_chasm',
+          status: 'void_chasm',
+          mode: 'hazard_void',
+          reason: 'Non-playable abyss/chasm backdrop (atrium below 0m with wallHeight=0).',
+        };
+        continue;
+      }
+      const info = reachedRooms.get(r.id);
+      if (info) {
+        confirmedReachableRooms.push(r.id);
+        if (walkReachable.has(r.id)) {
+          roomStates[r.id] = { reachability: 'confirmed_reachable', status: 'walk_reachable', mode: info.mode, via: info.via };
+        } else {
+          roomStates[r.id] = {
+            reachability: 'confirmed_reachable',
+            status: info.mode === 'mechanism_unlock' ? 'mechanism_gated' : 'capability_reachable',
+            mode: info.mode,
+            via: info.via,
+          };
+          capabilityOnlyRooms.push({ roomId: r.id, mode: info.mode, via: info.via });
+        }
+      } else if (potentialReachableMap.has(r.id)) {
+        const pot = potentialReachableMap.get(r.id);
+        roomStates[r.id] = {
+          reachability: 'potentially_reachable',
+          status: 'potentially_reachable',
+          mode: null,
+          requiredCapability: pot.requiredCapability,
+          reason: `Not reachable under current capabilities (${pot.reason}); would become reachable if '${pot.requiredCapability}' is enabled.`,
+        };
+        potentiallyReachableRooms.push({ roomId: r.id, ...pot });
+        trulyUnreachableRooms.push(r.id);
+      } else if (budgetExceeded || hasCustomProximity || uncertainIntraRoomPaths.length > 0) {
+        const uReasons = uncertainIntraRoomPaths.slice(0, 3).map(u => `${u.roomId}(${u.actor}:${u.reason})`).join('; ');
+        roomStates[r.id] = {
+          reachability: 'manual_verification_required',
+          status: 'manual_verification_required',
+          mode: null,
+          reason: hasCustomProximity
+            ? 'Map declares custom meta.proximity / non-walkable ability mechanics not simulated by generic solver; verify manually.'
+            : (uncertainIntraRoomPaths.length > 0
+              ? `Intra-room path clearance is borderline and cannot be proven passable (${uReasons}); verify manually in 3D.`
+              : `State-space solver reached budget (${statesExplored} states / ${Date.now() - startTime}ms) without proving reachability; verify manually in 3D.`),
+        };
+        requiresManualVerification.push(r.id);
+      } else {
+        roomStates[r.id] = {
+          reachability: 'unreachable',
+          status: 'unreachable',
+          mode: null,
+          reason: 'Exhaustive state-space search proved no valid walk, stair, climb, jump, crate, mechanism, or teleport sequence reaches this room.',
+        };
+        trulyUnreachableRooms.push(r.id);
+      }
+    }
+
+    // 10) Return-Path & One-Way Drop Trap Detection (checks BOTH one-way drops AND doors closing behind player!)
+    const oneWayTraps = [];
+    const returnBlockedRooms = [];
+    for (const [rId, info] of reachedRooms.entries()) {
+      if (rId === startRoomId || goalRoomIds.has(rId)) continue;
+      if (isVoidChasm(roomById.get(rId))) continue;
+      // Bounded escape BFS from sampleState: can player return to startRoomId OR reach any goalRoomIds?
+      const escQ = [info.sampleState];
+      const escVisited = new Set([stateSignature(info.sampleState)]);
+      let escapes = false;
+      let escSteps = 0;
+      const maxEsc = 160;
+      while (escQ.length && escSteps < maxEsc) {
+        escSteps++;
+        const s = escQ.shift();
+        if (s.playerRoom === startRoomId || goalRoomIds.has(s.playerRoom)) {
+          escapes = true;
+          break;
+        }
+        const { nextStates } = expandState(s, { recordGlobal: false });
+        for (const item of nextStates) {
+          const sig = stateSignature(item.state);
+          if (!escVisited.has(sig)) {
+            escVisited.add(sig);
+            escQ.push(item.state);
+          }
+        }
+      }
+      if (!escapes && escSteps < maxEsc) {
+        const dropEdge = edges.find(e => e.to === rId && e.mode === 'one_way_drop');
+        if (dropEdge) {
+          oneWayTraps.push({ from: dropEdge.from, to: rId, deltaY: dropEdge.deltaY, reason: 'one-way-drop-no-escape' });
+        } else {
+          returnBlockedRooms.push({ roomId: rId, via: info.via, reason: 'return-path-blocked-after-entry' });
+        }
+      }
+    }
+
+    // 11) 6-Level Reachability & Authoritative Goal Validation + Independent Solution Trace Replay (P0-2!)
+    const regionReachability = {};
+    for (const r of rooms) {
+      if (isVoidChasm(r)) continue;
+      const g0 = getPlayerGrid(r.id, emptyGateSet);
+      const reachedRegs = reachedRegionsByRoom.has(r.id) ? [...reachedRegionsByRoom.get(r.id)].sort((a, b) => a - b) : [];
+      regionReachability[r.id] = {
+        reachedRegions: reachedRegs,
+        totalRegions: Math.max(1, g0.regionCount || 1),
+        fullyConnected: reachedRegs.length >= Math.max(1, g0.regionCount || 1),
+      };
+    }
+
+    const entityReachability = {};
+    for (const obj of objects) {
+      if (['floor-finish', 'floor-inlay', 'combat-space', 'roof'].includes(obj.kind)) continue;
+      const rt0 = resolveRuntimeObject(data, obj);
+      const rId = entityRoomId(obj.id);
+      const reached = reachedEntityIds.has(obj.id);
+      entityReachability[obj.id] = {
+        id: obj.id,
+        kind: obj.kind || 'object',
+        roomId: rId,
+        presentInitially: rt0.present,
+        reachable: reached,
+        status: reached ? 'confirmed_reachable' : (rId && !reachedRooms.has(rId) ? (roomStates[rId]?.reachability || 'unreachable') : 'unreachable'),
+      };
+    }
+
+    const interactionReachability = {};
+    for (const src of nonPlateSources.values()) {
+      const ok = reachedInteractionIds.has(src.id);
+      interactionReachability[src.id] = {
+        id: src.id,
+        kind: 'trigger',
+        roomId: src.roomId,
+        hostPlatformId: src.hostPlatformId,
+        reachable: ok,
+        status: ok ? 'confirmed_reachable' : (budgetExceeded ? 'manual_verification_required' : 'unreachable'),
+      };
+    }
+    for (const plate of activePlateList) {
+      const ok = reachedInteractionIds.has(plate.id);
+      interactionReachability[plate.id] = {
+        id: plate.id,
+        kind: 'pressure-plate',
+        roomId: plate.roomId,
+        hostPlatformId: plate.hostPlatformId,
+        reachable: ok,
+        status: ok ? 'confirmed_reachable' : (budgetExceeded ? 'manual_verification_required' : 'unreachable'),
+      };
+    }
+
+    // Evaluate each goal & replay its Solution Trace through independent shared-rule verifier!
+    const goalResults = [];
+    let combinedSolutionTrace = [];
+    let combinedTraceVerif = null;
+    for (const g of levelGoals) {
+      const done = completedGoals.get(g.id);
+      if (done) {
+        const tv = verifySolutionTrace(data, done.trace);
+        const verified = Boolean(tv.ok);
+        goalResults.push({
+          id: g.id,
+          kind: g.kind,
+          label: g.label,
+          required: g.required,
+          targetId: g.targetId,
+          roomId: g.roomId,
+          floorId: g.floorId,
+          point: g.point,
+          targetY: g.targetY,
+          status: verified ? 'confirmed_completable' : 'manual_verification_required',
+          verifiedByTrace: verified,
+          failureReason: verified ? null : `trace-verification-failed:${tv.failures.join('; ')}`,
+          solutionTrace: done.trace,
+          traceVerification: tv,
+        });
+        if (g.required && done.trace.length > combinedSolutionTrace.length) {
+          combinedSolutionTrace = done.trace;
+          combinedTraceVerif = tv;
+        }
+      } else {
+        const roomSt = g.roomId ? roomStates[g.roomId]?.reachability : null;
+        let status = 'unreachable';
+        let failureReason = 'goal-unreachable';
+        if (roomSt === 'potentially_reachable') {
+          status = 'potentially_completable';
+          failureReason = `goal-room-requires-disabled-capability:${roomStates[g.roomId]?.requiredCapability || 'jump'}`;
+        } else if (budgetExceeded || hasCustomProximity || uncertainIntraRoomPaths.length > 0) {
+          status = 'manual_verification_required';
+          failureReason = uncertainIntraRoomPaths.length > 0
+            ? `borderline-clearance:${uncertainIntraRoomPaths[0].reason}`
+            : (hasCustomProximity ? 'custom-proximity-rule' : 'solver-budget-exceeded');
+        } else if (g.roomId && reachedRooms.has(g.roomId)) {
+          if (g.targetId && objectById.has(g.targetId) && !resolveRuntimeObject(data, objectById.get(g.targetId)).present) {
+            failureReason = 'goal-state-absent-never-activated';
+          } else if (g.hostPlatformId) {
+            failureReason = `goal-on-unreachable-platform:${g.hostPlatformId}`;
+          } else {
+            failureReason = `goal-in-disconnected-room-region:${g.roomId}`;
+          }
+        } else if (g.roomId) {
+          failureReason = `goal-host-room-unreachable:${g.roomId}`;
+        }
+        goalResults.push({
+          id: g.id,
+          kind: g.kind,
+          label: g.label,
+          required: g.required,
+          targetId: g.targetId,
+          roomId: g.roomId,
+          floorId: g.floorId,
+          point: g.point,
+          targetY: g.targetY,
+          status,
+          verifiedByTrace: false,
+          failureReason,
+          solutionTrace: null,
+          traceVerification: null,
+        });
+      }
+    }
+
+    const reqGoalResults = goalResults.filter(g => g.required);
+    const verifiedReqCount = reqGoalResults.filter(g => g.status === 'confirmed_completable' && g.verifiedByTrace).length;
+    const unreachableReq = reqGoalResults.filter(g => g.status === 'unreachable');
+    const potentialReq = reqGoalResults.filter(g => g.status === 'potentially_completable');
+    const manualReq = reqGoalResults.filter(g => g.status === 'manual_verification_required');
+
+    const traceVerification = combinedTraceVerif || (combinedSolutionTrace.length > 0
+      ? verifySolutionTrace(data, combinedSolutionTrace)
+      : { ok: false, verifiedSteps: 0, totalSteps: 0, failedStep: null, failures: ['no-solution-trace'] });
+
+    let clearStatus = 'manual_verification_required';
+    let clearReason = 'No completion goal declared or derived for this map.';
+    if (reqGoalResults.length === 0) {
+      clearStatus = 'manual_verification_required';
+      clearReason = 'Map defines no extract/goal object or main route terminal; cannot certify full level completion.';
+    } else if (unreachableReq.length > 0) {
+      clearStatus = 'unclearable';
+      clearReason = `Required goal(s) unreachable: ${unreachableReq.map(g => `${g.id} (${g.failureReason})`).join('; ')}`;
+    } else if (potentialReq.length > 0) {
+      clearStatus = 'potentially_clearable';
+      clearReason = `Required goal(s) need disabled capability: ${potentialReq.map(g => `${g.id} (${g.failureReason})`).join('; ')}`;
+    } else if (manualReq.length > 0 || !traceVerification.ok) {
+      clearStatus = 'manual_verification_required';
+      clearReason = manualReq.length > 0
+        ? `Required goal(s) require manual verification: ${manualReq.map(g => `${g.id} (${g.failureReason})`).join('; ')}`
+        : `Solution trace replay failed: ${traceVerification.failures.join('; ')}`;
+    } else {
+      clearStatus = 'confirmed_clearable';
+      clearReason = `All ${verifiedReqCount}/${reqGoalResults.length} required goal(s) completed and independently verified by shared-rule trace replay (${traceVerification.verifiedSteps} steps).`;
+    }
+
+    const levelClearability = {
+      status: clearStatus,
+      fullGameplayVerified: clearStatus === 'confirmed_clearable' && traceVerification.ok === true,
+      verifiedGoals: verifiedReqCount,
+      totalRequiredGoals: reqGoalResults.length,
+      failedGoals: reqGoalResults.filter(g => g.status !== 'confirmed_completable').map(g => ({ id: g.id, status: g.status, reason: g.failureReason })),
+      solutionTrace: combinedSolutionTrace,
+      traceVerification,
+      reason: clearReason,
+    };
+
+    const goalValidation = {
+      goals: goalResults,
+      allRequiredCompleted: reqGoalResults.length > 0 && verifiedReqCount === reqGoalResults.length,
+      summary: clearReason,
+    };
+
+    return {
+      startRoomId,
+      elapsedMs: Date.now() - startTime,
+      statesExplored,
+      budgetExceeded,
+      playerCapabilities: {
+        climbEnabled: pm.climb.enabled,
+        climbMaxHeightM: pm.climb.maxHeight,
+        climbAllowChained: pm.climb.allowChained,
+        jumpEnabled: pm.jump.enabled,
+        jumpAllowRunJump: pm.jump.allowRunJump,
+        jumpAirControl: pm.jump.airControl,
+        horizontalSpeedModel: JUMP_HORIZONTAL_MODEL,
+        measuredJumpApexM: jumpMetrics.actualApexM,
+        measuredJumpMaxGapM: maxJumpGap,
+        measuredJumpRunGapM: jumpMetrics.effectiveGapRunM,
+      },
+      walkReachableRooms: [...walkReachable],
+      confirmedReachableRooms,
+      potentiallyReachableRooms,
+      capabilityOnlyRooms,
+      trulyUnreachableRooms,
+      requiresManualVerification,
+      oneWayTraps,
+      returnBlockedRooms,
+      outOfMetricsLinks,
+      crateTransportIssues,
+      uncertainIntraRoomPaths,
+      roomStates,
+      regionReachability,
+      entityReachability,
+      interactionReachability,
+      goalValidation,
+      levelClearability,
+      platforms: platformAnalysis,
+    };
+  }
+
+  // Dedicated Goal Validator entry point (returns 6-level reachability, goal validation, Solution Trace & Clearability verdict).
+  function validateLevelGoals(data, opts = {}) {
+    const dr = analyzeDynamicReachability(data, opts);
+    return {
+      startRoomId: dr.startRoomId,
+      elapsedMs: dr.elapsedMs,
+      statesExplored: dr.statesExplored,
+      budgetExceeded: dr.budgetExceeded,
+      levelClearability: dr.levelClearability,
+      goalValidation: dr.goalValidation,
+      roomStates: dr.roomStates,
+      regionReachability: dr.regionReachability,
+      entityReachability: dr.entityReachability,
+      interactionReachability: dr.interactionReachability,
+      solutionTrace: dr.levelClearability.solutionTrace,
+      traceVerification: dr.levelClearability.traceVerification,
+    };
+  }
+
+  // Modular Genre Profiles & Skill Router (shared by brain-entry.js, level-pipeline.js, manuals & regression tests).
+  const GENRE_PROFILES = {
+    arpg: {
+      id: 'arpg', label: 'ARPG / 动作角色扮演', manualPath: 'level-design/genres/arpg.md',
+      defaultPacing: 'sawtooth', defaultOpening: 'safe_teach', defaultCoverStyle: 'selective',
+      defaultBranchPayoffs: ['loot', 'shortcut', 'interaction'],
+      defaultCraft: ['combat-encounters', 'spatial-composition'],
+      keywords: /arpg|魂|类魂|动作|砍杀|boss|地牢|副本|souls|action[- ]?rpg|hack[- ]?and[- ]?slash|dungeon/i,
+    },
+    'fps-tps': {
+      id: 'fps-tps', label: 'FPS / TPS 射击与战术对战', manualPath: 'level-design/genres/fps-tps.md',
+      defaultPacing: 'sawtooth', defaultOpening: 'safe_teach', defaultCoverStyle: 'tactical_dense',
+      defaultBranchPayoffs: ['vantage', 'flank', 'loot'],
+      defaultCraft: ['combat-encounters', 'visual-guidance'],
+      keywords: /fps|tps|射击|枪战|掩体|pvp|竞技场|三线|爆破|shooter|arena|cover[- ]?shooter|3[- ]?lane/i,
+    },
+    'open-world': {
+      id: 'open-world', label: '开放世界 / 区域探索', manualPath: 'level-design/genres/open-world.md',
+      defaultPacing: 'freeform_poi', defaultOpening: 'vista_anchor', defaultCoverStyle: 'selective',
+      defaultBranchPayoffs: ['vista', 'lore', 'loot', 'shortcut'],
+      defaultCraft: ['visual-guidance', 'nonlinear-design'],
+      keywords: /开放世界|箱庭|大世界|地标|据点|poi|open[- ]?world|sandbox|overworld|wilderness/i,
+    },
+    stealth: {
+      id: 'stealth', label: '潜行渗透', manualPath: 'level-design/genres/stealth.md',
+      defaultPacing: 'tension_pockets', defaultOpening: 'observation_perch', defaultCoverStyle: 'tactical_dense',
+      defaultBranchPayoffs: ['flank', 'intel', 'shortcut', 'interaction'],
+      defaultCraft: ['nonlinear-design', 'player-psychology'],
+      keywords: /潜行|潜入|暗杀|视锥|巡逻|警报|渗透|stealth|infiltration|assassin|ghost|sneak/i,
+    },
+    horror: {
+      id: 'horror', label: '恐怖 / 生存恐怖', manualPath: 'level-design/genres/horror.md',
+      defaultPacing: 'dread_and_spike', defaultOpening: 'cold_open', defaultCoverStyle: 'minimal',
+      defaultBranchPayoffs: ['lore', 'shortcut', 'loot', 'safety'],
+      defaultCraft: ['player-psychology', 'environmental-storytelling'],
+      keywords: /恐怖|惊悚|生存恐怖|压抑|逃生|追逐|恐怖医院|horror|survival[- ]?horror|dread|claustrophob/i,
+    },
+    puzzle: {
+      id: 'puzzle', label: '解谜与机关空间', manualPath: 'level-design/genres/puzzle.md',
+      defaultPacing: 'teaching_escalation', defaultOpening: 'safe_teach', defaultCoverStyle: 'none',
+      defaultBranchPayoffs: ['interaction', 'shortcut', 'lore'],
+      defaultCraft: ['onboarding-and-teaching', 'spatial-composition'],
+      keywords: /解谜|机关|谜题|推箱|踏板|光束|信号|puzzle|mechanism|riddle|contraption|portal/i,
+    },
+    metroidvania: {
+      id: 'metroidvania', label: '银河恶魔城 / 能力门控回环', manualPath: 'level-design/genres/metroidvania.md',
+      defaultPacing: 'loop_and_gate', defaultOpening: 'teaser_loop', defaultCoverStyle: 'selective',
+      defaultBranchPayoffs: ['shortcut', 'ability_gate', 'loot', 'lore'],
+      defaultCraft: ['nonlinear-design', 'onboarding-and-teaching'],
+      keywords: /银河|恶魔城|回环|捷径|能力锁|回溯|metroidvania|interconnected|backtrack|ability[- ]?gate/i,
+    },
+    extraction: {
+      id: 'extraction', label: '搜打撤 / PvPvE 撤离', manualPath: 'level-design/genres/extraction.md',
+      defaultPacing: 'risk_gradient', defaultOpening: 'hot_or_quiet_drop', defaultCoverStyle: 'tactical_dense',
+      defaultBranchPayoffs: ['loot', 'extract', 'flank', 'intel'],
+      defaultCraft: ['risk-reward', 'nonlinear-design'],
+      keywords: /搜打撤|撤离|逃离|塔科夫|暗区|战利品|extraction|tarkov|pv?pve|exfil|loot[- ]?and[- ]?extract/i,
+    },
+    'narrative-exploration': {
+      id: 'narrative-exploration', label: '叙事探索 / 步行模拟 / 氛围冒险', manualPath: 'level-design/genres/narrative-exploration.md',
+      defaultPacing: 'emotional_arc', defaultOpening: 'atmosphere_hook', defaultCoverStyle: 'none',
+      defaultBranchPayoffs: ['vista', 'lore', 'story_beat'],
+      defaultCraft: ['environmental-storytelling', 'spatial-composition'],
+      keywords: /叙事|步行模拟|剧情|探索|氛围|观景|沉浸|无战斗|narrative|walking[- ]?sim|story|exploration|atmospheric|zero[- ]?combat/i,
+    },
+  };
+
+  const CRAFT_MODULES = {
+    'spatial-composition': { path: 'level-design/craft/spatial-composition.md', keywords: /构图|尺度|压缩|释放|竖向|挑空|多层|中庭|architecture|composition|scale|vertical|compression/i },
+    'visual-guidance': { path: 'level-design/craft/visual-guidance.md', keywords: /引导|地标|视线|迷路|affordance|sightline|landmark|guidance|leading[- ]?line|weenie/i },
+    'combat-encounters': { path: 'level-design/craft/combat-encounters.md', keywords: /战斗|遭遇|交火|掩体|波次|boss|刷怪|combat|encounter|arena|cover|wave|flank/i },
+    'player-psychology': { path: 'level-design/craft/player-psychology.md', keywords: /心理|恐惧|焦虑|好奇|疲劳|认知|情绪|psychology|fear|dread|cognitive|tension|emotion/i },
+    'environmental-storytelling': { path: 'level-design/craft/environmental-storytelling.md', keywords: /叙事|环境叙事|氛围|线索|世界观|storytelling|environmental|lore|narrative|diegetic/i },
+    'quest-and-pacing': { path: 'level-design/craft/quest-and-pacing.md', keywords: /节奏|任务|流程|高潮|喘息|冷开场|pacing|quest|mission|climax|breather|cold[- ]?open/i },
+    'onboarding-and-teaching': { path: 'level-design/craft/onboarding-and-teaching.md', keywords: /教学|新手|引导机制|四步|onboarding|teaching|tutorial|introduce|learn/i },
+    'risk-reward': { path: 'level-design/craft/risk-reward.md', keywords: /风险|收益|回报|经济|战利品|支线|撤离|risk|reward|loot|economy|payoff|extract/i },
+    'nonlinear-design': { path: 'level-design/craft/nonlinear-design.md', keywords: /非线性|回环|多路线|捷径|网状|箱庭|沙盒|nonlinear|loop|shortcut|hub|multi[- ]?path|sandbox/i },
+  };
+
+  // Weighted genre detector (fixes regex-order bug where "horror puzzle with boss" was misclassified as ARPG).
+  const GENRE_SCORE_RULES = {
+    horror: { strong: /恐怖|惊悚|生存恐怖|恐怖医院|horror|survival[- ]?horror|dread|claustrophob/gi, medium: /压抑|逃生|追逐|stalker|sanity/gi },
+    puzzle: { strong: /解谜|谜题|推箱|压板|踏板|机关谜题|puzzle|sokoban|riddle|contraption|portal/gi, medium: /机关|光束|信号|switch|pressure[- ]?plate|crate/gi },
+    stealth: { strong: /潜行|潜入|暗杀|视锥|渗透|stealth|infiltration|assassin|sneak/gi, medium: /巡逻|警报|哨兵|patrol|guard|vision[- ]?cone/gi },
+    extraction: { strong: /搜打撤|撤离|塔科夫|暗区|extraction|tarkov|pv?pve|exfil/gi, medium: /战利品|loot[- ]?and[- ]?extract/gi },
+    metroidvania: { strong: /银河恶魔城|银河|恶魔城|能力门控|能力锁|metroidvania|ability[- ]?gate/gi, medium: /回环|回溯|捷径|interconnected|backtrack/gi },
+    'narrative-exploration': { strong: /叙事探索|步行模拟|walking[- ]?sim|narrative[- ]?exploration|zero[- ]?combat|无战斗/gi, medium: /叙事|剧情|氛围|观景|沉浸|atmospheric|story/gi },
+    'open-world': { strong: /开放世界|箱庭|大世界|open[- ]?world|overworld/gi, medium: /地标|据点|poi|sandbox|wilderness/gi },
+    'fps-tps': { strong: /fps|tps|射击|枪战|爆破|三线|cover[- ]?shooter|3[- ]?lane/gi, medium: /掩体|pvp|竞技场|shooter|arena/gi },
+    arpg: { strong: /arpg|类魂|魂系|action[- ]?rpg|hack[- ]?and[- ]?slash|souls[- ]?like/gi, medium: /动作|砍杀|地牢|副本|dungeon/gi, weak: /boss/gi },
+  };
+
+  const NEUTRAL_DESIGN_PROFILE = {
+    id: 'general',
+    label: '通用建筑与空间白盒 / General Spatial',
+    manualPath: null,
+    defaultPacing: 'freeform',
+    defaultOpening: 'safe_teach',
+    defaultCoverStyle: 'none',
+    defaultBranchPayoffs: ['vista', 'shortcut', 'interaction', 'lore'],
+    defaultCraft: [],
+  };
+
+  // Explicit genre detector: returns a GENRE_PROFILES key ONLY when explicitly stated or matched by rules;
+  // returns null when no game genre is present (never forces fallback to ARPG on pure architecture/edits).
+  function detectExplicitGenreId(textOrId) {
+    const raw = String(textOrId || '').trim().toLowerCase();
+    if (!raw || raw === 'general' || raw === 'unspecified') return null;
+    if (GENRE_PROFILES[raw]) return raw;
+    let bestId = null;
+    let bestScore = 0;
+    for (const [id, rules] of Object.entries(GENRE_SCORE_RULES)) {
+      const sCount = (raw.match(rules.strong) || []).length;
+      const mCount = (raw.match(rules.medium) || []).length;
+      const wCount = rules.weak ? (raw.match(rules.weak) || []).length : 0;
+      const score = sCount * 5 + mCount * 2 + wCount * 1;
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = id;
+      }
+    }
+    if (bestId && bestScore > 0) return bestId;
+    for (const profile of Object.values(GENRE_PROFILES)) {
+      if (profile.keywords.test(raw)) return profile.id;
+    }
+    return null;
+  }
+
+  function detectGenreId(textOrId, { allowFallback = true } = {}) {
+    const explicit = detectExplicitGenreId(textOrId);
+    if (explicit) return explicit;
+    return allowFallback ? 'arpg' : null;
+  }
+
+  function detectSecondaryGenres(text, primaryGenre) {
+    const raw = String(text || '').trim().toLowerCase();
+    if (!raw) return [];
+    const hits = [];
+    for (const [id, rules] of Object.entries(GENRE_SCORE_RULES)) {
+      if (id === primaryGenre) continue;
+      const sCount = (raw.match(rules.strong) || []).length;
+      const mCount = (raw.match(rules.medium) || []).length;
+      const score = sCount * 5 + mCount * 2;
+      if (score >= 4) hits.push({ id, score });
+    }
+    hits.sort((a, b) => b.score - a.score);
+    return hits.slice(0, 2).map(h => h.id);
+  }
+
+  function normalizeDesignIntent(raw = {}, fallbackBrief = '') {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const briefText = [src.genre, src.subgenre, ...(Array.isArray(src.secondaryGenres) ? src.secondaryGenres : []), src.goal, src.coreLoop, src.pacingProfile, src.openingStyle, ...(Array.isArray(src.targetEmotions) ? src.targetEmotions : []), fallbackBrief].filter(Boolean).join(' ');
+    const explicitGenre = detectExplicitGenreId(src.genre || briefText);
+    const genre = explicitGenre || NEUTRAL_DESIGN_PROFILE.id;
+    const genreDetected = Boolean(explicitGenre);
+    const secondaryGenres = Array.isArray(src.secondaryGenres) && src.secondaryGenres.length
+      ? src.secondaryGenres.map(g => detectExplicitGenreId(g)).filter(g => g && g !== genre)
+      : (genreDetected ? detectSecondaryGenres(briefText, genre) : []);
+    const profile = (explicitGenre && GENRE_PROFILES[explicitGenre]) || NEUTRAL_DESIGN_PROFILE;
+
+    let openingStyle = src.openingStyle || profile.defaultOpening;
+    if (!src.openingStyle && /冷开场|开局高潮|开门杀|开局交火|落地刚枪|hot[- ]?drop|cold[- ]?open|in[- ]?medias[- ]?res|ambush[- ]?start/i.test(briefText)) {
+      openingStyle = 'cold_open';
+    }
+    let pacingProfile = src.pacingProfile || profile.defaultPacing;
+    if (!src.pacingProfile && /开局高潮|前置高潮|front[- ]?loaded|in[- ]?medias[- ]?res/i.test(briefText)) {
+      pacingProfile = 'front_loaded';
+    } else if (!src.pacingProfile && /持续压迫|全程高压|flat[- ]?dread|relentless|boss[- ]?rush|波次竞技/i.test(briefText)) {
+      pacingProfile = 'flat_dread';
+    } else if (!src.pacingProfile && /对称|pvp|竞技场|symmetric/i.test(briefText)) {
+      pacingProfile = 'symmetric_pvp';
+    }
+    let combatCoverStyle = src.combatCoverStyle || profile.defaultCoverStyle;
+    if (!src.combatCoverStyle && /空旷|无掩体|纯闪避|弹幕|bullet[- ]?hell|open[- ]?duel|no[- ]?cover/i.test(briefText)) {
+      combatCoverStyle = 'minimal';
+    }
+    const combatFocus = src.combatFocus || (['general', 'narrative-exploration', 'puzzle'].includes(genre) ? 'none_or_light' : 'primary');
+    const branchPayoffTypes = Array.isArray(src.branchPayoffTypes) && src.branchPayoffTypes.length
+      ? src.branchPayoffTypes
+      : profile.defaultBranchPayoffs;
+    const acceptedHeuristics = Array.isArray(src.acceptedHeuristics)
+      ? src.acceptedHeuristics.filter(item => item && typeof item.code === 'string' && item.code.trim()).map(item => ({
+          code: item.code.trim(),
+          rationale: String(item.rationale || 'Intentional creative override').trim(),
+        }))
+      : [];
+    const appliedSkills = Array.isArray(src.appliedSkills)
+      ? src.appliedSkills.filter(item => item && typeof item.skillId === 'string' && item.skillId.trim()).map(item => ({
+          skillId: item.skillId.trim(),
+          file: item.file ? String(item.file).trim() : null,
+          section: item.section ? String(item.section).trim() : null,
+          influence: String(item.influence || '').trim(),
+        }))
+      : [];
+
+    return {
+      schemaVersion: 2,
+      genre,
+      genreDetected,
+      genreLabel: profile.label,
+      secondaryGenres,
+      subgenre: src.subgenre || null,
+      goal: src.goal || String(fallbackBrief || '').trim() || `${profile.label} whitebox level`,
+      playerCapabilities: Array.isArray(src.playerCapabilities) && src.playerCapabilities.length
+        ? src.playerCapabilities
+        : ['walk', 'sprint', 'interact_F', 'climb'],
+      coreMechanics: Array.isArray(src.coreMechanics) ? src.coreMechanics : [],
+      supportingMechanics: Array.isArray(src.supportingMechanics) ? src.supportingMechanics : [],
+      targetEngine: src.targetEngine || null,
+      coreLoop: src.coreLoop || null,
+      targetEmotions: Array.isArray(src.targetEmotions) ? src.targetEmotions : [],
+      topology: src.topology || null,
+      pacingProfile,
+      openingStyle,
+      combatFocus,
+      combatCoverStyle,
+      branchPayoffTypes,
+      keyConstraints: Array.isArray(src.keyConstraints) ? src.keyConstraints : [],
+      creativeOverrides: Array.isArray(src.creativeOverrides) ? src.creativeOverrides : [],
+      acceptedHeuristics,
+      appliedSkills,
+    };
+  }
+
+  // Upstream Awesome Gamedev Agent Skills semantic mapping hints (LLM semantic tags take priority; keywords are secondary).
+  const UPSTREAM_SEMANTIC_RULES = [
+    // Core disciplines (all 15 disciplines covered)
+    { id: 'level-design', always: true, reason: 'Core engine-neutral level design, measured metrics, pacing, gating & playtest-by-proxy' },
+    { id: 'puzzle', test: /解谜|推箱|压板|踏板|机关|权限|双因子|门禁|sokoban|puzzle|crate|plate|switch|mechanism|lock|keycard|access/i, reason: 'Discrete puzzle state resolution, deadlock avoidance, undo/reset & solver thinking' },
+    { id: 'platformer', test: /跳跃|攀爬|平台|跑酷|二段跳|土狼|缓冲|梯子|外立面|jump|climb|mantle|platformer|coyote|ledge|gap|ladder/i, reason: 'Fixed-tick jump arc tuning, coyote time, jump buffer & measured gap reach (adapt 2D->3D)' },
+    { id: 'physics-tuning', test: /物理|箱子|推动|搬运|堆叠|重量|重力|穿模|碰撞|physics|crate|push|carry|stack|weight|gravity|collision|tunnel/i, reason: 'Fixed timestep stability, tunnelling prevention, mass/weight & stack stability' },
+    { id: 'input-systems', test: /按键|交互|输入|缓冲|手柄|键位|input|keybind|buffer|interact|carry|grab|rebind/i, reason: 'Action-mapped inputs, conflict-free keybinds, input buffering & responsiveness' },
+    { id: 'game-ai', test: /潜行|巡逻|警报|视线|敌人|保安|守卫|追逐|寻路|暗杀|ai|stealth|patrol|alert|sight|chase|pathfind|npc|enemy|guard/i, reason: 'Enemy patrol, vision cones, alert states, pathfinding & tactical AI behavior' },
+    { id: 'ai-behavior-trees-utility-ai', test: /行为树|效用|ai架构|boss阶段|多阶段|联防|小队|behavior[- ]?tree|utility[- ]?ai|state[- ]?tree|boss|squad/i, reason: 'Structured Behavior Trees / Utility AI for multi-phase bosses and squad tactics' },
+    { id: 'camera-systems', test: /镜头|视角|框景|俯视|第一人称|第三人称|中庭|挑空|观察|camera|fov|framing|overlook|vista/i, reason: 'Camera framing, sightline composition & first/third-person spatial readability' },
+    { id: 'game-feel', test: /手感|反馈|打击感|震撼|提示|前兆|feel|juice|feedback|telegraph/i, reason: 'Telegraphing, tactile feedback & action responsiveness' },
+    { id: 'dialogue-systems', test: /对话|叙事|剧情|任务线|播报|线索|dialogue|narrative|story|branching/i, reason: 'Interactive narrative triggers, dialogue pacing & environmental beats' },
+    { id: 'procedural-gen', test: /程序化|随机生成|pcg|procedural|generator/i, reason: 'Procedural generation boundaries vs authored pacing beats' },
+    { id: 'game-ui-ux', test: /ui|hud|提示|引导|新手|可读性|标识|导视|ux|onboarding|prompt|signpost/i, reason: 'Diegetic prompts, HUD clarity & cognitive load management' },
+    { id: 'audio-design', test: /声音|音效|听觉|脚步声|声源|警报声|混音|audio|sound|footstep|acoustic|ambience|sfx/i, reason: 'Spatial audio cues, sound-based stealth telegraphing & ambience layering' },
+    { id: 'save-systems', test: /存档|检查点|进度|回溯|checkpoint|save[- ]?system|persistence|autosave/i, reason: 'Checkpoint placement, state persistence & fail-forward recovery design' },
+    { id: 'performance-optimization', test: /性能|帧率|遮挡剔除|合批|优化|大地图|fps[- ]?drop|performance|occlusion|culling|lod|draw[- ]?call/i, reason: 'Occlusion portals, room zoning & geometry budget optimization for large spaces' },
+    { id: 'shader-programming', test: /材质|着色器|光照|雾效|轮廓|shader|glsl|hlsl|lighting|fog|rim|outline/i, reason: 'Readable surface shaders, lighting contrast & material silhouettes' },
+    { id: 'create-game-assets', test: /白盒转正式|美术|资产|模块化|套件|asset|modular[- ]?kit|trim[- ]?sheet|prop/i, reason: 'Modular architectural kit metrics & asset handoff consistency' },
+    // Genre skills (all 9 upstream genres covered)
+    { id: 'fps-shooter', test: /fps|tps|射击|枪战|掩体|爆破|三线|shooter|gunplay|cover|sightline/i, reason: 'Shooter sightlines, cover cadence, weapon ranges & lane geometry' },
+    { id: 'rpg', test: /rpg|arpg|任务|剧情|职业|成长|战利品|地下城|副本|quest|loot|dungeon/i, reason: 'Quest structure, encounter scaling & progression pacing' },
+    { id: 'roguelike', test: /肉鸽|随机|地牢|波次|房间模板|roguelike|roguelite|procedural[- ]?room/i, reason: 'Room templates, run escalation & risk-reward room choice' },
+    { id: 'survival-crafting', test: /生存|搜打撤|资源|匮乏|逃生|撤离|survival|scavenge|extraction|resource|exfil/i, reason: 'Resource scarcity loops, safe zones & high-stakes extraction curves' },
+    { id: 'tower-defense', test: /塔防|路线防守|波次路径|防线|tower[- ]?defense|lane[- ]?maze|chokepoint[- ]?defense/i, reason: 'Lane routing, maze chokepoint geometry & wave escalation pacing' },
+    { id: 'card-game', test: /卡牌|构筑|回合策略|card[- ]?game|deckbuild/i, reason: 'Decision-space economy & tactical encounter structure' },
+    { id: 'visual-novel', test: /视觉小说|分支剧情|文字冒险|visual[- ]?novel|choice[- ]?driven/i, reason: 'Branching narrative states, choice consequences & beat pacing' },
+    // Workflow skills
+    { id: 'game-docs', test: /文档|策划案|gdd|设计说明|方案书|design[- ]?doc|spec[- ]?sheet/i, reason: 'Concise one-page GDD & level beat documentation structure' },
+    { id: 'prototype-fast', test: /原型|灰盒|快速验证|最小可玩|mvp|prototype|greybox|whitebox|blockout/i, reason: 'Fast playable greybox validation loops & cutting scope to core fun' },
+    { id: 'game-jam', test: /game[- ]?jam|极限开发|短周期|48小时/i, reason: 'Tight-scope level prototyping under deadline constraints' },
+    // Engine handoff skills (specific sub-topics listed BEFORE generic engine defaults; specific:true only activates when test matches)
+    { id: 'unity-csharp-scripting', engine: 'unity', specific: true, test: /unity.*(?:c#|script|脚本|逻辑|交互)|(?:c#|脚本).*unity/i, reason: 'Unity C# gameplay scripts to restore exported whitebox triggers & state links' },
+    { id: 'unity-scriptableobjects', engine: 'unity', specific: true, test: /unity.*(?:data|config|scriptable|数据|配置)/i, reason: 'Data-driven ScriptableObject setup for level triggers & enemy configs' },
+    { id: 'unity-animation', engine: 'unity', specific: true, test: /unity.*(?:anim|动画|门动画)/i, reason: 'Animator setup for sliding doors, switches & character traversal' },
+    { id: 'unity-physics', engine: 'unity', test: /unity/i, reason: 'Unity Collider/Rigidbody/Trigger binding for exported whitebox' },
+    { id: 'unity-navmesh', engine: 'unity', test: /unity/i, reason: 'Unity NavMesh baking & obstacle carving for exported doors/crates' },
+    { id: 'unity-input-system', engine: 'unity', test: /unity/i, reason: 'Unity Input System bindings for F/E/G/Space controls' },
+    { id: 'unreal-cpp-gameplay', engine: 'unreal', specific: true, test: /(?:unreal|\bue\b|ue5).*(?:c\+\+|cpp|代码)/i, reason: 'UE5 C++ gameplay actor architecture for custom level mechanics' },
+    { id: 'unreal-enhanced-input', engine: 'unreal', specific: true, test: /(?:unreal|\bue\b|ue5).*(?:input|输入|按键)/i, reason: 'UE5 Enhanced Input mapping for stealth, climb & interaction verbs' },
+    { id: 'unreal-blueprints', engine: 'unreal', test: /unreal|\bue\b|ue5/i, reason: 'Unreal Blueprint event/trigger restoration for exported whitebox' },
+    { id: 'unreal-behavior-trees', engine: 'unreal', test: /unreal|\bue\b|ue5/i, reason: 'Unreal AI Behavior Tree & EQS setup for patrols & alerts' },
+    { id: 'godot-signals-groups', engine: 'godot', specific: true, test: /godot.*(?:signal|trigger|信号|事件)/i, reason: 'Godot typed signals & groups for wiring switches, plates & doors' },
+    { id: 'godot-nodes-scenes', engine: 'godot', specific: true, test: /godot.*(?:scene|node|场景|节点)/i, reason: 'Godot reusable scene composition for modular whitebox rooms & doors' },
+    { id: 'godot-3d-essentials', engine: 'godot', test: /godot/i, reason: 'Godot 3D CSG/StaticBody/CharacterBody whitebox workflow' },
+    { id: 'godot-physics', engine: 'godot', test: /godot/i, reason: 'Godot 3D CharacterBody3D/RigidBody3D & fixed physics tick' },
+    { id: 'threejs-materials-lighting', engine: 'threejs', specific: true, test: /(?:three\.?js|webgl).*(?:light|mat|材质|光照)/i, reason: 'Three.js PBR materials & readable greybox lighting setup' },
+    { id: 'threejs-gltf-loading', engine: 'threejs', test: /three\.?js|webgl|glb.*加载/i, reason: 'Loading exported whitebox .glb into Three.js scenes with proper lighting' },
+    { id: 'threejs-scene-setup', engine: 'threejs', test: /three\.?js|webgl/i, reason: 'Three.js 3D scene camera, lighting & interactive loop setup' },
+    { id: 'roblox-physics', engine: 'roblox', test: /roblox/i, reason: 'Roblox 3D spatial queries, assemblies & character traversal' },
+    { id: 'roblox-studio-workflow', engine: 'roblox', test: /roblox/i, reason: 'Roblox Studio / Rojo level assembly workflow' },
+  ];
+
+  // Multi-facet Agent-First Skill Router:
+  // Uses structured semanticClassification supplied by the active Agent's own reasoning (zero extra LLM calls).
+  // When absent, falls back transparently to a rule-based weighted keyword matcher (explicitly labeled
+  // 'heuristic_keyword_fallback'—never misrepresented as an independent LLM classifier).
+  const ARCHITECTURE_SECTIONS = {
+    spatial: ['craft/spatial-composition.md', 'Circulation and thresholds'],
+    ontology: ['references/architectural-grammar.md', 'Spatial ontology'],
+    walls: ['references/architectural-grammar.md', 'Walls and boundaries'],
+    openings: ['references/architectural-grammar.md', 'Doors and windows'],
+    roof: ['references/architectural-grammar.md', 'Roofs and floors'],
+    vertical: ['references/architectural-grammar.md', 'Vertical relationships and scale'],
+    worship: ['references/building-types.md', 'Worship'],
+    offices: ['references/building-types.md', 'Offices and light wells'],
+    atria: ['references/building-types.md', 'Atria and galleries'],
+    industry: ['references/building-types.md', 'Industry and research'],
+    healthcare: ['references/building-types.md', 'Healthcare'],
+    public: ['references/building-types.md', 'Public interiors and plazas'],
+    wholeReview: ['references/architectural-validation.md', 'Whole-building review'],
+    enclosureReview: ['references/architectural-validation.md', 'Roof and enclosure review'],
+    openingReview: ['references/architectural-validation.md', 'Opening review'],
+    fields: ['references/spec-and-patch.md', '4b. Architecture:'],
+  };
+
+  // Unified task-scope & architectural-facet classifier shared by routeArchitectureSections and routeSkillsSemantic.
+  // Scopes: 'property_edit' | 'component_edit' | 'local_mechanism_edit' | 'full_level_design' | 'full_review'
+  function classifyTaskScope(req = {}, stage = 'plan', sc = null) {
+    const normalize = value => typeof value === 'string' ? value.slice(0, 8000).toLowerCase().replace(/[_-]+/g, ' ') : '';
+    const brief = normalize(req.brief || req.designGoal || req.goal);
+    const focus = (Array.isArray(sc?.focusAreas) ? sc.focusAreas : []).slice(0, 64).map(normalize).join(' ');
+    const combined = `${brief} ${focus}`.trim();
+    const facetRules = {
+      walls: /墙高|墙体|墙壁|矮墙|隔墙|围墙|墙面|墙|栏杆|围合边界|wallheight|edgeoverrides|openedges|\bwalls?\b|\bboundar(?:y|ies)\b|\bparapets?\b|\brailings?\b/,
+      openings: /门窗|窗户|窗洞|窗台|窗楣|窗宽|窗高|单窗|一扇窗|开窗|加窗|改窗|门洞|门扇|门高|门宽|门口|\bdoors?\b|\bwindows?\b|\bopenings?\b|\bfenestration\b/,
+      roof: /屋顶|房顶|顶棚|室内顶|顶部结构|房间顶部|顶盖|天花板|吊顶|屋面|封顶|楼板|roofcoverage|ceilingheight|\broofs?\b|\bceilings?\b|\bslabs?\b|\broofing\b|\boverhead (?:structure|cover|enclosure)\b/,
+      vertical: /多层|跨层|竖向|层间|挑空|层高|高差|剖面|楼梯布局|楼梯组织|\bvertical\b|\bmulti (?:storey|story|floor|level)\b|\bmezzanines?\b|\bsectional\b|\bfloor heights?\b/,
+      spatial: /动线|流线|空间组织|空间布局|空间感|空间结构|平面布局|楼层布局|多层布局|空间构成|过渡空间|室内外过渡|室内外衔接|门廊|出入口组织|视线通廊|连廊|\bcirculation\b|\bspatial\b|\broom layout\b|\bfloor plan\b|\bthresholds?\b|\bporch(?:es)?\b|\bvestibules?\b|\bindoor outdoor transition\b/,
+      ontology: /空间本体|空间类型|室内外|半开放|spacetype|\bontology\b|\bspace types?\b|\bindoor outdoor\b/,
+    };
+    const typeRules = {
+      worship: /教堂|礼拜堂|圣堂|神庙|寺庙|\bworship\b|\bchurch\b|\bcathedral\b|\bchapel\b|\btemple\b|\bbasilica\b/,
+      offices: /办公|写字楼|总部|大楼|大厦|企业|会议室|\boffices?\b|\bworkplaces?\b|\bheadquarters?\b|\bcorporate\b|\bhq\b/,
+      industry: /工厂|工业|厂房|仓库|装卸区|装卸台|研究所|实验室|科研|车间|机房|地堡|\bindustry\b|\bindustrial\b|\bfactor(?:y|ies)\b|\bwarehouses?\b|\bloading docks?\b|\bresearch\b|\blaborator(?:y|ies)\b|\bfacilit(?:y|ies)\b|\bserver room\b/,
+      healthcare: /医院|医疗|诊所|病房|\bhealthcare\b|\bhospitals?\b|\bclinics?\b/,
+      atria: /中庭|天井|光井|回廊|画廊|展廊|美术馆|博物馆|\batri(?:um|a)\b|\blight wells?\b|\bgaller(?:y|ies)\b|\bmuseums?\b/,
+      public: /公共大厅|公共建筑|公共室内|门厅|大堂|图书馆|广场|车站|会展|商场|航站楼|展馆|\bpublic interiors?\b|\bplazas?\b|\blobb(?:y|ies)\b|\blibrar(?:y|ies)\b|\bcivic buildings?\b|\bpublic halls?\b|\bterminals?\b|\bconcourses?\b/,
+    };
+    const match = (rules, text) => Object.keys(rules).filter(key => rules[key].test(text));
+    const briefWithoutGameplayWindows = brief.replace(/\b(?:timing|attack|dodge|parry|input|damage|spawn|invulnerability|skill|combo|hit) windows?\b/g, '');
+    const semanticFacets = match(facetRules, focus);
+    let facets = semanticFacets.length ? semanticFacets : match(facetRules, briefWithoutGameplayWindows);
+    const specificWallWork = /墙高|墙(?:体)?的?(?:高度|厚度|长度|类型)|矮墙|围墙|栏杆|wallheight|edgeoverrides|openedges|\bwall (?:height|thickness|material|length|type)\b|\b(?:raise|lower|remove|replace) (?:the |a )?walls?\b/.test(brief);
+    if (facets.includes('openings') && facets.includes('walls') && facetRules.openings.test(briefWithoutGameplayWindows) && facetRules.walls.test(brief) && !specificWallWork) {
+      facets = facets.filter(facet => facet !== 'walls');
+    }
+    const semanticTypes = match(typeRules, focus);
+    const types = semanticTypes.length ? semanticTypes : match(typeRules, brief);
+    const isReview = ['review', 'critic'].includes(stage) || /检查|审查|核查|复核|评审|\b(?:review|audit|inspect|verify|check|critique)\b/.test(brief);
+    const creationStage = stage === 'plan' || stage === 'build';
+    const newCue = /新建|创建|生成|新做|重做|重构|从零|设计(?:一座|一栋|一间|一个|一套|一张|关卡|地图|建筑)?|\b(?:create|generate|build|design|redesign|overhaul)\s+(?:a|an|new|the)\b|\bdesign\s+(?:a|an)\b/.test(brief);
+    const editCue = /修改|调整|修复|删除|删掉|添加|增加|加一|加个|补上|补个|改成|改为|改高|改低|改宽|改窄|调快|调慢|调高|调低|加高|降低|增高|挪动|移动|加窗|补窗|换个|换一|\b(?:change|adjust|edit|raise|lower|replace|patch|fix|modify|resize|add|remove|tweak|tune|set|move|update)\b/.test(brief);
+    const layoutOverhaulCue = /整栋|整座|整图|全图|整个建筑|整体建筑|空间布局|平面布局|楼层布局|多层布局|动线|流线|重构|改造|大改|升级|\b(?:whole building|entire building|floor plan|room layout|spatial layout|circulation|overhaul|redesign)\b/.test(combined);
+    const isNew = creationStage && !isReview && (newCue || !editCue);
+    const broadArchitecture = /建筑|室内|室外|围合|\barchitecture\b|\bbuildings?\b|\benclosure\b|\binteriors?\b/.test(combined) || types.length > 0;
+    const gameplayFocus = /敌人|守卫|保安|怪物|触发器|触发规则|压板|踏板|推箱|箱子|机关|门禁|战斗|伤害|技能|巡逻|移动速度|警报|视锥|\b(?:enem(?:y|ies)|guards?|npcs?|triggers?|events?|combat|damage|skills?|patrol|pressure plates?|crates?|puzzle mechanics|gameplay)\b/.test(combined);
+    const singlePropertyCue = /速度|移速|巡逻速度|血量|生命值|伤害|视角|视野角度|视野距离|视距|延迟|冷却|重量|半径|步高|重力|名字|名称|标题|颜色|朝向|\b(?:speed|hp|health|damage|angle|range|delay|weight|radius|gravity|name|title|color|facing)\b/.test(brief);
+    const architectureReview = /建筑(?:合理性|审查|结构|构造|空间|布局)|\b(?:architectural review|architecture review|whole building review|building structure|spatial layout)\b/.test(combined);
+    const spatialEditCue = /布局|空间|动线|流线|楼层|多层|改造|重构|升级|\blayout\b|\bfloor plan\b|\bspatial\b|\bcirculation\b|\bredesign\b|\boverhaul\b/.test(combined);
+    const openingGeometry = /门洞|窗洞|窗户|一扇窗|单窗|门宽|窗宽|门高|窗高|窗台|门窗构造|开窗|加窗|改窗|安装窗|添加窗|\b(?:width|height|sill|geometry|fenestration|frame)\b|\b(?:add|insert|place|resize|widen|remove|replace|edit|modify|adjust) (?:a |an |the |this )?(?:doors?|windows?|openings?)\b/.test(brief);
+    const incidentalOpening = !semanticFacets.length && facets.length === 1 && facets[0] === 'openings' && !openingGeometry;
+    const wholeCue = /整栋|整座|整图|全图|整个建筑|整体建筑|建筑整体|\bwhole building\b|\bentire building\b|\bfull architecture\b|\bwhole map\b/.test(combined);
+    const whole = isReview && (wholeCue && (broadArchitecture || facets.length > 0) || broadArchitecture && !facets.length);
+    const narrowArchOnly = facets.length > 0 && facets.every(f => ['openings', 'walls', 'roof'].includes(f)) && !incidentalOpening && !layoutOverhaulCue && !wholeCue;
+
+    let taskScope = 'full_level_design';
+    if (isReview) {
+      if (whole || stage === 'critic' || wholeCue || (!narrowArchOnly && !singlePropertyCue && !editCue)) {
+        taskScope = 'full_review';
+      } else if (narrowArchOnly) {
+        taskScope = 'component_edit';
+      } else {
+        taskScope = singlePropertyCue ? 'property_edit' : 'local_mechanism_edit';
+      }
+    } else if ((editCue || stage === 'patch') && !newCue && !layoutOverhaulCue) {
+      if (narrowArchOnly) {
+        taskScope = 'component_edit';
+      } else if (singlePropertyCue && !facets.includes('spatial') && !facets.includes('vertical')) {
+        taskScope = 'property_edit';
+      } else if (gameplayFocus || stage === 'patch') {
+        taskScope = 'local_mechanism_edit';
+      } else if (facets.length > 0) {
+        taskScope = 'component_edit';
+      } else {
+        taskScope = 'property_edit';
+      }
+    } else {
+      taskScope = 'full_level_design';
+    }
+
+    return {
+      taskScope,
+      brief,
+      focus,
+      combined,
+      facets,
+      semanticFacets,
+      types,
+      semanticTypes,
+      isReview,
+      isNew,
+      newCue,
+      editCue,
+      layoutOverhaulCue,
+      broadArchitecture,
+      gameplayFocus,
+      singlePropertyCue,
+      architectureReview,
+      spatialEditCue,
+      incidentalOpening,
+      wholeCue,
+      whole,
+    };
+  }
+
+  function routeArchitectureSections(req, stage, sc, precomputedScope = null) {
+    const info = precomputedScope || classifyTaskScope(req, stage, sc);
+    const {
+      brief, focus, facets, types, semanticTypes,
+      isReview, isNew, broadArchitecture, gameplayFocus,
+      architectureReview, spatialEditCue, incidentalOpening, whole, taskScope,
+    } = info;
+    if (taskScope === 'property_edit') return [];
+    if (!isNew && gameplayFocus && !architectureReview && !(types.length > 0 && spatialEditCue) && (!facets.length || incidentalOpening)) return [];
+    if (!isNew && /\bnon architecture\b|\bno architecture\b|非建筑/.test(focus)) return [];
+
+    const selected = new Map();
+    const add = (key, reason) => {
+      const [file, section] = ARCHITECTURE_SECTIONS[key];
+      const path = 'level-design/' + file;
+      if (!selected.has(key)) selected.set(key, { id: path, path, section, reason, source: 'workbench' });
+    };
+    const typeSpecificLayout = (facets.includes('spatial') || facets.includes('vertical') || spatialEditCue) && types.length > 0;
+    const addBuildingTypes = () => {
+      if ((isNew || typeSpecificLayout || whole) && types.length && taskScope !== 'component_edit') {
+        const primaryType = types.find(type => type !== 'atria' && type !== 'public') || types[0];
+        add(primaryType, 'Building program selected for this request');
+        const explicitAtria = semanticTypes.includes('atria') || /中庭|天井|光井|回廊|\batri(?:um|a)\b|\blight wells?\b|\b(?:upper|ring|wraparound|perimeter) galler(?:y|ies)\b/.test(brief);
+        const explicitPublic = semanticTypes.includes('public') || /公共广场|公共大厅|公共室内|\bpublic interiors?\b|\bplazas?\b/.test(brief);
+        const spatialType = ['atria', 'public'].find(type => type !== primaryType && (type === 'atria' ? explicitAtria : explicitPublic));
+        if (spatialType) add(spatialType, 'Explicit shared-space or gallery relationship in this building');
+      }
+    };
+
+    if (whole) {
+      // Review priority: whole-building checklist -> building type -> explicitly requested review checklists & facets -> general background
+      add('wholeReview', 'Whole-building review');
+      addBuildingTypes();
+      for (const facet of facets) {
+        if (facet === 'roof' || facet === 'walls') add('enclosureReview', 'Targeted roof and enclosure review');
+        if (facet === 'openings') add('openingReview', 'Targeted opening review');
+        add(facet, 'Targeted architecture focus');
+      }
+      add('ontology', 'Foundational spatial ontology and construction relationships');
+      add('spatial', 'Spatial composition for the whole design');
+      for (const fallbackFacet of ['walls', 'openings', 'roof', 'vertical']) {
+        add(fallbackFacet, 'Whole-building component coverage');
+        if (fallbackFacet === 'roof' || fallbackFacet === 'walls') add('enclosureReview', 'Targeted roof and enclosure review');
+        if (fallbackFacet === 'openings') add('openingReview', 'Targeted opening review');
+      }
+    } else {
+      if (isNew) {
+        add('ontology', 'Foundational spatial ontology and construction relationships');
+        add('spatial', 'Spatial composition for the whole design');
+      }
+      addBuildingTypes();
+      for (const facet of facets) {
+        add(facet, 'Targeted architecture focus');
+        if (facet === 'vertical' || facet === 'spatial') {
+          add('ontology', 'Spatial relationships across the edited layout');
+          if (facet === 'vertical') add('spatial', 'Circulation across levels');
+        }
+        if (isReview && (facet === 'roof' || facet === 'walls')) add('enclosureReview', 'Targeted roof and enclosure review');
+        if (isReview && facet === 'openings') add('openingReview', 'Targeted opening review');
+      }
+    }
+    if (!selected.size && !isReview && broadArchitecture && /布局|组织|\blayout\b/.test(brief)) {
+      add('ontology', 'Spatial relationships in the edited layout');
+      add('spatial', 'Targeted layout and circulation');
+    }
+    if (selected.size && /字段|数据规范|ai map spec|\bschema\b|\bfield contract\b|\b4b\b/.test(brief + ' ' + focus)) {
+      add('fields', 'Requested architectural field contract');
+    }
+    return [...selected.values()];
+  }
+
+  function routeSkillsSemantic(request = {}, opts = {}) {
+    const req = typeof request === 'string' ? { brief: request } : (request && typeof request === 'object' ? request : {});
+    const sc = req.semanticClassification && typeof req.semanticClassification === 'object' ? req.semanticClassification : null;
+    const stage = opts.stage || req.stage || 'plan';
+    const deepResearch = Boolean(opts.deepResearch || req.deepResearch);
+    const maxCraft = Math.max(1, Math.min(deepResearch ? 4 : 2, opts.maxCraft || 2));
+    const maxUpstream = Math.max(1, Math.min(deepResearch ? 8 : 4, opts.maxUpstream || 4));
+
+    const explicitPrimary = sc?.primaryGenre || req.primaryGenre || null;
+    const explicitSecondaries = Array.isArray(sc?.secondaryGenres) ? sc.secondaryGenres
+      : (Array.isArray(req.secondaryGenres) ? req.secondaryGenres : []);
+    const explicitCoreMech = Array.isArray(sc?.coreMechanics) ? sc.coreMechanics
+      : (Array.isArray(sc?.mechanics) ? sc.mechanics
+        : (Array.isArray(req.coreMechanics) ? req.coreMechanics : []));
+    const explicitSupportMech = Array.isArray(sc?.supportingMechanics) ? sc.supportingMechanics
+      : (Array.isArray(req.supportingMechanics) ? req.supportingMechanics : []);
+    const explicitFocus = Array.isArray(sc?.focusAreas) ? sc.focusAreas : [];
+    const explicitUpstream = Array.isArray(sc?.requestedUpstreamSkills) ? sc.requestedUpstreamSkills
+      : (Array.isArray(req.requestedUpstreamSkills) ? req.requestedUpstreamSkills : []);
+    const hasAgentSemantic = Boolean(sc || explicitPrimary || explicitUpstream.length || explicitCoreMech.length);
+
+    const DEFAULT_PLAYER_CAPS = new Set(['walk', 'sprint', 'interact_f', 'climb']);
+    const nonDefaultCaps = Array.isArray(req.playerCapabilities)
+      ? req.playerCapabilities.filter(c => typeof c === 'string' && !DEFAULT_PLAYER_CAPS.has(c.toLowerCase()))
+      : [];
+    const combinedText = [
+      req.brief,
+      req.designGoal,
+      req.goal,
+      explicitPrimary,
+      req.genre,
+      ...explicitSecondaries,
+      ...explicitCoreMech,
+      ...explicitSupportMech,
+      ...explicitFocus,
+      ...nonDefaultCaps,
+      sc?.reasoning,
+      req.targetEngine,
+      req.coreLoop,
+      ...(Array.isArray(req.targetEmotions) ? req.targetEmotions : []),
+    ].filter(Boolean).join(' ');
+
+    const scopeInfo = classifyTaskScope(req, stage, sc);
+    const taskScope = scopeInfo.taskScope;
+    const archSections = routeArchitectureSections(req, stage, sc, scopeInfo);
+
+    const intent = normalizeDesignIntent({
+      ...req,
+      genre: explicitPrimary || req.genre,
+      secondaryGenres: explicitSecondaries.length ? explicitSecondaries : req.secondaryGenres,
+      coreMechanics: explicitCoreMech.length ? explicitCoreMech : req.coreMechanics,
+      supportingMechanics: explicitSupportMech.length ? explicitSupportMech : req.supportingMechanics,
+      goal: req.designGoal || req.goal,
+    }, combinedText);
+
+    const genreDetected = Boolean(intent.genreDetected);
+    const primaryProfile = (genreDetected && GENRE_PROFILES[intent.genre]) || NEUTRAL_DESIGN_PROFILE;
+    const secondaryProfiles = genreDetected
+      ? (intent.secondaryGenres || []).map(g => GENRE_PROFILES[g]).filter(Boolean).slice(0, deepResearch ? 3 : 2)
+      : [];
+
+    // Narrow edits (property_edit / component_edit / local_mechanism_edit) MUST NOT dump full genre playbooks
+    // unless explicitly forced via deepResearch or explicit semantic primaryGenre.
+    const isNarrowScope = ['property_edit', 'component_edit', 'local_mechanism_edit'].includes(taskScope);
+    const allowPlaybooks = !isNarrowScope || deepResearch || Boolean(explicitPrimary);
+    const workbenchModules = [];
+    if (allowPlaybooks) {
+      if (genreDetected && primaryProfile.manualPath) {
+        workbenchModules.push({ role: 'primary_genre', id: primaryProfile.id, path: primaryProfile.manualPath, reason: `Primary genre playbook (${primaryProfile.label})` });
+      }
+      for (const sp of secondaryProfiles) {
+        workbenchModules.push({ role: 'secondary_genre', id: sp.id, path: sp.manualPath, reason: `Secondary genre blend (${sp.label})` });
+      }
+      const matchedCraft = [];
+      for (const [id, mod] of Object.entries(CRAFT_MODULES)) {
+        // Pure architecture/building design without explicit genre should not pull in combat-encounters
+        if (!genreDetected && id === 'combat-encounters') continue;
+        if (mod.keywords.test(combinedText)) matchedCraft.push(id);
+      }
+      if (genreDetected) {
+        for (const defId of primaryProfile.defaultCraft) {
+          if (!matchedCraft.includes(defId)) matchedCraft.push(defId);
+        }
+        for (const sp of secondaryProfiles) {
+          for (const defId of sp.defaultCraft) {
+            if (!matchedCraft.includes(defId)) matchedCraft.push(defId);
+          }
+        }
+      }
+      for (const id of matchedCraft.slice(0, maxCraft)) {
+        workbenchModules.push({ role: 'craft', id, path: CRAFT_MODULES[id].path, reason: `Targeted craft module (${id})` });
+      }
+    }
+
+    // Upstream skill recommendations (Agent-supplied semantic selection first, then scope-aware rule cues)
+    const upstreamSet = new Map();
+    const targetEngine = String(req.targetEngine || intent.targetEngine || '').toLowerCase();
+    for (const sid of explicitUpstream) {
+      if (typeof sid === 'string' && sid.trim()) {
+        upstreamSet.set(sid.trim(), {
+          id: sid.trim(),
+          source: 'agent_semantic',
+          reason: sc?.reasoning || req.rationale || 'Explicitly selected by active Agent semantic classification',
+        });
+      }
+    }
+    const skipAutoUpstream = (taskScope === 'property_edit' || taskScope === 'component_edit') && !targetEngine && !deepResearch;
+    const pureArchitectureNoGameplay = archSections.length > 0 && !genreDetected && !scopeInfo.gameplayFocus && !targetEngine && !explicitCoreMech.length && !explicitUpstream.length;
+    if (!skipAutoUpstream && !pureArchitectureNoGameplay) {
+      for (const rule of UPSTREAM_SEMANTIC_RULES) {
+        if (upstreamSet.has(rule.id)) continue;
+        if (rule.engine) {
+          if (rule.specific) {
+            if (rule.test && rule.test.test(combinedText)) {
+              upstreamSet.set(rule.id, { id: rule.id, source: targetEngine.includes(rule.engine) ? 'engine_match' : 'keyword_fallback', reason: rule.reason });
+            }
+          } else if (targetEngine && targetEngine.includes(rule.engine)) {
+            upstreamSet.set(rule.id, { id: rule.id, source: 'engine_match', reason: rule.reason });
+          } else if (rule.test && rule.test.test(combinedText)) {
+            upstreamSet.set(rule.id, { id: rule.id, source: 'keyword_fallback', reason: rule.reason });
+          }
+          continue;
+        }
+        if (rule.always) {
+          if (taskScope === 'full_level_design' || (taskScope === 'full_review' && (genreDetected || scopeInfo.gameplayFocus))) {
+            upstreamSet.set(rule.id, { id: rule.id, source: 'core_baseline', reason: rule.reason });
+          }
+          continue;
+        }
+        if (rule.test && rule.test.test(combinedText)) {
+          upstreamSet.set(rule.id, {
+            id: rule.id,
+            source: hasAgentSemantic ? 'mechanic_facet_cue' : 'keyword_fallback',
+            reason: rule.reason,
+          });
+        }
+      }
+    }
+
+    const effectiveUpstreamCap = taskScope === 'local_mechanism_edit' ? Math.min(2, maxUpstream) : maxUpstream;
+    const recommendedUpstream = [...upstreamSet.values()].slice(0, effectiveUpstreamCap);
+    const stageRefs = [];
+    if (stage === 'plan') stageRefs.push('level-design/references/design-intent-and-rules.md');
+    else if (stage === 'build' || stage === 'patch') stageRefs.push('level-design/references/spec-and-patch.md', 'level-design/references/gameplay-mechanics-and-metrics.md');
+    else if (stage === 'critic' || stage === 'review') stageRefs.push('level-design/references/design-critic.md');
+
+    const classificationSource = hasAgentSemantic ? 'agent_semantic' : 'heuristic_keyword_fallback';
+    return {
+      classificationSource,
+      routingMode: hasAgentSemantic ? 'agent_semantic_routing' : 'heuristic_keyword_fallback',
+      classificationNote: hasAgentSemantic
+        ? 'Routed from structured semanticClassification supplied by the active Agent (no extra LLM call).'
+        : 'Rule-based weighted keyword fallback (NOT an independent LLM classifier). For highest accuracy, pass semanticClassification from the active Agent reasoning.',
+      taskScope,
+      genreDetected,
+      explicitGenre: genreDetected ? primaryProfile.id : null,
+      agentReasoning: sc?.reasoning || null,
+      genre: primaryProfile.id,
+      genreLabel: primaryProfile.label,
+      secondaryGenres: secondaryProfiles.map(s => s.id),
+      coreMechanics: intent.coreMechanics,
+      supportingMechanics: intent.supportingMechanics,
+      playerCapabilities: intent.playerCapabilities,
+      targetEngine: targetEngine || null,
+      stage,
+      deepResearch,
+      recommendedManuals: workbenchModules.slice(0, deepResearch ? 5 : 3),
+      recommendedUpstreamSkills: recommendedUpstream,
+      recommendedSections: archSections,
+      stageReferences: stageRefs,
+      tokenNote: 'Recommendations are NOT reads. Local manual paths may be used as skillId with listSections or a targeted section; upstream skill IDs remain supported. Actual automatic slices are reported separately by the plugin tool.',
+    };
+  }
+
+  // Backward-compatible wrapper around routeSkillsSemantic.
+  function routeSkillsForIntent(intentOrBrief, { stage = 'plan', maxCraft = 2 } = {}) {
+    const req = typeof intentOrBrief === 'string'
+      ? { brief: intentOrBrief }
+      : (intentOrBrief && typeof intentOrBrief === 'object' ? intentOrBrief : {});
+    return routeSkillsSemantic(req, { stage, maxCraft });
+  }
+
+  // Factual progression & lock/route context analyzer for Design Critic & Tier-2 Design Heuristics.
+  // Produces neutral, intent-calibratable observations (NEVER universal hard constraints or genre bias).
+  function analyzeLevelExploitsAndSecurity(data, dynamicReachability = null, designIntent = null) {
+    const rooms = Array.isArray(data?.rooms) ? data.rooms : [];
+    const doors = Array.isArray(data?.doors) ? data.doors : [];
+    const objects = Array.isArray(data?.objects) ? data.objects : [];
+    const enemies = Array.isArray(data?.enemies) ? data.enemies : [];
+    const floors = Array.isArray(data?.floors) ? data.floors : [];
+    const rules = collectTriggerRules ? collectTriggerRules(data) : [];
+    const startRoomId = dynamicReachability?.startRoomId || rooms[0]?.id || null;
+    const intentGenre = designIntent?.genre || data?.meta?.designIntent?.genre || null;
+
+    const roomAt = (floorId, pt) => {
+      if (!pt) return null;
+      return rooms.find(r => r.floorId === floorId && Array.isArray(r.points) && pointInPolygon(pt, r.points)) || null;
+    };
+    const objCenter = o => {
+      if (Array.isArray(o?.center) && o.center.length >= 2) return o.center;
+      if (Array.isArray(o?.points) && o.points.length) {
+        const sx = o.points.reduce((a, p) => a + p[0], 0) / o.points.length;
+        const sz = o.points.reduce((a, p) => a + p[1], 0) / o.points.length;
+        return [sx, sz];
+      }
+      return null;
+    };
+    const doorCenter = d => {
+      if (!Array.isArray(d?.points) || d.points.length < 2) return null;
+      return [(d.points[0][0] + d.points[1][0]) / 2, (d.points[0][1] + d.points[1][1]) / 2];
+    };
+
+    const objById = new Map(objects.map(o => [o.id, o]));
+
+    // 1) Factual nearby single-switch door observations (contextual heuristic input, NEVER an automatic defect)
+    const nearbyDoorSwitches = [];
+    for (const d of doors) {
+      if (d.initial !== 'closed') continue;
+      const dMid = doorCenter(d);
+      if (!dMid) continue;
+      const openRules = rules.filter(r => (r.to || []).some(t => t.id === d.id && t.state === 'open'));
+      if (!openRules.length) continue;
+      const doorText = `${d.id} ${d.name || ''}`;
+      const isReturnLatch = /回程|内侧|释放|捷径|return|release|shortcut|exit|escape/i.test(doorText);
+      for (const r of openRules) {
+        if (r.triggerType !== 'interact' || (r.from || []).length !== 1) continue;
+        const sw = objById.get(r.from[0]);
+        if (!sw || sw.floorId !== d.floorId) continue;
+        const swText = `${sw.id} ${sw.name || ''}`;
+        const swPos = objCenter(sw);
+        if (!swPos) continue;
+        const dist = Math.hypot(swPos[0] - dMid[0], swPos[1] - dMid[1]);
+        const swRoom = roomAt(sw.floorId, swPos);
+        const enemiesInRoom = swRoom ? enemies.filter(e => e.floorId === sw.floorId && e.roomId === swRoom.id).length : 0;
+        if (dist <= 6.0 && enemiesInRoom === 0) {
+          const roomContextText = `${swRoom?.id || ''} ${swRoom?.name || ''} ${swRoom?.beat || ''} ${swRoom?.role || ''}`;
+          const contextReasons = [];
+          if (isReturnLatch || /return|release|back|inside|shortcut|内侧|回程|推杆|捷径/i.test(swText)) contextReasons.push('return_or_shortcut_latch');
+          if ((swRoom && swRoom.id === startRoomId) || /教学|新手|入门|教程|出发|起点|大厅|门厅|tutorial|teach|onboard|start|entry|lobby|foyer/i.test(roomContextText)) contextReasons.push('opening_or_teaching_or_ordinary_entry');
+          if (/可选|支线|optional|side/i.test(`${doorText} ${roomContextText}`)) contextReasons.push('optional_route');
+          nearbyDoorSwitches.push({
+            doorId: d.id,
+            doorName: d.name || d.id,
+            switchId: sw.id,
+            switchName: sw.name || sw.id,
+            floorId: d.floorId,
+            roomId: swRoom?.id || null,
+            distM: Number(dist.toFixed(1)),
+            enemiesInSwitchRoom: enemiesInRoom,
+            likelyIntentionalContext: contextReasons.length > 0,
+            contextReasons,
+            note: contextReasons.length > 0
+              ? `Closed door '${d.id}' has a nearby switch '${sw.id}' (${dist.toFixed(1)}m, 0 enemies in room), matching ${contextReasons.join('/')} context — typically intentional.`
+              : `Contextual check: closed door '${d.id}' is opened by a single nearby switch '${sw.id}' (${dist.toFixed(1)}m, 0 enemies in switch room). Valid for teaching beats, ordinary building doors, return shortcuts, or low-friction optional access; only reconsider if Design Intent calls for high-security or puzzle gating here.`,
+          });
+        }
+      }
+    }
+
+    // 2) Floor-by-floor factual progression & entity distribution (neutral summary; no normative escalation mandate)
+    const floorProgressionSummary = floors.map(fl => {
+      const fRooms = rooms.filter(r => r.floorId === fl.id);
+      const fClosedDoors = doors.filter(d => d.floorId === fl.id && d.initial === 'closed');
+      const fEnemies = enemies.filter(e => e.floorId === fl.id);
+      const fSwitches = objects.filter(o => o.floorId === fl.id && (o.kind === 'interaction' || o.kind === 'pressure-plate'));
+      const killRuleEnemies = fEnemies.filter(e => rules.some(r => r.triggerType === 'kill' && (r.from || []).includes(e.id)));
+      return {
+        floorId: fl.id,
+        floorName: fl.name || fl.id,
+        elevation: fl.elevation,
+        rooms: fRooms.length,
+        closedDoors: fClosedDoors.length,
+        interactables: fSwitches.length,
+        enemies: fEnemies.length,
+        killTriggeredEnemies: killRuleEnemies.length,
+        enemyPerRoom: fRooms.length ? Number((fEnemies.length / fRooms.length).toFixed(2)) : 0,
+      };
+    });
+
+    // 3) Sample verified completion trace gate-usage observation (explicitly NOT claiming global shortest path!)
+    const totalClosedDoors = doors.filter(d => d.initial === 'closed').length;
+    let routeBypassObservation = null;
+    const trace = dynamicReachability?.levelClearability?.solutionTrace;
+    if (Array.isArray(trace) && trace.length > 0 && totalClosedDoors >= 4) {
+      const activatedTriggers = new Set(trace.filter(s => s.type === 'activate_trigger').map(s => s.targetId));
+      const traversedLockedDoors = new Set(trace.filter(s => s.type === 'traverse_edge' && s.doorId && doors.some(d => d.id === s.doorId && d.initial === 'closed')).map(s => s.doorId));
+      if (activatedTriggers.size <= 1 && traversedLockedDoors.size <= 1) {
+        const multiPathExpected = ['stealth', 'open-world', 'extraction', 'metroidvania'].includes(intentGenre);
+        routeBypassObservation = {
+          totalClosedDoors,
+          triggersUsedInSampleTrace: activatedTriggers.size,
+          lockedDoorsUsedInSampleTrace: traversedLockedDoors.size,
+          isGloballyShortestProven: false,
+          likelyIntentionalMultiRoute: multiPathExpected,
+          note: `A solver-found verified completion trace (NOT proven globally shortest) uses ${activatedTriggers.size} trigger(s) and ${traversedLockedDoors.size} of ${totalClosedDoors} initially closed door(s). Distinguish intentional multi-route / ghost / optional-wing freedom from unintended exterior or sequence-break bypasses against Design Intent.`,
+        };
+      }
+    }
+
+    // 4) Neutral factual progression metrics (explicitly warns against adding enemies/locks just to inflate numbers)
+    const dualFactorRules = rules.filter(r => r.require === 'all' && (r.from || []).length >= 2).map(r => r.id);
+    const killUnlockRules = rules.filter(r => r.triggerType === 'kill' && (r.to || []).some(t => t.state === 'open')).map(r => r.id);
+
+    return {
+      tier: 'design_heuristic_context',
+      nearbyDoorSwitches,
+      floorProgressionSummary,
+      routeBypassObservation,
+      progressionMetrics: {
+        closedDoors: totalClosedDoors,
+        dualFactorRules: dualFactorRules.length,
+        killTriggerUnlocks: killUnlockRules.length,
+        totalEnemies: enemies.length,
+        nonBloatNote: 'Factual counts only — higher counts do NOT indicate better level design; never add enemies, locks, or switches merely to raise counts.',
+      },
+    };
+  }
+
+  const api = {
+    pointInPolygon, segmentDistance, boxOf,
+    boxToPolygonPoints, pointToBoxDistance, segmentsIntersect2D,
+    closestPointOnSegment, closestPointOnPolygonEdge,
+    polygonEdgeDistance, pointToPolygonDistance, polygonsOverlapOrNear, findValidPolygonLandingSpot,
+    wallRuns, doorCuts, wallSpans, openingCuts, wallRunPieces, buildWallLayout,
+    SPACE_TYPES, ROOF_COVERAGES, EDGE_TYPES, WALL_STYLES, ARCH_DEFAULTS,
+    resolveIndependentWallType, resolveIndependentWallHeight, resolveIndependentRailingSegments, railingPostPositions, roomRoofFootprint,
+    floorHeightIn, resolveRoomWallHeight, resolveRoomEdges, roomOpenEdgeList, roomIsWallless,
+    resolveDoorClearHeight, resolveWindowBand, resolveRoomCover, resolveRoomArchitecture,
+    DIR8_ORDER, DIR8_VEC, dir8Vector, rotateDir8, rotateStairPoints,
+    stairSide, resolveStairRamp, resolveLadderGeometry, collectFloorOpenings, findNavPath,
+    TRIGGER_TYPES, EVENT_ACTIONS, PLATE_MODES, PLATE_ACTIVATORS,
+    DEFAULT_ENEMY_SPEED, DEFAULT_ENEMY_SIGHT_RANGE, DEFAULT_ENEMY_SIGHT_ANGLE, DEFAULT_ENEMY_HP,
+    resolveEnemySpeed, resolveEnemyHp, resolveEnemySight, resolveEnemyPatrol,
+    CAPABILITY_REGISTRY, JUMP_HORIZONTAL_MODEL,
+    inferTriggerType, collectTriggerRules, normalizePressurePlateConfig,
+    validateEntityCapabilities, validateTriggerRules, validateEvents,
+    normalizePlayerMetrics, normalizeMovableObject, getObjectCapabilities,
+    computePlayerHorizontalSpeed, stepJumpTick, simulateJumpArc, measureJumpMetrics,
+    getCeilingHeightAt, evaluateClimbCandidate, analyzeIntraRoomNavigation,
+    checkCratesFitOnPlate, extractLevelGoals, verifySolutionTrace, validateLevelGoals, analyzeDynamicReachability,
+    analyzeLevelExploitsAndSecurity,
+    GENRE_PROFILES, NEUTRAL_DESIGN_PROFILE, CRAFT_MODULES, UPSTREAM_SEMANTIC_RULES,
+    detectExplicitGenreId, detectGenreId, detectSecondaryGenres, classifyTaskScope,
+    normalizeDesignIntent, routeArchitectureSections, routeSkillsSemantic, routeSkillsForIntent,
+    distanceField, sampleField, minInPolygon,
+    OBJECT_HEIGHT, resolveObject, resolveRuntimeObject, proximityGraph,
+    mergeEntityFields, expandRelativeLayout, snapAndClearGeometry, applyAiPatch, buildAiEditContext, buildUeWhiteboxSpec,
+    buildBakedWhitebox, buildUnityWhiteboxSpec,
+    evaluateMapMetrics, gradeBenchmarkCase,
+  };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.WorkbenchGeometry = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+
+/* === map-validate.js === */
+/* AI_MAP_SPEC v1 structural validator — the browser twin of tools/validate_ai_map.py.
+   Both emit the same issue codes; tools/check_validator_parity.cjs keeps them in step.
+   Works as a browser global (window.WorkbenchValidate) and as a Node module. */
+(root => {
+  'use strict';
+
+  const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
+  const STATUSES = ['existing', 'planned', 'adjusted', 'preview', 'annotation'];
+  const TIERS = ['normal', 'elite', 'boss'];
+  const BRANCHES = ['main', 'optional'];
+  const ROUTE_KINDS = ['main', 'optional', 'exit', 'secret'];
+  const NOTE_STATUSES = ['open', 'confirmed', 'resolved'];
+  const SIDES = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const PLAYER_KEYS = ['radius', 'height', 'walkSpeed', 'rollDistance', 'rollDuration', 'interactionRange'];
+  const DOOR_EDGE_TOLERANCE = 0.08;
+
+  const isNum = value => typeof value === 'number' && Number.isFinite(value);
+  const isPoint = (value, allowY = false) => Array.isArray(value) &&
+    (value.length === 2 || (allowY && value.length === 3)) && value.every(isNum);
+
+  function pointInPolygon(point, polygon) {
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      const [xi, zi] = polygon[i], [xj, zj] = polygon[j];
+      if ((zi > point[1]) !== (zj > point[1]) && point[0] < (xj - xi) * (point[1] - zi) / ((zj - zi) || 1e-9) + xi) inside = !inside;
+    }
+    return inside;
+  }
+
+  function segmentDistance(point, a, b) {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const length = dx * dx + dz * dz;
+    const t = length ? Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dz) / length)) : 0;
+    return Math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dz);
+  }
+
+  function segmentsCross(a, b, c, d) {
+    const cross = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    const d1 = cross(c, d, a), d2 = cross(c, d, b), d3 = cross(a, b, c), d4 = cross(a, b, d);
+    return ((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0)) && d1 !== 0 && d2 !== 0 && d3 !== 0 && d4 !== 0;
+  }
+
+  // Distance from segment a-b to a polygon (0 when touching or inside).
+  function segmentPolygonDistance(a, b, polygon) {
+    if (pointInPolygon(a, polygon) || pointInPolygon(b, polygon)) return 0;
+    let best = Infinity;
+    for (let i = 0; i < polygon.length; i++) {
+      const p = polygon[i], q = polygon[(i + 1) % polygon.length];
+      if (segmentsCross(a, b, p, q)) return 0;
+      best = Math.min(best, segmentDistance(a, p, q), segmentDistance(b, p, q), segmentDistance(p, a, b));
+    }
+    return best;
+  }
+
+  // Point on segment a-b nearest to the polygon's vertices, rounded to centimetres.
+  function closestRoutePoint(a, b, polygon) {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const length = dx * dx + dz * dz;
+    let best = null, bestD = Infinity;
+    for (const v of polygon) {
+      const t = length ? Math.max(0, Math.min(1, ((v[0] - a[0]) * dx + (v[1] - a[1]) * dz) / length)) : 0;
+      const q = [a[0] + t * dx, a[1] + t * dz];
+      const d = Math.hypot(q[0] - v[0], q[1] - v[1]);
+      if (d < bestD) { best = q; bestD = d; }
+    }
+    return best.map(value => Math.round(value * 100) / 100);
+  }
+
+  function polygonArea(points) {
+    let sum = 0;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i], q = points[(i + 1) % points.length];
+      sum += p[0] * q[1] - q[0] * p[1];
+    }
+    return Math.abs(sum / 2);
+  }
+
+  const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const isStrList = value => Array.isArray(value) && value.every(v => typeof v === 'string');
+
+  // First problem in an object's states list, or null when it is well formed.
+  function statesProblem(states, allowZeroHeight = false) {
+    if (!Array.isArray(states)) return 'states 必须是数组';
+    if (states.length < 2) return 'states 至少 2 项';
+    const seen = new Set();
+    for (const state of states) {
+      if (!isObject(state)) return 'states 的每一项必须是对象';
+      const sid = state.id;
+      if (typeof sid !== 'string' || !ID_RE.test(sid)) return `状态 id 非法: ${sid}`;
+      if (seen.has(sid)) return `状态 id 重复: ${sid}`;
+      seen.add(sid);
+      for (const key of ['solid', 'present']) {
+        if (state[key] !== undefined && typeof state[key] !== 'boolean') return `状态 ${sid}: ${key} 必须是布尔值`;
+      }
+      if (state.baseHeight !== undefined && (!isNum(state.baseHeight) || state.baseHeight < 0)) return `状态 ${sid}: baseHeight 必须是 ≥0 的数字`;
+      if (state.height !== undefined && (!isNum(state.height) || state.height < 0 || state.height === 0 && !allowZeroHeight)) return `状态 ${sid}: height 必须${allowZeroHeight ? '大于等于' : '大于'} 0`;
+    }
+    return null;
+  }
+
+  const stateIds = object => Array.isArray(object.states)
+    ? object.states.filter(s => isObject(s) && typeof s.id === 'string').map(s => s.id)
+    : [];
+
+  // First problem in a meta.proximity rule, or null when it is well formed.
+  function proximityProblem(rule) {
+    if (!isObject(rule)) return '规则必须是对象';
+    if (typeof rule.name !== 'string' || !rule.name) return 'name 必须是非空字符串';
+    if (!isNum(rule.radius) || rule.radius <= 0) return 'radius 必须大于 0';
+    for (const key of ['kinds', 'enemyTypes']) {
+      if (rule[key] !== undefined && !isStrList(rule[key])) return `${key} 必须是字符串数组`;
+    }
+    if (!(rule.kinds || []).length && !(rule.enemyTypes || []).length) return 'kinds 与 enemyTypes 至少一个非空';
+    if (rule.lineOfSight !== undefined && typeof rule.lineOfSight !== 'boolean') return 'lineOfSight 必须是布尔值';
+    return null;
+  }
+
+  const COLLECTIONS = ['floors', 'rooms', 'objects', 'enemies', 'doors', 'windows', 'routes', 'stairs', 'water', 'links', 'reviewNotes'];
+  const POINTED = ['rooms', 'objects', 'doors', 'windows', 'routes', 'stairs', 'water'];
+  const ARCH_SPACE_TYPES = ['indoor', 'outdoor', 'semi_outdoor'];
+  const ARCH_ROOF_COVERAGES = ['open', 'covered', 'partial'];
+  const ARCH_EDGE_TYPES = ['wall', 'low_wall', 'railing', 'open'];
+  const ARCH_WALL_STYLES = ['wall', 'low_wall', 'railing'];
+  const META_OBJECTS = ['bounds', 'provenance', 'player', 'legendLabels'];
+  const present = value => value !== null && value !== undefined;
+  const isText = value => typeof value === 'string' && value !== '';
+  const validPolygon = points => Array.isArray(points) && points.length >= 3 && points.every(p => isPoint(p));
+
+  // Copy of data where every container has the type the checks expect. Each mismatch is
+  // reported once as shape-invalid (id = where it is, e.g. rooms[2].points) and treated as absent.
+  function normalizeShape(data, error) {
+    data = { ...data };
+    let meta = data.meta;
+    if (present(meta) && !isObject(meta)) {
+      error('shape-invalid', 'meta', 'meta 必须是对象');
+      meta = null;
+    }
+    meta = { ...(meta || {}) };
+    for (const key of META_OBJECTS) {
+      if (present(meta[key]) && !isObject(meta[key])) {
+        error('shape-invalid', `meta.${key}`, `meta.${key} 必须是对象`);
+        delete meta[key];
+      }
+    }
+    data.meta = meta;
+    for (const key of COLLECTIONS) {
+      const value = data[key];
+      if (!present(value)) continue;
+      if (!Array.isArray(value)) {
+        error('shape-invalid', key, `${key} 必须是数组`);
+        data[key] = [];
+        continue;
+      }
+      const items = [];
+      value.forEach((item, index) => {
+        if (!isObject(item)) {
+          error('shape-invalid', `${key}[${index}]`, `${key}[${index}] 必须是对象`);
+          return;
+        }
+        if (POINTED.includes(key) && present(item.points) && !Array.isArray(item.points)) {
+          error('shape-invalid', `${key}[${index}].points`, `${key}[${index}].points 必须是数组`);
+          const { points, ...rest } = item;
+          item = rest;
+        }
+        items.push(item);
+      });
+      data[key] = items;
+    }
+    return data;
+  }
+
+  function validate(data) {
+    const errors = [];
+    const warnings = [];
+    const error = (code, id, msg) => errors.push({ code, id: id ?? null, msg });
+    // `at` (optional): plan point the problem is closest to, for drawing it where it happens.
+    const warn = (code, id, msg, at) => warnings.push(at ? { code, id: id ?? null, msg, at } : { code, id: id ?? null, msg });
+    if (!isObject(data)) {
+      error('shape-invalid', '$', '地图必须是一个 JSON 对象');
+      data = {};
+    }
+    data = normalizeShape(data, error);
+
+    if (data.schemaVersion !== 1) error('schema-version', null, 'schemaVersion 必须是 1');
+    const meta = data.meta || {};
+    let bounds = meta.bounds || {};
+    if (meta.units !== 'm') error('meta-units', null, 'meta.units 必须是 "m"');
+    if (!['minX', 'minZ', 'maxX', 'maxZ'].every(key => isNum(bounds[key]))) {
+      error('meta-bounds', null, 'meta.bounds 需要数字 minX/minZ/maxX/maxZ');
+      bounds = { minX: -Infinity, minZ: -Infinity, maxX: Infinity, maxZ: Infinity };
+    } else if (bounds.minX >= bounds.maxX || bounds.minZ >= bounds.maxZ) {
+      error('meta-bounds-order', null, 'meta.bounds 的 min 必须小于 max');
+    }
+    const inBounds = p => bounds.minX <= p[0] && p[0] <= bounds.maxX && bounds.minZ <= p[1] && p[1] <= bounds.maxZ;
+    const provenance = meta.provenance || {};
+    if (!['design', 'scene-snapshot'].includes(provenance.kind)) error('provenance-kind', null, 'meta.provenance.kind 必须是 design 或 scene-snapshot');
+    if (!isText(provenance.label) || !isText(provenance.source)) error('provenance-fields', null, 'meta.provenance 需要 label 和 source');
+    if (provenance.kind === 'design' && !isText(provenance.generatedAt)) error('provenance-date', null, 'design 来源需要 generatedAt');
+    if (provenance.kind === 'scene-snapshot' && !isText(provenance.snapshotDate)) error('provenance-date', null, 'scene-snapshot 来源需要 snapshotDate');
+    const player = meta.player || {};
+    for (const key of PLAYER_KEYS) {
+      if (!isNum(player[key]) || player[key] < 0) error('player-field', key, `meta.player.${key} 必须是非负数`);
+    }
+    for (const [key, value] of Object.entries(meta.legendLabels || {})) {
+      if (typeof value !== 'string' || !value) error('legend-label', key, `meta.legendLabels.${key} 必须是非空字符串`);
+    }
+    if (meta.kindLegend !== undefined) {
+      if (!isObject(meta.kindLegend)) error('kind-legend-label', null, 'meta.kindLegend 必须是对象');
+      else {
+        for (const [key, value] of Object.entries(meta.kindLegend)) {
+          if (!isObject(value) || typeof value.label !== 'string' || !value.label) error('kind-legend-label', key, `meta.kindLegend.${key} 需要非空字符串 label`);
+        }
+      }
+    }
+
+    const floorById = new Map();
+    const levels = [];
+    for (const floor of data.floors || []) {
+      const fid = floor.id;
+      // A non-string id is reported as is and never becomes a known floor.
+      if (typeof fid !== 'string' || !fid || !ID_RE.test(fid)) error('floor-id', fid, `楼层 id 非法: ${fid}`);
+      else if (floorById.has(fid)) error('floor-dup', fid, `楼层 id 重复: ${fid}`);
+      if (typeof fid === 'string') floorById.set(fid, floor);
+      if (!isNum(floor.elevation)) error('floor-elevation', fid, `楼层 ${fid}: elevation 必须是数字`);
+      else levels.push(floor.elevation);
+      if (!isNum(floor.height) || floor.height <= 0) error('floor-height', fid, `楼层 ${fid}: height 必须大于 0`);
+    }
+    if (levels.some((level, index) => index && level < levels[index - 1])) warn('floors-order', null, '楼层没有按 elevation 从低到高排列');
+
+    const ids = new Set(floorById.keys());
+    const register = (entity, type) => {
+      const id = entity.id;
+      if (typeof id !== 'string') {
+        // A non-string id is reported as is and never joins the id set.
+        error('id-invalid', id, `${type} id 非法: ${id}`);
+        return id;
+      }
+      if (!id || !ID_RE.test(id)) error('id-invalid', id, `${type} id 非法: ${id}`);
+      else if (ids.has(id)) error('id-dup', id, `ID 重复: ${id}`);
+      ids.add(id);
+      return id;
+    };
+    const checkPoints = (points, id, type, allowY = false) => {
+      for (const point of points) {
+        if (!isPoint(point, allowY)) error('point-invalid', id, `${type} ${id}: 点格式错误 ${JSON.stringify(point)}`);
+        else if (!inBounds(point)) error('point-out-of-bounds', id, `${type} ${id}: 点超出 bounds ${JSON.stringify(point)}`);
+      }
+    };
+    const checkFloor = (entity, id, type) => {
+      if (!floorById.has(entity.floorId)) error('floor-unknown', id, `${type} ${id}: 未知楼层 ${entity.floorId}`);
+    };
+
+    const rooms = data.rooms || [];
+    const roomById = new Map();
+    if (!rooms.length) error('rooms-empty', null, '至少需要一个房间');
+    for (const room of rooms) {
+      const rid = register(room, '房间');
+      if (typeof rid === 'string') roomById.set(rid, room);
+      checkFloor(room, rid, '房间');
+      if (!STATUSES.includes(room.status)) error('room-status', rid, `房间 ${rid}: status 非法`);
+      if (room.wallHeight !== undefined && (!isNum(room.wallHeight) || room.wallHeight < 0)) error('room-wall-height', rid, `房间 ${rid}: wallHeight 必须是 ≥0 的数字`);
+      const points = room.points || [];
+      if (room.openEdges !== undefined) {
+        const edges = room.openEdges;
+        if (!Array.isArray(edges) || edges.some(e => !Number.isInteger(e) || e < 0 || e >= points.length) || new Set(edges).size !== edges.length) {
+          error('room-open-edges', rid, `房间 ${rid}: openEdges 必须是不重复的边序号（0 到 ${points.length - 1}）`);
+        }
+      }
+      // Architecture semantics (optional on legacy maps; see map-geometry resolveRoomArchitecture).
+      if (room.spaceType !== undefined && !ARCH_SPACE_TYPES.includes(room.spaceType)) error('room-space-type', rid, `房间 ${rid}: spaceType 必须是 indoor / outdoor / semi_outdoor`);
+      if (room.roofCoverage !== undefined && !ARCH_ROOF_COVERAGES.includes(room.roofCoverage)) error('room-roof-coverage', rid, `房间 ${rid}: roofCoverage 必须是 open / covered / partial`);
+      if (room.ceilingHeight !== undefined && (!isNum(room.ceilingHeight) || room.ceilingHeight <= 0)) error('room-ceiling-height', rid, `房间 ${rid}: ceilingHeight 必须是大于 0 的数字`);
+      if (room.spaceType === 'indoor' && room.roofCoverage === 'open') warn('room-space-roof-mismatch', rid, `房间 ${rid}: 声明为室内（indoor）却是露天（roofCoverage=open）`);
+      if (room.spaceType === 'outdoor' && room.roofCoverage === 'covered') warn('room-space-roof-mismatch', rid, `房间 ${rid}: 声明为室外（outdoor）却是完整覆盖（roofCoverage=covered），有顶的开放空间请用 semi_outdoor`);
+      if (room.edgeOverrides !== undefined) {
+        const list = room.edgeOverrides;
+        const seenEdges = new Set();
+        const openSet = new Set(Array.isArray(room.openEdges) ? room.openEdges : []);
+        if (!Array.isArray(list)) error('room-edge-overrides', rid, `房间 ${rid}: edgeOverrides 必须是数组`);
+        else {
+          for (const ov of list) {
+            if (!isObject(ov) || !Number.isInteger(ov.edgeIndex) || ov.edgeIndex < 0 || ov.edgeIndex >= points.length) {
+              error('room-edge-index', rid, `房间 ${rid}: edgeOverrides 的 edgeIndex 必须是 0 到 ${points.length - 1} 的整数（当前 ${isObject(ov) ? ov.edgeIndex : JSON.stringify(ov)}）`);
+              continue;
+            }
+            if (seenEdges.has(ov.edgeIndex)) error('room-edge-overrides', rid, `房间 ${rid}: edgeOverrides 重复配置边 ${ov.edgeIndex}`);
+            seenEdges.add(ov.edgeIndex);
+            if (ov.type !== undefined && !ARCH_EDGE_TYPES.includes(ov.type)) error('room-edge-type', rid, `房间 ${rid}: 边 ${ov.edgeIndex} 的 type 必须是 wall / low_wall / railing / open`);
+            if (ov.height !== undefined && (!isNum(ov.height) || ov.height < 0)) error('room-edge-height', rid, `房间 ${rid}: 边 ${ov.edgeIndex} 的 height 必须是 ≥0 的数字`);
+            if (openSet.has(ov.edgeIndex) && (ov.type ?? 'wall') !== 'open') warn('room-edge-conflict', rid, `房间 ${rid}: 边 ${ov.edgeIndex} 同时在 openEdges 和 edgeOverrides(${ov.type ?? 'wall'}) 里，以 edgeOverrides 为准`);
+          }
+        }
+      }
+      if (points.length < 3) error('room-points', rid, `房间 ${rid}: 至少 3 个点`);
+      else if (points.every(p => isPoint(p)) && polygonArea(points) < 0.5) warn('room-small', rid, `房间 ${rid}: 面积很小`);
+      checkPoints(points, rid, '房间');
+    }
+
+    // Light AABB overlap warning; polygon-level overlap is intentionally not guessed.
+    const box = points => ({
+      x0: Math.min(...points.map(p => p[0])), z0: Math.min(...points.map(p => p[1])),
+      x1: Math.max(...points.map(p => p[0])), z1: Math.max(...points.map(p => p[1])),
+    });
+    for (let i = 0; i < rooms.length; i++) {
+      for (let j = i + 1; j < rooms.length; j++) {
+        const a = rooms[i], b = rooms[j];
+        if (a.floorId !== b.floorId) continue;
+        const ap = a.points || [], bp = b.points || [];
+        if (ap.length < 3 || bp.length < 3 || !ap.every(p => isPoint(p)) || !bp.every(p => isPoint(p))) continue;
+        const A = box(ap), B = box(bp);
+        const overlap = Math.max(0, Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0)) * Math.max(0, Math.min(A.z1, B.z1) - Math.max(A.z0, B.z0));
+        if (overlap > 0.5) warn('room-overlap', a.id, `房间 ${a.id} 与 ${b.id} 外框重叠 ${overlap.toFixed(1)} m²`);
+      }
+    }
+
+    const objects = data.objects || [];
+    for (const object of objects) {
+      const oid = register(object, '物件');
+      checkFloor(object, oid, '物件');
+      const points = object.points || [];
+      if (points.length < 3) error('object-points', oid, `物件 ${oid}: 至少 3 个点`);
+      checkPoints(points, oid, '物件');
+      if (object.baseHeight !== undefined && (!isNum(object.baseHeight) || object.baseHeight < 0)) error('object-base-height', oid, `物件 ${oid}: baseHeight 必须是 ≥0 的数字`);
+      if (object.states !== undefined) {
+        const problem = statesProblem(object.states, object.kind === 'wall');
+        if (problem) error('object-states', oid, `物件 ${oid}: ${problem}`);
+        else {
+          for (const state of object.states) {
+            if (state.points === undefined) continue;
+            const statePoints = state.points;
+            if (!Array.isArray(statePoints) || statePoints.length < 3) error('object-points', oid, `物件 ${oid}: 状态 ${state.id} 至少 3 个点`);
+            if (Array.isArray(statePoints)) checkPoints(statePoints, oid, '物件');
+          }
+        }
+      }
+      if (object.initialState !== undefined && !stateIds(object).includes(object.initialState)) error('object-initial-state', oid, `物件 ${oid}: initialState 不在 states 里 ${object.initialState}`);
+      if (object.wallType !== undefined && !ARCH_WALL_STYLES.includes(object.wallType)) error('wall-type', oid, `物件 ${oid}: wallType 必须是 wall / low_wall / railing`);
+      const rawMv = isObject(object.movable) ? object.movable : null;
+      const mvEnabled = rawMv ? rawMv.enabled === true : (object.kind === 'movable-crate');
+      if (mvEnabled) {
+        const incompatKinds = ['pressure-plate', 'trigger-zone', 'combat-space', 'floor-finish', 'floor-inlay', 'roof', 'extract', 'goal'];
+        if (incompatKinds.includes(object.kind)) {
+          error('object-capability-incompatible', oid, `物件 ${oid}: movable.enabled 不能与 kind="${object.kind}" 组合`);
+        }
+        if (rawMv && rawMv.weight !== undefined && (!isNum(rawMv.weight) || rawMv.weight <= 0)) {
+          error('object-capability-incompatible', oid, `物件 ${oid}: movable.weight 必须是大于 0 的数字`);
+        }
+        if (points.length >= 3 && points.every(p => isPoint(p))) {
+          const xs = points.map(p => p[0]), zs = points.map(p => p[1]);
+          const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+          const isAxisRect = points.length === 4 && (maxX - minX) >= 0.05 && (maxZ - minZ) >= 0.05 &&
+            points.every(p => (Math.abs(p[0] - minX) <= 0.02 || Math.abs(p[0] - maxX) <= 0.02) &&
+              (Math.abs(p[1] - minZ) <= 0.02 || Math.abs(p[1] - maxZ) <= 0.02));
+          if (!isAxisRect) {
+            error('object-capability-incompatible', oid, `物件 ${oid}: movable 刚体目前仅支持轴对齐 4 顶点矩形`);
+          }
+        }
+      }
+    }
+
+    for (const enemy of data.enemies || []) {
+      const eid = register(enemy, '敌人');
+      if (!TIERS.includes(enemy.tier)) error('enemy-tier', eid, `敌人 ${eid}: tier 非法`);
+      if (!BRANCHES.includes(enemy.branch)) error('enemy-branch', eid, `敌人 ${eid}: branch 非法`);
+      const room = typeof enemy.roomId === 'string' ? roomById.get(enemy.roomId) : undefined;
+      if (!room) error('enemy-room-unknown', eid, `敌人 ${eid}: 未知房间 ${enemy.roomId}`);
+      else if (enemy.floorId !== room.floorId) error('enemy-floor-mismatch', eid, `敌人 ${eid}: 楼层与房间 ${room.id} 不一致`);
+      const center = enemy.center;
+      if (!isPoint(center)) error('enemy-center-invalid', eid, `敌人 ${eid}: center 格式错误`);
+      else if (!inBounds(center)) error('point-out-of-bounds', eid, `敌人 ${eid}: center 超出 bounds`);
+      else if (room && validPolygon(room.points) && !pointInPolygon(center, room.points)) error('enemy-outside-room', eid, `敌人 ${eid}: center 不在房间 ${room.id} 内`);
+      if (enemy.showSightRange !== undefined && typeof enemy.showSightRange !== 'boolean') error('enemy-show-sight-invalid', eid, `敌人 ${eid}: showSightRange 必须是布尔值`);
+      if (enemy.speed !== undefined && (!isNum(enemy.speed) || enemy.speed <= 0)) error('enemy-speed-invalid', eid, `敌人 ${eid}: speed 必须是正数`);
+      if (enemy.sightRange !== undefined && (!isNum(enemy.sightRange) || enemy.sightRange <= 0)) error('enemy-sight-invalid', eid, `敌人 ${eid}: sightRange 必须是正数`);
+      if (enemy.sightAngle !== undefined && (!isNum(enemy.sightAngle) || enemy.sightAngle <= 0 || enemy.sightAngle > 360)) error('enemy-sight-invalid', eid, `敌人 ${eid}: sightAngle 必须在 (0, 360]`);
+      if (enemy.hp !== undefined && (!isNum(enemy.hp) || enemy.hp <= 0)) error('enemy-hp-invalid', eid, `敌人 ${eid}: hp 必须是正数`);
+      if (enemy.autoPatrol !== undefined && typeof enemy.autoPatrol !== 'boolean') error('enemy-patrol-invalid', eid, `敌人 ${eid}: autoPatrol 必须是布尔值`);
+      if (enemy.patrolLoop !== undefined && typeof enemy.patrolLoop !== 'boolean') error('enemy-patrol-invalid', eid, `敌人 ${eid}: patrolLoop 必须是布尔值`);
+      if (enemy.patrolPoint !== undefined && !isPoint(enemy.patrolPoint)) error('enemy-patrol-invalid', eid, `敌人 ${eid}: patrolPoint 格式错误`);
+      if (enemy.patrolRoomId !== undefined && enemy.patrolRoomId !== '' && !roomById.has(enemy.patrolRoomId)) error('enemy-patrol-room-unknown', eid, `敌人 ${eid}: 未知巡逻目标房间 ${enemy.patrolRoomId}`);
+    }
+
+    const radius = isNum(player.radius) ? player.radius : 0;
+    for (const door of data.doors || []) {
+      const did = register(door, '门');
+      checkFloor(door, did, '门');
+      const points = door.points || [];
+      if (points.length !== 2) error('door-points', did, `门 ${did}: 需要正好 2 个点`);
+      if (!isNum(door.width) || door.width <= 0) error('door-width', did, `门 ${did}: width 必须大于 0`);
+      else if (door.width < radius * 2 - 1e-6) warn('door-narrow', did, `门 ${did}: 宽 ${door.width}m 小于玩家直径 ${(radius * 2).toFixed(2)}m`);
+      if (door.initial !== undefined && !['open', 'closed'].includes(door.initial)) error('door-initial', did, `门 ${did}: initial 必须是 open 或 closed`);
+      if (door.height !== undefined && (!isNum(door.height) || door.height <= 0)) error('door-height', did, `门 ${did}: height 必须大于 0`);
+      if (points.length === 2 && points.every(p => isPoint(p))) {
+        const mid = [(points[0][0] + points[1][0]) / 2, (points[0][1] + points[1][1]) / 2];
+        const onEdge = rooms.some(room => room.floorId === door.floorId && (room.points || []).some((p, i, list) =>
+          isPoint(p) && isPoint(list[(i + 1) % list.length]) && segmentDistance(mid, p, list[(i + 1) % list.length]) <= DOOR_EDGE_TOLERANCE));
+        if (!onEdge) warn('door-off-boundary', did, `门 ${did}: 中点不在任何房间边上`);
+      }
+    }
+
+    // windows[]: static wall openings (sill + glass band + head). Alignment is checked against the
+    // same resolved wall layout the 3D view / exports cut, so a reported window is exactly what renders.
+    for (const win of data.windows || []) {
+      const wid = register(win, '窗户');
+      checkFloor(win, wid, '窗户');
+      const points = win.points || [];
+      if (points.length !== 2) error('window-points', wid, `窗户 ${wid}: 需要正好 2 个点（墙上的两个端点）`);
+      else checkPoints(points, wid, '窗户');
+      if (win.width !== undefined && (!isNum(win.width) || win.width <= 0)) error('window-width', wid, `窗户 ${wid}: width 必须大于 0`);
+      if (win.sillHeight !== undefined && (!isNum(win.sillHeight) || win.sillHeight < 0)) error('window-sill', wid, `窗户 ${wid}: sillHeight 必须是 ≥0 的数字`);
+      if (win.height !== undefined && (!isNum(win.height) || win.height <= 0)) error('window-height', wid, `窗户 ${wid}: height 必须大于 0`);
+      for (const key of ['frameColor', 'glassColor']) {
+        if (win[key] !== undefined && (typeof win[key] !== 'string' || !/^#[0-9a-f]{6}$/i.test(win[key]))) error('window-color', wid, `窗户 ${wid}: ${key} 必须是 #RRGGBB`);
+      }
+    }
+    const archG = root.WorkbenchGeometry;
+    if (archG?.buildWallLayout) {
+      const archData = { ...data, rooms: rooms.filter(r => validPolygon(r.points)), doors: (data.doors || []).filter(d => Array.isArray(d.points) && d.points.length === 2 && d.points.every(p => isPoint(p))), windows: (data.windows || []).filter(w => Array.isArray(w.points) && w.points.length === 2 && w.points.every(p => isPoint(p))) };
+      const layouts = new Map();
+      const layoutOf = floorId => {
+        if (!layouts.has(floorId)) layouts.set(floorId, archG.buildWallLayout(archData, floorId));
+        return layouts.get(floorId);
+      };
+      for (const win of archData.windows) {
+        if (typeof win.id !== 'string' || !floorById.has(win.floorId)) continue;
+        const layout = layoutOf(win.floorId);
+        const mid = [(win.points[0][0] + win.points[1][0]) / 2, (win.points[0][1] + win.points[1][1]) / 2];
+        if (!layout.hostHeight.has(win.id)) {
+          warn('window-off-wall', win.id, `窗户 ${win.id}: 不在任何实体墙上（开放边、栏杆或门洞位置不能开窗），不会渲染`, mid);
+          continue;
+        }
+        const hostH = layout.hostHeight.get(win.id);
+        const band = archG.resolveWindowBand(win, hostH);
+        if (band.exceeds) warn('window-too-tall', win.id, `窗户 ${win.id}: 窗台 ${isNum(win.sillHeight) ? win.sillHeight : 0.9}m + 窗高 ${isNum(win.height) ? win.height : 1.2}m 超出所在墙高 ${hostH}m`, mid);
+        const span = Math.hypot(win.points[1][0] - win.points[0][0], win.points[1][1] - win.points[0][1]);
+        const cutLen = layout.openings.filter(o => o.kind === 'window' && o.item.id === win.id).reduce((s, o) => s + Math.hypot(o.q[0] - o.p[0], o.q[1] - o.p[1]), 0);
+        if (cutLen < Math.max(span, isNum(win.width) ? win.width : 0) - .1) warn('window-door-overlap', win.id, `窗户 ${win.id}: 与门洞或墙端重叠，只切出 ${cutLen.toFixed(2)}m`, mid);
+      }
+      // Windows sharing wall length with another window are almost always a duplicate.
+      const winList = archData.windows.filter(w => typeof w.id === 'string');
+      for (let i = 0; i < winList.length; i++) {
+        for (let j = i + 1; j < winList.length; j++) {
+          const a = winList[i], b = winList[j];
+          if (a.floorId !== b.floorId) continue;
+          const ma = [(a.points[0][0] + a.points[1][0]) / 2, (a.points[0][1] + a.points[1][1]) / 2];
+          if (segmentDistance(ma, b.points[0], b.points[1]) < .2) warn('window-overlap', a.id, `窗户 ${a.id} 与 ${b.id} 在同一段墙上重叠`, ma);
+        }
+      }
+      // Doors whose opening finds no wall to cut (an open edge / railing-only boundary) still work,
+      // but the frame has nothing to sit in — usually a misplaced door.
+      for (const door of archData.doors) {
+        if (typeof door.id !== 'string' || !floorById.has(door.floorId)) continue;
+        if (!layoutOf(door.floorId).hostHeight.has(door.id)) {
+          const mid = [(door.points[0][0] + door.points[1][0]) / 2, (door.points[0][1] + door.points[1][1]) / 2];
+          warn('door-no-wall', door.id, `门 ${door.id}: 所在位置没有墙体（开放边上的门只有门框意义）`, mid);
+        }
+      }
+      // Room-level roof semantics vs. actual roof geometry (roof objects / upper-floor slabs).
+      const declaredRooms = rooms.filter(r => typeof r.id === 'string' && validPolygon(r.points) && floorById.has(r.floorId));
+      const undeclared = declaredRooms.filter(r => r.spaceType === undefined || r.roofCoverage === undefined);
+      const anyDeclared = declaredRooms.some(r => r.spaceType !== undefined || r.roofCoverage !== undefined);
+      if (anyDeclared) {
+        for (const r of undeclared) warn('room-space-missing', r.id, `房间 ${r.id}: 缺少${r.spaceType === undefined ? ' spaceType' : ''}${r.roofCoverage === undefined ? ' roofCoverage' : ''}（建筑结构未声明，3D 按兼容默认显示）`);
+      } else if (undeclared.length) {
+        warn('arch-undeclared', null, `${undeclared.length} 个房间未声明 spaceType / roofCoverage（旧版地图按兼容默认显示；新地图请逐个房间写明室内外与顶部结构）`);
+      }
+      for (const r of declaredRooms) {
+        if (!ARCH_ROOF_COVERAGES.includes(r.roofCoverage) && !isNum(r.ceilingHeight)) continue;
+        const cover = archG.resolveRoomCover(data, r);
+        const pct = v => `${Math.round(v * 100)}%`;
+        if (r.roofCoverage === 'covered' && cover.ratio < .6) warn('room-roof-missing', r.id, `房间 ${r.id}: 声明完整覆盖（covered），但屋顶物件 / 上层楼板只覆盖 ${pct(cover.ratio)}`);
+        if (r.roofCoverage === 'partial' && cover.ratio < .01) warn('room-roof-missing', r.id, `房间 ${r.id}: 声明部分覆盖（partial），但没有对应的屋顶几何`);
+        if (r.roofCoverage === 'open' && cover.ratio > .5) warn('room-roof-unexpected', r.id, `房间 ${r.id}: 声明露天（open），但被屋顶 / 上层楼板覆盖 ${pct(cover.ratio)}`);
+        if (isNum(r.ceilingHeight) && (cover.overheadHeights || []).length && !cover.overheadHeights.some(h => Math.abs(h - r.ceilingHeight) <= .35)) {
+          warn('room-ceiling-mismatch', r.id, `房间 ${r.id}: ceilingHeight=${r.ceilingHeight}m 与实际顶部几何高度（${cover.overheadHeights.join(' / ')}m）都不一致`);
+        }
+      }
+      // Overlapping roof objects at the same height double the roof geometry.
+      const roofObjs = objects.filter(o => o.kind === 'roof' && typeof o.id === 'string' && validPolygon(o.points) && floorById.has(o.floorId) && !Array.isArray(o.states));
+      const roofY = o => (isNum(floorById.get(o.floorId)?.elevation) ? floorById.get(o.floorId).elevation : 0) + (isNum(o.baseHeight) ? o.baseHeight : 0);
+      for (let i = 0; i < roofObjs.length; i++) {
+        for (let j = i + 1; j < roofObjs.length; j++) {
+          const a = roofObjs[i], b = roofObjs[j];
+          if (Math.abs(roofY(a) - roofY(b)) > .3) continue;
+          const A = box(a.points), B = box(b.points);
+          const overlap = Math.max(0, Math.min(A.x1, B.x1) - Math.max(A.x0, B.x0)) * Math.max(0, Math.min(A.z1, B.z1) - Math.max(A.z0, B.z0));
+          if (overlap > 1) warn('roof-overlap', a.id, `屋顶 ${a.id} 与 ${b.id} 在同一高度重叠 ${overlap.toFixed(1)} m²`);
+        }
+      }
+      // Thin wall objects laid along an existing room wall duplicate it (use edgeOverrides / windows instead).
+      for (const o of objects) {
+        if (o.kind !== 'wall' || typeof o.id !== 'string' || !validPolygon(o.points) || !floorById.has(o.floorId) || Array.isArray(o.states)) continue;
+        const B = box(o.points);
+        const w = B.x1 - B.x0, d = B.z1 - B.z0;
+        if (Math.min(w, d) > .6 || Math.max(w, d) < .8) continue;
+        const along = w >= d
+          ? [[B.x0, (B.z0 + B.z1) / 2], [B.x1, (B.z0 + B.z1) / 2]]
+          : [[(B.x0 + B.x1) / 2, B.z0], [(B.x0 + B.x1) / 2, B.z1]];
+        const mid = [(along[0][0] + along[1][0]) / 2, (along[0][1] + along[1][1]) / 2];
+        const hit = layoutOf(o.floorId).runs.some(run => run.type === 'wall' && segmentDistance(mid, run.a, run.b) < .35 &&
+          segmentDistance(along[0], run.a, run.b) < .35 && segmentDistance(along[1], run.a, run.b) < .35);
+        if (hit) warn('wall-object-duplicates-room-wall', o.id, `墙体物件 ${o.id}: 与房间外围墙重叠（重复墙体；窗洞请用 windows[]，墙高差异请用 edgeOverrides）`, mid);
+      }
+    }
+
+    const playerHeight = player.height;
+    const clearanceHeight = isNum(playerHeight) && playerHeight > 0 ? playerHeight : 0;
+    const floorLevel = floorId => {
+      const level = typeof floorId === 'string' ? floorById.get(floorId)?.elevation : undefined;
+      return isNum(level) ? level : 0;
+    };
+    // Objects with states may move aside; objects hung at or above head height do not block walking.
+    const blocksRoute = object => !(Array.isArray(object.states) && object.states.length >= 1) &&
+      !(isNum(playerHeight) && playerHeight > 0 && isNum(object.baseHeight) && object.baseHeight >= playerHeight);
+    const solids = objects.filter(object => object.solid === true && (object.points || []).length >= 3 && object.points.every(p => isPoint(p)) &&
+      blocksRoute(object));
+    let main = null;
+    for (const route of data.routes || []) {
+      const rid = register(route, '路线');
+      checkFloor(route, rid, '路线');
+      if (!ROUTE_KINDS.includes(route.kind)) error('route-kind', rid, `路线 ${rid}: kind 非法`);
+      const points = route.points || [];
+      if (points.length < 2) error('route-points', rid, `路线 ${rid}: 至少 2 个点`);
+      checkPoints(points, rid, '路线', true);
+      if (route.kind === 'main') {
+        if (main) warn('main-multiple', rid, '有多条主线；压力节奏只用第一条');
+        else main = route;
+      }
+      if (radius > 0 && points.length >= 2 && points.every(p => isPoint(p, true))) {
+        const routeLevel = floorLevel(route.floorId);
+        const heights = points.map(p => (p.length === 3 ? p[2] : routeLevel));
+        for (const object of solids) {
+          if (object.floorId !== route.floorId) continue;
+          // Vertical range of the object; a segment passing wholly above or below it is clear.
+          const objLow = floorLevel(object.floorId) + (isNum(object.baseHeight) ? object.baseHeight : 0);
+          const wallHeight = object.kind === 'wall' ? root.WorkbenchGeometry?.resolveIndependentWallHeight(data, object) : null;
+          if (wallHeight === 0) continue;
+          const objHigh = Number.isFinite(wallHeight) ? objLow + wallHeight : (isNum(object.height) && object.height > 0 ? objLow + object.height : Infinity);
+          const hit = points.slice(1).findIndex((p, i) => {
+            const segLow = Math.min(heights[i], heights[i + 1]);
+            const segHigh = Math.max(heights[i], heights[i + 1]) + clearanceHeight;
+            if (segHigh <= objLow || segLow >= objHigh) return false;
+            return segmentPolygonDistance(points[i], p, object.points) < radius - 1e-6;
+          });
+          if (hit >= 0) warn('route-clearance', rid, `路线 ${rid}: 离阻挡物件 ${object.id} 不足玩家半径 ${radius}m`, closestRoutePoint(points[hit], points[hit + 1], object.points));
+        }
+      }
+    }
+    if (!main) error('main-missing', null, '缺少 kind="main" 的主线');
+
+    for (const stair of data.stairs || []) {
+      const sid = register(stair, '楼梯');
+      for (const key of ['fromFloorId', 'toFloorId']) {
+        if (!floorById.has(stair[key])) error('stairs-floor-unknown', sid, `楼梯 ${sid}: 未知 ${key} ${stair[key]}`);
+      }
+      if (stair.bottom !== undefined && !SIDES.includes(stair.bottom)) error('stairs-bottom', sid, `楼梯 ${sid}: bottom 必须是 8 方位之一 (N/NE/E/SE/S/SW/W/NW)`);
+      const points = stair.points || [];
+      if (points.length < 3) error('stairs-points', sid, `楼梯 ${sid}: 至少 3 个点`);
+      checkPoints(points, sid, '楼梯');
+    }
+
+    // Vertical ladder validation (cross-floor or same-floor climbable interactable)
+    for (const obj of objects) {
+      if (obj.kind !== 'ladder') continue;
+      const lid = typeof obj.id === 'string' ? obj.id : '(unnamed ladder)';
+      if (obj.fromFloorId !== undefined && !floorById.has(obj.fromFloorId)) {
+        error('ladder-floor-unknown', lid, `梯子 ${lid}: 未知起始层 fromFloorId=${obj.fromFloorId}`);
+      }
+      if (obj.toFloorId !== undefined && obj.toFloorId !== '' && !floorById.has(obj.toFloorId)) {
+        error('ladder-floor-unknown', lid, `梯子 ${lid}: 未知目标层 toFloorId=${obj.toFloorId}`);
+      }
+      if (obj.mountSide !== undefined && !SIDES.includes(obj.mountSide)) {
+        error('ladder-mount-side', lid, `梯子 ${lid}: mountSide 必须是 8 方位之一 (N/NE/E/SE/S/SW/W/NW)`);
+      }
+      if (obj.fromFloorId && obj.toFloorId && obj.fromFloorId !== obj.toFloorId && floorById.has(obj.fromFloorId) && floorById.has(obj.toFloorId)) {
+        const G = root.WorkbenchGeometry;
+        const lad = G?.resolveLadderGeometry ? G.resolveLadderGeometry(data, obj) : null;
+        if (lad && !lad.bottomHasRoom) warn('ladder-no-lower-room', lid, `梯子 ${lid}: 下层 ${lad.lowFloorId} 落脚点不在房间内`);
+        if (lad && !lad.topHasSurface) warn('ladder-no-upper-room', lid, `梯子 ${lid}: 上层 ${lad.upperFloorId} 开口旁没有可行走房间`);
+      }
+    }
+
+    for (const water of data.water || []) {
+      const wid = register(water, '水面');
+      checkFloor(water, wid, '水面');
+      const points = water.points || [];
+      if (points.length < 3) error('water-points', wid, `水面 ${wid}: 至少 3 个点`);
+      checkPoints(points, wid, '水面');
+    }
+
+    const objectById = new Map(objects.filter(o => typeof o.id === 'string').map(o => [o.id, o]));
+    const enemyIds = new Set((data.enemies || []).filter(e => typeof e.id === 'string').map(e => e.id));
+    const roomIds = new Set(rooms.filter(r => typeof r.id === 'string').map(r => r.id));
+    const doorIds = new Set((data.doors || []).filter(d => typeof d.id === 'string').map(d => d.id));
+    const openedDoors = [];
+    for (const link of data.links || []) {
+      const lid = register(link, '连接');
+      const sources = link.from, targets = link.to;
+      if (link.require !== undefined && !['all', 'any'].includes(link.require)) error('link-require', lid, `连接 ${lid}: require 必须是 all 或 any`);
+      if (!(Array.isArray(sources) && sources.length && sources.every(s => typeof s === 'string') &&
+        Array.isArray(targets) && targets.length &&
+        targets.every(t => isObject(t) && typeof t.id === 'string' && typeof t.state === 'string'))) {
+        error('link-endpoints', lid, `连接 ${lid}: from 需要非空 ID 数组，to 需要非空 {id, state} 数组`);
+        continue;
+      }
+      openedDoors.push(...targets.filter(t => t.state === 'open').map(t => t.id));
+      for (const source of sources) {
+        if (!objectById.has(source) && !enemyIds.has(source) && !roomIds.has(source)) error('link-from-unknown', lid, `连接 ${lid}: from 里的 ${source} 不是已有的物件、敌人或房间`);
+      }
+      for (const { id: tid, state } of targets) {
+        if (objectById.has(tid)) {
+          if (!stateIds(objectById.get(tid)).includes(state)) error('link-to-state', lid, `连接 ${lid}: 物件 ${tid} 没有状态 ${state}`);
+        } else if (doorIds.has(tid)) {
+          if (!['open', 'closed'].includes(state)) error('link-to-state', lid, `连接 ${lid}: 门 ${tid} 的状态只能是 open 或 closed`);
+        } else {
+          error('link-to-unknown', lid, `连接 ${lid}: to 里的 ${tid} 不是已有的物件或门`);
+        }
+      }
+    }
+
+    for (const door of data.doors || []) {
+      if (door.initial === 'closed' && !openedDoors.includes(door.id)) warn('door-closed-unlinked', door.id, `门 ${door.id}: 初始关闭，但没有连接把它设为 open`);
+    }
+
+    if (meta.proximity !== undefined) {
+      let rules = meta.proximity;
+      if (!Array.isArray(rules)) {
+        error('proximity-field', null, 'meta.proximity 必须是数组');
+        rules = [];
+      }
+      const objectKinds = objects.filter(o => typeof o.kind === 'string').map(o => o.kind);
+      const enemyTypes = (data.enemies || []).filter(e => typeof e.enemyType === 'string').map(e => e.enemyType);
+      for (const rule of rules) {
+        if (isObject(rule)) register(rule, '邻近规则');
+        const pid = isObject(rule) && typeof rule.id === 'string' ? rule.id : null;
+        const problem = proximityProblem(rule);
+        if (problem) {
+          error('proximity-field', pid, `邻近规则 ${pid}: ${problem}`);
+          continue;
+        }
+        for (const kind of rule.kinds || []) {
+          if (!objectKinds.includes(kind)) warn('proximity-kind-unused', pid, `邻近规则 ${pid}: 地图里没有 kind 为 ${kind} 的物件`);
+        }
+        for (const enemyType of rule.enemyTypes || []) {
+          if (!enemyTypes.includes(enemyType)) warn('proximity-kind-unused', pid, `邻近规则 ${pid}: 地图里没有 enemyType 为 ${enemyType} 的敌人`);
+        }
+      }
+    }
+
+    for (const note of data.reviewNotes || []) {
+      const nid = register(note, '备注');
+      if (!NOTE_STATUSES.includes(note.status)) error('note-status', nid, `备注 ${nid}: status 非法`);
+      // Absent or "" means "not pinned to an entity"; anything else must name a real id.
+      if (present(note.targetId) && note.targetId !== '' && (typeof note.targetId !== 'string' || !ids.has(note.targetId))) error('note-target', nid, `备注 ${nid}: targetId 不存在 ${note.targetId}`);
+      if (note.at !== undefined) {
+        if (!isPoint(note.at)) error('point-invalid', nid, `备注 ${nid}: at 格式错误`);
+        else if (!inBounds(note.at)) error('point-out-of-bounds', nid, `备注 ${nid}: at 超出 bounds`);
+      }
+      if (note.floorId !== undefined && !floorById.has(note.floorId)) error('floor-unknown', nid, `备注 ${nid}: 未知楼层 ${note.floorId}`);
+    }
+
+    return {
+      errors,
+      warnings,
+      stats: {
+        rooms: rooms.length,
+        objects: objects.length,
+        enemies: (data.enemies || []).length,
+        routes: (data.routes || []).length,
+        doors: (data.doors || []).length,
+        stairs: (data.stairs || []).length,
+        water: (data.water || []).length,
+        windows: (data.windows || []).length,
+      },
+    };
+  }
+
+  const api = { validate, pointInPolygon, segmentDistance, segmentPolygonDistance, polygonArea };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.WorkbenchValidate = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+
+/* === viewer-pacing.js === */
+/* Pacing calculation: pressure along the main route from nearby enemies,
+   with optional wall-occlusion attenuation (solid walls attenuate pressure while doorways pass through).
+   Chart drawing lives in workbench.js; this file owns the algorithm and geometry helpers. */
+(() => {
+  'use strict';
+  const inPoly = (point, polygon) => {
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      const xi = polygon[i][0], zi = polygon[i][1];
+      const xj = polygon[j][0], zj = polygon[j][1];
+      if (((zi > point[1]) !== (zj > point[1])) && (point[0] < (xj - xi) * (point[1] - zi) / (zj - zi) + xi)) inside = !inside;
+    }
+    return inside;
+  };
+  const resample = (points, step) => {
+    const out = [[0, points[0][0], points[0][1], points[0][2]]];
+    let total = 0;
+    for (let i = 0; i < points.length - 1; i++) {
+      const a = points[i], b = points[i + 1];
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const count = Math.max(1, Math.ceil(length / step));
+      for (let k = 1; k <= count; k++) {
+        const t = k / count;
+        const y = Number.isFinite(a[2]) && Number.isFinite(b[2]) ? a[2] + (b[2] - a[2]) * t : undefined;
+        out.push([total + length * t, a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, y]);
+      }
+      total += length;
+    }
+    return out;
+  };
+  const segDist = (point, a, b) => {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const length = dx * dx + dz * dz;
+    const t = length ? Math.max(0, Math.min(1, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dz) / length)) : 0;
+    return Math.hypot(point[0] - a[0] - t * dx, point[1] - a[1] - t * dz);
+  };
+
+  // Proper 2D segment intersection test (excludes tiny endpoint grazing).
+  const segmentsCross = (a, b, c, d) => {
+    const abx = b[0] - a[0], abz = b[1] - a[1];
+    const cdx = d[0] - c[0], cdz = d[1] - c[1];
+    const denom = abx * cdz - abz * cdx;
+    if (Math.abs(denom) < 1e-8) return false;
+    const acx = c[0] - a[0], acz = c[1] - a[1];
+    const t = (acx * cdz - acz * cdx) / denom;
+    const u = (acx * abz - acz * abx) / denom;
+    return t > 0.01 && t < 0.99 && u > 0.01 && u < 0.99;
+  };
+
+  const cutEdgeByDoors = (a, b, doors) => {
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const len = Math.hypot(dx, dz);
+    if (len < 0.15) return [];
+    const ux = dx / len, uz = dz / len;
+    const cuts = [];
+    for (const door of doors || []) {
+      if (!door.points || door.points.length !== 2) continue;
+      if (door.initial === 'closed') continue;
+      const mid = [(door.points[0][0] + door.points[1][0]) / 2, (door.points[0][1] + door.points[1][1]) / 2];
+      if (segDist(mid, a, b) > 0.25) continue;
+      const t0 = (door.points[0][0] - a[0]) * ux + (door.points[0][1] - a[1]) * uz;
+      const t1 = (door.points[1][0] - a[0]) * ux + (door.points[1][1] - a[1]) * uz;
+      const lo = Math.max(0, Math.min(t0, t1));
+      const hi = Math.min(len, Math.max(t0, t1));
+      if (hi - lo > 0.05) cuts.push([lo, hi]);
+    }
+    if (!cuts.length) return [[a, b]];
+    cuts.sort((x, y) => x[0] - y[0]);
+    const spans = [];
+    let cur = 0;
+    const pt = t => [a[0] + ux * t, a[1] + uz * t];
+    for (const [lo, hi] of cuts) {
+      if (lo > cur + 0.05) spans.push([pt(cur), pt(lo)]);
+      cur = Math.max(cur, hi);
+    }
+    if (len > cur + 0.05) spans.push([pt(cur), pt(len)]);
+    return spans;
+  };
+
+  const buildFloorWalls = (rooms = [], doors = [], floors = []) => {
+    const floorHeight = new Map(floors.map(f => [f.id, f.height > 0 ? f.height : 3]));
+    const G = typeof window !== 'undefined' ? window.WorkbenchGeometry : (typeof require === 'function' ? (() => { try { return require('./map-geometry.js'); } catch { return null; } })() : null);
+    const byFloor = new Map();
+    const roomsByFloor = new Map();
+    for (const room of rooms || []) {
+      if (!room.points || room.points.length < 3) continue;
+      const fid = room.floorId || 'default';
+      if (!roomsByFloor.has(fid)) roomsByFloor.set(fid, []);
+      roomsByFloor.get(fid).push(room);
+    }
+    for (const [fid, fRooms] of roomsByFloor.entries()) {
+      const fDoors = (doors || []).filter(d => (d.floorId || 'default') === fid && d.points?.length === 2);
+      const openDoors = fDoors.filter(d => d.initial !== 'closed');
+      const wallHeightOf = room => (Number.isFinite(room.wallHeight) ? room.wallHeight : (floorHeight.get(fid) || 3));
+      const segs = [];
+      if (G && typeof G.wallRuns === 'function' && typeof G.wallSpans === 'function') {
+        // Same typed runs as the 3D view (wallHeight + openEdges + edgeOverrides); windows never open sight lines.
+        const runs = G.wallRuns(fRooms, wallHeightOf, { floorHeight: floorHeight.get(fid) || 3 });
+        for (const run of runs) {
+          for (const [p, q] of G.wallSpans(run.a, run.b, openDoors)) {
+            segs.push([p, q]);
+          }
+        }
+      } else {
+        for (const room of fRooms) {
+          if (wallHeightOf(room) <= 0.1) continue;
+          const openSet = new Set(Array.isArray(room.openEdges) ? room.openEdges : []);
+          for (let i = 0; i < room.points.length; i++) {
+            if (openSet.has(i)) continue;
+            const a = room.points[i], b = room.points[(i + 1) % room.points.length];
+            for (const span of cutEdgeByDoors(a, b, openDoors)) segs.push(span);
+          }
+        }
+      }
+      for (const d of fDoors) {
+        if (d.initial === 'closed') segs.push([d.points[0], d.points[1]]);
+      }
+      byFloor.set(fid, segs);
+    }
+    return byFloor;
+  };
+
+  const countWallCrossings = (p1, p2, walls) => {
+    if (!walls || !walls.length) return 0;
+    let count = 0;
+    const minX = Math.min(p1[0], p2[0]), maxX = Math.max(p1[0], p2[0]);
+    const minZ = Math.min(p1[1], p2[1]), maxZ = Math.max(p1[1], p2[1]);
+    for (let i = 0; i < walls.length; i++) {
+      const w = walls[i];
+      const a = w[0], b = w[1];
+      if (Math.max(a[0], b[0]) < minX || Math.min(a[0], b[0]) > maxX || Math.max(a[1], b[1]) < minZ || Math.min(a[1], b[1]) > maxZ) continue;
+      if (segmentsCross(p1, p2, a, b)) count++;
+    }
+    return count;
+  };
+
+  const occludedFactor = (p1, p2, walls, attenuation = 0.28) => {
+    const crossings = countWallCrossings(p1, p2, walls);
+    return crossings === 0 ? 1 : Math.pow(attenuation, crossings);
+  };
+
+  const compute = ({
+    routes = [],
+    enemies = [],
+    rooms = [],
+    doors = [],
+    weights = {},
+    lambda = 5.5,
+    aggro = 8,
+    step = 1,
+    offPath = 7,
+    skipRoom = () => false,
+    floors = [],
+    wallOcclusion = false,
+    wallAttenuation = 0.28,
+    wallsByFloor = null,
+  } = {}) => {
+    const main = routes.find(route => route.kind === 'main') || routes[0];
+    const exit = routes.find(route => route.kind === 'exit');
+    if (!main || !main.points) return null;
+    const route = main.points.concat(exit ? exit.points.slice(1) : []);
+    const activeRooms = rooms.filter(room => !skipRoom(room));
+    const elevation = new Map(floors.map(floor => [floor.id, floor.elevation]));
+    const profiles = elevation.size > 1 && route.some(point => Number.isFinite(point[2]));
+    const routePoints = [
+      ...main.points.map(point => [point[0], point[1], point[2] ?? elevation.get(main.floorId)]),
+      ...(exit ? exit.points.slice(1).map(point => [point[0], point[1], point[2] ?? elevation.get(exit.floorId)]) : []),
+    ];
+    const floorOffset = .65;
+    const atElevation = (item, y) => !profiles || !Number.isFinite(y) || !elevation.has(item.floorId)
+      || Math.abs(y - elevation.get(item.floorId)) <= floorOffset;
+    const activeEnemies = enemies.filter(enemy => enemy.center);
+    const floorWalls = wallOcclusion ? (wallsByFloor || buildFloorWalls(activeRooms, doors, floors)) : null;
+
+    const samples = resample(routePoints, step).map(([s, x, z, y]) => {
+      let pressure = 0;
+      const nearby = [];
+      for (const enemy of activeEnemies) {
+        if (enemy.branch === 'optional' || !atElevation(enemy, y)) continue;
+        const distance = Math.hypot(x - enemy.center[0], z - enemy.center[1]);
+        let factor = 1;
+        let blocked = false;
+        if (wallOcclusion && floorWalls) {
+          const walls = floorWalls.get(enemy.floorId || 'default');
+          const crossings = countWallCrossings([x, z], enemy.center, walls);
+          if (crossings > 0) {
+            factor = Math.pow(wallAttenuation, crossings);
+            blocked = true;
+          }
+        }
+        pressure += (weights[enemy.enemyType] ?? 1) * Math.exp(-distance / lambda) * factor;
+        if (distance <= aggro && !blocked) nearby.push(enemy);
+      }
+      const room = activeRooms.find(item => atElevation(item, y) && inPoly([x, z], item.points))?.id || null;
+      return { s, x, z, y, p: pressure, n: nearby.length, nearby, room };
+    });
+    if (!samples.length) return null;
+    const L = samples[samples.length - 1].s;
+    let best = 0;
+    for (let i = 1; i < samples.length; i++) if (samples[i].p > samples[best].p) best = i;
+    const peak = { i: best, v: samples[best].p, s: samples[best].s, room: samples[best].room };
+    const concurrentPeak = samples.reduce((value, sample) => Math.max(value, sample.n), 0);
+    const restThreshold = peak.v * 0.2;
+    const rest = [];
+    let start = null;
+    samples.forEach((sample, index) => {
+      if (sample.p < restThreshold) {
+        if (start === null) start = index;
+      } else {
+        if (start !== null && samples[index - 1].s - samples[start].s >= 4) rest.push([samples[start].s, samples[index - 1].s]);
+        start = null;
+      }
+    });
+    if (start !== null && L - samples[start].s >= 4) rest.push([samples[start].s, L]);
+    const bands = [];
+    let current = null;
+    samples.forEach(sample => {
+      if (sample.room) {
+        if (current && current.room === sample.room) current.b = sample.s;
+        else {
+          current = { room: sample.room, a: sample.s, b: sample.s };
+          bands.push(current);
+        }
+      } else current = null;
+    });
+    const mainEnemies = activeEnemies.filter(enemy => enemy.branch !== 'optional');
+    const distances = mainEnemies.map(enemy => {
+      let minimum = 1e9;
+      for (let i = 0; i < route.length - 1; i++) minimum = Math.min(minimum, segDist(enemy.center, route[i], route[i + 1]));
+      return minimum;
+    });
+    const sorted = distances.slice().sort((a, b) => a - b);
+    return {
+      L,
+      samples,
+      peak,
+      concurrentPeak,
+      restThreshold,
+      rest,
+      bands,
+      route,
+      wallOcclusion: Boolean(wallOcclusion),
+      median: sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0,
+      offPath: distances.filter(value => value > offPath).length,
+      mainCount: mainEnemies.length,
+      optionalCount: activeEnemies.length - mainEnemies.length,
+    };
+  };
+  const api = { compute, inPoly, resample, segDist, segmentsCross, buildFloorWalls, countWallCrossings, occludedFactor };
+  if (typeof window !== 'undefined') window.ViewerPacing = api;
+  if (typeof module === 'object' && module.exports) module.exports = api;
+})();
+
+
+/* === glb-exporter.js === */
+/* Zero-dependency binary glTF 2.0 (.glb) whitebox exporter for LevelWorkbench.
+   Works in both browser (window.MapGlbExporter) and Node.js (module.exports).
+   Coordinate mapping: AI_MAP_SPEC (+X East, +Y Up, +Z North) -> glTF 2.0 right-handed (+X, +Y, -Z). */
+(function (root) {
+  'use strict';
+
+  function getGeometryLib() {
+    if (typeof module === 'object' && module.exports) return require('./map-geometry.js');
+    return root.WorkbenchGeometry;
+  }
+
+  function hexToLinearRgba(hex, alpha = 1) {
+    const clean = String(hex || '#c8bda8').replace(/^#/, '');
+    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
+    const valid = /^[0-9a-fA-F]{6}$/.test(full) ? full : 'c8bda8';
+    const r = parseInt(valid.slice(0, 2), 16) / 255;
+    const g = parseInt(valid.slice(2, 4), 16) / 255;
+    const b = parseInt(valid.slice(4, 6), 16) / 255;
+    const toLin = c => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    return [Number(toLin(r).toFixed(4)), Number(toLin(g).toFixed(4)), Number(toLin(b).toFixed(4)), Number(Math.max(0, Math.min(1, alpha)).toFixed(4))];
+  }
+
+  function polyArea2D(pts) {
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      sum += a[0] * b[1] - b[0] * a[1];
+    }
+    return sum * 0.5;
+  }
+
+  function pointInTri2D(p, a, b, c) {
+    const cross = (u, v, w) => (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0]);
+    const c1 = cross(a, b, p), c2 = cross(b, c, p), c3 = cross(c, a, p);
+    return c1 >= -1e-7 && c2 >= -1e-7 && c3 >= -1e-7;
+  }
+
+  // Ear-clipping triangulation for simple CCW 2D polygons.
+  function triangulateCCW(pts) {
+    const n = pts.length;
+    if (n < 3) return [];
+    const idx = [];
+    for (let i = 0; i < n; i++) idx.push(i);
+    const tris = [];
+    let guard = 0;
+    while (idx.length > 3 && guard++ < n * n + 8) {
+      let clipped = false;
+      for (let i = 0; i < idx.length; i++) {
+        const iPrev = idx[(i - 1 + idx.length) % idx.length];
+        const iCurr = idx[i];
+        const iNext = idx[(i + 1) % idx.length];
+        const a = pts[iPrev], b = pts[iCurr], c = pts[iNext];
+        const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if (cross <= 1e-7) continue;
+        let containsOther = false;
+        for (let j = 0; j < idx.length; j++) {
+          const k = idx[j];
+          if (k === iPrev || k === iCurr || k === iNext) continue;
+          if (pointInTri2D(pts[k], a, b, c)) { containsOther = true; break; }
+        }
+        if (containsOther) continue;
+        tris.push([iPrev, iCurr, iNext]);
+        idx.splice(i, 1);
+        clipped = true;
+        break;
+      }
+      if (!clipped) break;
+    }
+    if (idx.length === 3) tris.push([idx[0], idx[1], idx[2]]);
+    // Fallback fan if degenerate
+    if (!tris.length && n >= 3) {
+      for (let i = 1; i < n - 1; i++) tris.push([0, i, i + 1]);
+    }
+    return tris;
+  }
+
+  function createBucket() {
+    return { positions: [], normals: [], indices: [] };
+  }
+
+  function pushTri(bucket, a, b, c, desiredNormal) {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-8) return;
+    nx /= len; ny /= len; nz /= len;
+    let p1 = a, p2 = b, p3 = c;
+    if (desiredNormal) {
+      const dot = nx * desiredNormal[0] + ny * desiredNormal[1] + nz * desiredNormal[2];
+      if (dot < 0) {
+        p2 = c; p3 = b;
+        nx = -nx; ny = -ny; nz = -nz;
+      }
+    }
+    const base = bucket.positions.length / 3;
+    bucket.positions.push(p1[0], p1[1], p1[2], p2[0], p2[1], p2[2], p3[0], p3[1], p3[2]);
+    bucket.normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    bucket.indices.push(base, base + 1, base + 2);
+  }
+
+  function pushQuad(bucket, a, b, c, d, desiredNormal) {
+    pushTri(bucket, a, b, c, desiredNormal);
+    pushTri(bucket, a, c, d, desiredNormal);
+  }
+
+  // Oriented box in glTF (+X, +Y, -Z) space. yawRad matches Three.js rotation.y = atan2(dz, dx).
+  function addOrientedBox(bucket, centerM, sizeM, yawRad = 0) {
+    const cx = centerM[0], cy = centerM[1], cz = -centerM[2];
+    const hx = Math.max(1e-4, sizeM[0] / 2);
+    const hy = Math.max(1e-4, sizeM[1] / 2);
+    const hz = Math.max(1e-4, sizeM[2] / 2);
+    const cos = Math.cos(yawRad), sin = Math.sin(yawRad);
+    const xform = (lx, ly, lz) => [
+      cx + lx * cos + lz * sin,
+      cy + ly,
+      cz - lx * sin + lz * cos,
+    ];
+    const rotN = (nx, ny, nz) => [nx * cos + nz * sin, ny, -nx * sin + nz * cos];
+
+    const v000 = xform(-hx, -hy, -hz), v100 = xform(hx, -hy, -hz);
+    const v110 = xform(hx, hy, -hz), v010 = xform(-hx, hy, -hz);
+    const v001 = xform(-hx, -hy, hz), v101 = xform(hx, -hy, hz);
+    const v111 = xform(hx, hy, hz), v011 = xform(-hx, hy, hz);
+
+    pushQuad(bucket, v001, v101, v111, v011, rotN(0, 0, 1));
+    pushQuad(bucket, v100, v000, v010, v110, rotN(0, 0, -1));
+    pushQuad(bucket, v101, v100, v110, v111, rotN(1, 0, 0));
+    pushQuad(bucket, v000, v001, v011, v010, rotN(-1, 0, 0));
+    pushQuad(bucket, v011, v111, v110, v010, rotN(0, 1, 0));
+    pushQuad(bucket, v000, v100, v101, v001, rotN(0, -1, 0));
+  }
+
+  // Extrude 2D plan polygon ([x, z] meters) vertically from bottomY to bottomY + height.
+  function addExtrudedPolygon(bucket, polygonM, bottomY, height) {
+    if (!Array.isArray(polygonM) || polygonM.length < 3 || !(height > 1e-4)) return;
+    // Remove duplicate consecutive vertices
+    const cleaned = [];
+    for (const p of polygonM) {
+      const prev = cleaned[cleaned.length - 1];
+      if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-5) cleaned.push([p[0], p[1]]);
+    }
+    if (cleaned.length >= 2 && Math.hypot(cleaned[0][0] - cleaned[cleaned.length - 1][0], cleaned[0][1] - cleaned[cleaned.length - 1][1]) <= 1e-5) {
+      cleaned.pop();
+    }
+    if (cleaned.length < 3) return;
+    const ccw = polyArea2D(cleaned) >= 0 ? cleaned : cleaned.slice().reverse();
+    const tris = triangulateCCW(ccw);
+    const topY = bottomY + height;
+    const to3 = (p, y) => [p[0], y, -p[1]];
+
+    for (const [i0, i1, i2] of tris) {
+      pushTri(bucket, to3(ccw[i0], topY), to3(ccw[i1], topY), to3(ccw[i2], topY), [0, 1, 0]);
+      pushTri(bucket, to3(ccw[i0], bottomY), to3(ccw[i2], bottomY), to3(ccw[i1], bottomY), [0, -1, 0]);
+    }
+    for (let i = 0; i < ccw.length; i++) {
+      const a = ccw[i], b = ccw[(i + 1) % ccw.length];
+      const dx = b[0] - a[0], dz = b[1] - a[1];
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-6) continue;
+      // For CCW polygon in (x, z), outward normal in (x, z) is (dz, -dx); in glTF (x, -z) that is (dz, 0, dx)
+      const outN = [dz / len, 0, dx / len];
+      pushQuad(bucket, to3(a, bottomY), to3(b, bottomY), to3(b, topY), to3(a, topY), outN);
+    }
+  }
+
+  function addCylinder(bucket, bottomM, radiusM, heightM, segments = 12) {
+    const cx = bottomM[0], y0 = bottomM[1], cz = -bottomM[2];
+    const y1 = y0 + Math.max(0.1, heightM);
+    const r = Math.max(0.05, radiusM);
+    const topCenter = [cx, y1, cz];
+    const botCenter = [cx, y0, cz];
+    for (let i = 0; i < segments; i++) {
+      const a0 = (i / segments) * Math.PI * 2;
+      const a1 = ((i + 1) / segments) * Math.PI * 2;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0);
+      const c1 = Math.cos(a1), s1 = Math.sin(a1);
+      const b0 = [cx + c0 * r, y0, cz + s0 * r];
+      const b1 = [cx + c1 * r, y0, cz + s1 * r];
+      const t0 = [cx + c0 * r, y1, cz + s0 * r];
+      const t1 = [cx + c1 * r, y1, cz + s1 * r];
+      const midA = (a0 + a1) * 0.5;
+      pushQuad(bucket, b0, b1, t1, t0, [Math.cos(midA), 0, Math.sin(midA)]);
+      pushTri(bucket, topCenter, t1, t0, [0, 1, 0]);
+      pushTri(bucket, botCenter, b0, b1, [0, -1, 0]);
+    }
+  }
+
+  function pad4(n) {
+    return (n + 3) & ~3;
+  }
+
+  function encodeUtf8(str) {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str);
+    return Uint8Array.from(Buffer.from(str, 'utf8'));
+  }
+
+  function buildGlbFromBaked(baked, opts = {}) {
+    const includeEnemies = opts.includeEnemies !== false;
+    const includeInactiveStates = Boolean(opts.includeInactiveStates);
+
+    const materialIndex = new Map();
+    const materials = [];
+    const getMatIdx = (hex, alpha = 1) => {
+      const a = Number(Math.max(0, Math.min(1, alpha)).toFixed(2));
+      const key = `${String(hex || '#c8bda8').toLowerCase()}|${a}`;
+      if (materialIndex.has(key)) return materialIndex.get(key);
+      const idx = materials.length;
+      const mat = {
+        name: `Mat_${idx}_${key.replace(/[^a-z0-9]/gi, '_')}`,
+        pbrMetallicRoughness: {
+          baseColorFactor: hexToLinearRgba(hex, a),
+          metallicFactor: 0,
+          roughnessFactor: a < 0.99 ? 0.45 : 0.86,
+        },
+        doubleSided: a < 0.99,
+      };
+      if (a < 0.99) mat.alphaMode = 'BLEND';
+      materials.push(mat);
+      materialIndex.set(key, idx);
+      return idx;
+    };
+
+    // Group geometry by semantic category -> material index -> bucket
+    const categories = new Map();
+    const getBucket = (cat, hex, alpha = 1) => {
+      if (!categories.has(cat)) categories.set(cat, new Map());
+      const matIdx = getMatIdx(hex, alpha);
+      const byMat = categories.get(cat);
+      if (!byMat.has(matIdx)) byMat.set(matIdx, createBucket());
+      return byMat.get(matIdx);
+    };
+
+    for (const r of baked.rooms || []) {
+      const bucket = getBucket('Rooms', r.color || '#e7dcc5', 1);
+      if (r.isRect) addOrientedBox(bucket, r.centerM, r.sizeM, 0);
+      else addExtrudedPolygon(bucket, r.polygonM, r.topYM - r.thicknessM, r.thicknessM);
+    }
+
+    for (const w of baked.walls || []) {
+      if (w.wallType === 'railing') {
+        // Railing: posts + top rail + mid rail (not a shortened solid wall).
+        const bucket = getBucket('Railings', '#6f6a60', 1);
+        const len = w.sizeM[0], h = w.sizeM[1], yaw = w.yawRad || 0;
+        const ux = Math.cos(yaw), uz = Math.sin(yaw);
+        const bottom = w.centerM[1] - h / 2;
+        const posts = Math.max(2, Math.round(len / 1.2) + 1);
+        for (let k = 0; k < posts; k++) {
+          const t = -len / 2 + len * (k / (posts - 1));
+          addOrientedBox(bucket, [w.centerM[0] + ux * t, bottom + h / 2, w.centerM[2] + uz * t], [.06, h, .06], yaw);
+        }
+        addOrientedBox(bucket, [w.centerM[0], bottom + h - .03, w.centerM[2]], [len, .06, .07], yaw);
+        addOrientedBox(bucket, [w.centerM[0], bottom + h * .5, w.centerM[2]], [len, .04, .04], yaw);
+        continue;
+      }
+      const bucket = getBucket('Walls', w.wallType === 'low_wall' ? '#ddd2bb' : '#e9e0cd', 1);
+      addOrientedBox(bucket, w.centerM, w.sizeM, w.yawRad || 0);
+    }
+
+    for (const win of baked.windows || []) {
+      // Glass pane plus a slim frame; sills and heads are already solid wall pieces.
+      addOrientedBox(getBucket('Windows', win.glassColor || '#9fc6d8', .35), win.centerM, [win.sizeM[0], win.sizeM[1], .03], win.yawRad || 0);
+      const frame = getBucket('WindowFrames', win.frameColor || '#5b6a72', 1);
+      const len = win.sizeM[0], h = win.sizeM[1], yaw = win.yawRad || 0;
+      const ux = Math.cos(yaw), uz = Math.sin(yaw);
+      const [cx, cy, cz] = win.centerM;
+      for (const s of [-1, 1]) {
+        addOrientedBox(frame, [cx + ux * s * (len / 2 - .03), cy, cz + uz * s * (len / 2 - .03)], [.06, h, .22], yaw);
+        addOrientedBox(frame, [cx, cy + s * (h / 2 - .03), cz], [len, .06, .22], yaw);
+      }
+    }
+
+    for (const l of baked.lintels || []) {
+      const bucket = getBucket('Lintels', '#dfd4be', 1);
+      addOrientedBox(bucket, l.centerM, l.sizeM, l.yawRad || 0);
+    }
+
+    for (const d of baked.doors || []) {
+      if (!d.hasClosedLeaf) continue;
+      const bucket = getBucket('Doors', '#5c4637', 0.9);
+      addOrientedBox(bucket, d.leafCenterM, d.leafSizeM, d.yawRad || 0);
+    }
+
+    for (const st of baked.stairs || []) {
+      const bucket = getBucket('Stairs', '#c4b89f', 1);
+      for (const step of st.steps || []) {
+        addOrientedBox(bucket, step.centerM, step.sizeM, step.yawRad || 0);
+      }
+    }
+
+    for (const o of baked.objects || []) {
+      if (o.kind === 'combat-space' || !o.present || o.kind === 'wall' && o.heightM <= 0) continue;
+      if (!includeInactiveStates && !o.visible) continue;
+      const alpha = o.visible ? (o.alpha ?? 1) : 0.25;
+      const bucket = getBucket('Objects', o.color || '#a99a7e', alpha);
+      if (o.kind === 'ladder' && o.ladder) {
+        const L = o.ladder;
+        const [rx, ry, rz] = L.railCenterM;
+        const hw = L.widthM / 2;
+        const railH = L.heightM + 0.9;
+        for (const s of [-1, 1]) {
+          addOrientedBox(bucket, [rx + L.tx * hw * s, ry + railH / 2, rz + L.tz * hw * s], [0.06, railH, 0.06], L.yawRad || 0);
+        }
+        const rungs = Math.max(3, Math.floor(L.heightM / 0.32));
+        for (let k = 0; k < rungs; k++) {
+          const yR = ry + 0.28 + (L.heightM - 0.38) * (k / Math.max(1, rungs - 1));
+          addOrientedBox(bucket, [rx, yR, rz], [L.widthM, 0.04, 0.04], L.yawRad || 0);
+        }
+      } else if (o.isRect) addOrientedBox(bucket, o.centerM, o.sizeM, 0);
+      else addExtrudedPolygon(bucket, o.polygonM, o.bottomYM, o.heightM);
+    }
+
+    for (const w of baked.water || []) {
+      const bucket = getBucket('Water', w.color || '#6fa6a0', w.alpha ?? 0.62);
+      if (w.isRect) addOrientedBox(bucket, w.centerM, w.sizeM, 0);
+      else addExtrudedPolygon(bucket, w.polygonM, w.bottomYM, w.heightM);
+    }
+
+    if (includeEnemies) {
+      for (const e of baked.enemies || []) {
+        const bucket = getBucket('Enemies', e.color || '#b7524b', 1);
+        addCylinder(bucket, e.bottomM, e.radiusM, e.heightM, 12);
+      }
+    }
+
+    // Serialize buffers
+    const chunks = [];
+    let byteOffset = 0;
+    const bufferViews = [];
+    const accessors = [];
+    const meshes = [];
+    const childNodeIndices = [];
+    const nodes = [{ name: baked.title || 'LevelWhitebox', children: childNodeIndices }];
+
+    const appendTyped = (typedArray, target) => {
+      const alignedOffset = pad4(byteOffset);
+      if (alignedOffset > byteOffset) {
+        chunks.push(new Uint8Array(alignedOffset - byteOffset));
+        byteOffset = alignedOffset;
+      }
+      const bytes = new Uint8Array(typedArray.buffer, typedArray.byteOffset, typedArray.byteLength);
+      chunks.push(bytes);
+      const bvIdx = bufferViews.length;
+      bufferViews.push({
+        buffer: 0,
+        byteOffset,
+        byteLength: bytes.byteLength,
+        ...(target ? { target } : {}),
+      });
+      byteOffset += bytes.byteLength;
+      return bvIdx;
+    };
+
+    for (const [catName, byMat] of categories.entries()) {
+      const primitives = [];
+      for (const [matIdx, bucket] of byMat.entries()) {
+        if (!bucket.indices.length) continue;
+        const posArr = new Float32Array(bucket.positions);
+        const normArr = new Float32Array(bucket.normals);
+        const vertCount = posArr.length / 3;
+        const idxArr = vertCount > 65535 ? new Uint32Array(bucket.indices) : new Uint16Array(bucket.indices);
+
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (let i = 0; i < posArr.length; i += 3) {
+          const x = posArr[i], y = posArr[i + 1], z = posArr[i + 2];
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+
+        const posBv = appendTyped(posArr, 34962);
+        const posAcc = accessors.length;
+        accessors.push({
+          bufferView: posBv,
+          componentType: 5126,
+          count: vertCount,
+          type: 'VEC3',
+          min: [minX, minY, minZ],
+          max: [maxX, maxY, maxZ],
+        });
+
+        const normBv = appendTyped(normArr, 34962);
+        const normAcc = accessors.length;
+        accessors.push({
+          bufferView: normBv,
+          componentType: 5126,
+          count: vertCount,
+          type: 'VEC3',
+        });
+
+        const idxBv = appendTyped(idxArr, 34963);
+        const idxAcc = accessors.length;
+        accessors.push({
+          bufferView: idxBv,
+          componentType: vertCount > 65535 ? 5125 : 5123,
+          count: idxArr.length,
+          type: 'SCALAR',
+        });
+
+        primitives.push({
+          attributes: { POSITION: posAcc, NORMAL: normAcc },
+          indices: idxAcc,
+          material: matIdx,
+        });
+      }
+      if (!primitives.length) continue;
+      const meshIdx = meshes.length;
+      meshes.push({ name: catName, primitives });
+      const nodeIdx = nodes.length;
+      nodes.push({ name: catName, mesh: meshIdx });
+      childNodeIndices.push(nodeIdx);
+    }
+
+    const binLength = pad4(byteOffset);
+    if (binLength > byteOffset) {
+      chunks.push(new Uint8Array(binLength - byteOffset));
+    }
+
+    const gltf = {
+      asset: {
+        version: '2.0',
+        generator: 'BlockoutBench / LevelWorkbench 1.5.9 GLB Exporter',
+        extras: {
+          title: baked.title,
+          units: 'm',
+          player: baked.player,
+          expectedCounts: baked.expectedCounts,
+        },
+      },
+      scene: 0,
+      scenes: [{ name: baked.title || 'LevelScene', nodes: [0] }],
+      nodes,
+      meshes,
+      materials,
+      accessors,
+      bufferViews,
+      buffers: [{ byteLength: binLength }],
+    };
+
+    const jsonRaw = encodeUtf8(JSON.stringify(gltf));
+    const jsonLength = pad4(jsonRaw.byteLength);
+    const totalLength = 12 + 8 + jsonLength + 8 + binLength;
+    const out = new Uint8Array(totalLength);
+    const dv = new DataView(out.buffer);
+
+    // GLB header
+    dv.setUint32(0, 0x46546c67, true); // 'glTF'
+    dv.setUint32(4, 2, true);          // version 2
+    dv.setUint32(8, totalLength, true);
+
+    // JSON chunk
+    dv.setUint32(12, jsonLength, true);
+    dv.setUint32(16, 0x4e4f534a, true); // 'JSON'
+    out.set(jsonRaw, 20);
+    for (let i = jsonRaw.byteLength; i < jsonLength; i++) out[20 + i] = 0x20;
+
+    // BIN chunk
+    const binChunkOffset = 20 + jsonLength;
+    dv.setUint32(binChunkOffset, binLength, true);
+    dv.setUint32(binChunkOffset + 4, 0x004e4942, true); // 'BIN\0'
+    let cursor = binChunkOffset + 8;
+    for (const chunk of chunks) {
+      out.set(chunk, cursor);
+      cursor += chunk.byteLength;
+    }
+
+    return { bytes: out, gltf, stats: { totalBytes: totalLength, meshes: meshes.length, materials: materials.length, nodes: nodes.length } };
+  }
+
+  function buildGlbFromMap(data, opts = {}) {
+    const G = getGeometryLib();
+    if (!G || typeof G.buildBakedWhitebox !== 'function') {
+      throw new Error('WorkbenchGeometry.buildBakedWhitebox is required');
+    }
+    const baked = G.buildBakedWhitebox(data);
+    return buildGlbFromBaked(baked, opts);
+  }
+
+  const api = { buildGlbFromBaked, buildGlbFromMap, triangulateCCW };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.MapGlbExporter = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+
+/* === level-pipeline.js === */
+/* Multi-stage "one-sentence level generation" & automated repair pipeline.
+   Works identically in browser/Cindy Ghost sandbox (window.LevelPipeline) and Node.js (module.exports). */
+(function (root) {
+  'use strict';
+
+  function getDeps() {
+    if (typeof module === 'object' && module.exports) {
+      return {
+        G: require('./map-geometry.js'),
+        V: require('./map-validate.js'),
+        P: require('./viewer-pacing.js'),
+      };
+    }
+    return {
+      G: root.WorkbenchGeometry,
+      V: root.WorkbenchValidate,
+      P: root.ViewerPacing,
+    };
+  }
+
+  function parseBrief(rawBrief) {
+    const text = String(rawBrief || '').trim();
+    const lower = text.toLowerCase();
+    const floors = /三层|3层|3f|b1|three[- ]?floor/i.test(text) ? 3
+      : (/双层|两层|二层|2层|二楼|2f|高台|俯瞰|挑空|two[- ]?floor|multi[- ]?floor|balcony|overlook/i.test(text) ? 2 : 1);
+    const hasExtract = /撤离|逃生|出口|脱出|extract|escape|exit/i.test(text);
+    const hasMechanism = /机关|开关|钥匙|解锁|锁门|闸门|压板|拉杆|解谜|lock|switch|lever|puzzle|gate/i.test(text);
+    const hasLoop = /回环|绕后|潜行|侧翼|分支|捷径|支线|loop|flank|stealth|shortcut|branch/i.test(text) || true;
+    const hasOverlook = floors >= 2 && /高台|俯瞰|挑空|狙击|回廊|阳台|中庭|overlook|balcony|atrium|highground/i.test(text);
+    const hasBoss = /boss|首领|决战|王座|圣殿|祭坛|citadel|throne|boss战/i.test(text);
+    const themeMatch = text.match(/(废墟|遗迹|仓库|展馆|博物馆|神殿|实验室|信号站|要塞|地牢|工厂|码头|港口|基地|医院|监狱|堡垒|ruins|warehouse|museum|temple|lab|citadel|dungeon|factory|harbor|base)/i);
+    const theme = themeMatch ? themeMatch[1] : (lower ? '战术白盒' : '白盒关卡');
+    const title = text ? (text.length <= 24 ? text : `${theme} · AI 生成关卡`) : 'AI 生成白盒关卡';
+    return { text, floors, hasExtract, hasMechanism, hasLoop, hasOverlook, hasBoss, theme, title };
+  }
+
+  // Deterministic zero-API multi-stage generator (brief -> topology -> relative layout -> expanded valid AI_MAP_SPEC v1).
+  function buildOfflineDraftFromBrief(rawBrief) {
+    const { G, V } = getDeps();
+    const intent = parseBrief(rawBrief);
+    const today = new Date().toISOString().slice(0, 10);
+
+    const floors = [{ id: '1F', name: '1F 主层', elevation: 0, height: 3.6 }];
+    if (intent.floors >= 2) floors.push({ id: '2F', name: '2F 上层回廊', elevation: 3.6, height: 3.6 });
+    if (intent.floors >= 3) floors.unshift({ id: 'B1', name: 'B1 地下密库', elevation: -3.6, height: 3.6 });
+
+    // Every room states what the space IS (spaceType) and what is overhead (roofCoverage); roof
+    // geometry is added below as objects[].kind="roof". Rect edges: 0 south, 1 east, 2 north, 3 west.
+    const twoStorey = intent.floors >= 2;
+    const rooms = [
+      { id: 'r_entry', name: '入口门厅', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered', ceilingHeight: 3.6, size: [8, 8], at: [4, 4], beat: '安全入场与视线引导', color: '#e9dfc7' },
+      {
+        id: 'r_hall', name: '中枢大厅', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered',
+        ...(twoStorey ? { wallHeight: 7.2, ceilingHeight: 7.0 } : { ceilingHeight: 3.6 }),
+        size: [12, 10], attach: { to: 'r_entry', side: 'E', align: 'center' }, beat: twoStorey ? '挑空大厅：热身交火与二层俯瞰' : '热身交火与路径分流', color: '#e3d5b7',
+      },
+      {
+        id: 'r_flank', name: '北侧绕行廊', floorId: '1F', status: 'planned', spaceType: 'semi_outdoor', roofCoverage: 'covered', wallHeight: 3.2, ceilingHeight: 3.0,
+        edgeOverrides: [{ edgeIndex: 2, type: 'low_wall', height: 1.1 }],
+        size: [12, 6], attach: { to: 'r_hall', side: 'N', align: 'center' }, beat: '有顶棚的外廊：潜行绕后与补给支线', color: '#d7e3d4',
+      },
+      { id: 'r_rest', name: '整备缓冲廊', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered', ceilingHeight: 3.6, size: [8, 8], attach: { to: 'r_hall', side: 'E', align: 'center' }, beat: '高潮前喘息整备段', color: '#dce4ea' },
+      { id: 'r_climax', name: intent.hasBoss ? '核心决战殿' : '主目标大厅', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered', wallHeight: 5, ceilingHeight: 4.8, size: [12, 12], attach: { to: 'r_rest', side: 'E', align: 'center' }, beat: '高潮战斗区域（高墙大殿，高窗采光）', color: '#ecd6ce' },
+    ];
+    if (intent.hasExtract) {
+      rooms.push({
+        id: 'r_extract', name: '撤离平台', floorId: '1F', status: 'planned', spaceType: 'outdoor', roofCoverage: 'open', wallHeight: 0,
+        edgeOverrides: [{ edgeIndex: 1, type: 'railing', height: 1.05 }],
+        size: [8, 8], attach: { to: 'r_climax', side: 'E', align: 'center' }, beat: '露天撤离点，外缘护栏', color: '#d2e4d8',
+      });
+    }
+    if (twoStorey) {
+      // 2F overlook gallery along the south edge of the double-height r_hall; its north edge is a
+      // railing looking down into the hall (structure, not an open drop).
+      rooms.push({
+        id: 'r_2f_overlook',
+        name: '2F 俯瞰回廊',
+        floorId: '2F',
+        status: 'planned',
+        spaceType: 'indoor',
+        roofCoverage: 'covered',
+        ceilingHeight: 3.4,
+        edgeOverrides: [{ edgeIndex: 2, type: 'railing', height: 1.05 }],
+        points: [[8, -1], [20, -1], [20, 3], [8, 3]],
+        beat: '二层高台俯瞰与捷径视野',
+        color: '#dfd8ec',
+      });
+    }
+    if (intent.floors >= 3) {
+      rooms.push({
+        id: 'r_b1_vault',
+        name: 'B1 地下秘库',
+        floorId: 'B1',
+        status: 'planned',
+        spaceType: 'indoor',
+        roofCoverage: 'covered',
+        ceilingHeight: 3.6,
+        points: [[20, -2], [28, -2], [28, 6], [20, 6]],
+        beat: '地下隐藏补给与探索回报',
+        color: '#d4dce6',
+      });
+    }
+
+    const doors = [
+      { id: 'd_entry_hall', name: '门厅大门', between: ['r_entry', 'r_hall'], width: 2.2, initial: 'open' },
+      { id: 'd_hall_flank', name: '北侧入口', between: ['r_hall', 'r_flank'], width: 2.0, initial: 'open', at: 0.25 },
+      { id: 'd_flank_return', name: '北侧绕回门', between: ['r_hall', 'r_flank'], width: 2.0, initial: 'open', at: 0.8 },
+      { id: 'd_hall_rest', name: '整备廊门', between: ['r_hall', 'r_rest'], width: 2.0, initial: intent.hasMechanism ? 'closed' : 'open' },
+      { id: 'd_rest_climax', name: '决战殿大门', between: ['r_rest', 'r_climax'], width: 2.4, initial: 'open' },
+    ];
+    if (intent.hasExtract) {
+      doors.push({ id: 'd_climax_exit', name: '撤离闸门', between: ['r_climax', 'r_extract'], width: 2.4, initial: 'open' });
+    }
+
+    const draft = {
+      schemaVersion: 1,
+      meta: {
+        title: intent.title,
+        subtitle: `基于需求生成的 ${intent.floors} 层白盒结构`,
+        units: 'm',
+        provenance: { kind: 'design', label: 'LevelWorkbench Pipeline 1.5.9', source: 'one-sentence-generator', generatedAt: today },
+        player: { radius: 0.35, height: 1.8, walkSpeed: 4.2, sprintSpeed: 6.5, rollDistance: 3.0, rollDuration: 0.35, interactionRange: 2.0 },
+        designIntent: G.normalizeDesignIntent ? G.normalizeDesignIntent({}, rawBrief) : undefined,
+        designNotes: [
+          `需求输入：${intent.text || '标准多段节奏白盒关卡'}`,
+          '采用相对贴靠布局与共边门展开，避免房间压盖、门脱边与开门杀。',
+          '离线起底白盒结构，可根据实际 Design Intent 与品类名目继续通过 Cindy 共创迭代。',
+        ],
+      },
+      floors,
+      rooms,
+      doors,
+      // Real wall openings (sill + glass + head), placed on exterior edges relative to their room.
+      windows: [
+        { id: 'w_entry_w', name: '门厅西窗', onEdge: { roomId: 'r_entry', edgeIndex: 3 }, at: .5, width: 1.6, sillHeight: .9, height: 1.3 },
+        { id: 'w_rest_s', name: '整备廊南窗', onEdge: { roomId: 'r_rest', edgeIndex: 0 }, at: .5, width: 1.8, sillHeight: .9, height: 1.3 },
+        { id: 'w_climax_n1', name: '大殿北高窗 1', onEdge: { roomId: 'r_climax', edgeIndex: 2 }, at: .3, width: 2, sillHeight: 2.4, height: 1.6 },
+        { id: 'w_climax_n2', name: '大殿北高窗 2', onEdge: { roomId: 'r_climax', edgeIndex: 2 }, at: .7, width: 2, sillHeight: 2.4, height: 1.6 },
+        { id: 'w_climax_s1', name: '大殿南高窗 1', onEdge: { roomId: 'r_climax', edgeIndex: 0 }, at: .3, width: 2, sillHeight: 2.4, height: 1.6 },
+        { id: 'w_climax_s2', name: '大殿南高窗 2', onEdge: { roomId: 'r_climax', edgeIndex: 0 }, at: .7, width: 2, sillHeight: 2.4, height: 1.6 },
+      ],
+      objects: [],
+      enemies: [],
+      routes: [],
+      stairs: [],
+      water: [],
+      links: [],
+    };
+
+    const expanded = G.expandRelativeLayout(draft);
+    const rMap = new Map(expanded.rooms.map(r => [r.id, r]));
+    const box = id => G.boxOf(rMap.get(id).points);
+
+    const bEntry = box('r_entry');
+    const bHall = box('r_hall');
+    const bFlank = box('r_flank');
+    const bRest = box('r_rest');
+    const bClimax = box('r_climax');
+
+    // Roof geometry for every covered room (one source of truth: objects[].kind="roof").
+    const roofOver = (id, name, roomId, baseHeight) => ({
+      id, name, kind: 'roof', floorId: rMap.get(roomId).floorId, solid: true, height: .2, baseHeight, color: '#8f877a',
+      points: rMap.get(roomId).points.map(p => [...p]),
+    });
+    expanded.objects.push(
+      roofOver('o_roof_entry', '门厅屋顶', 'r_entry', 3.6),
+      roofOver('o_roof_hall', twoStorey ? '挑空大厅屋顶' : '大厅屋顶', 'r_hall', twoStorey ? 7 : 3.6),
+      roofOver('o_roof_flank', '外廊顶棚', 'r_flank', 3),
+      roofOver('o_roof_rest', '整备廊屋顶', 'r_rest', 3.6),
+      roofOver('o_roof_climax', '大殿屋顶', 'r_climax', 4.8),
+    );
+
+    // Place covers, loot, interactions, extraction safely away from main route & doorways
+    expanded.objects.push(
+      { id: 'o_hall_cover_n', name: '大厅北侧掩体', kind: 'cover', floorId: '1F', solid: true, height: 1.3, points: [[bHall.minX + 3.5, bHall.maxZ - 3.2], [bHall.minX + 5.5, bHall.maxZ - 3.2], [bHall.minX + 5.5, bHall.maxZ - 2.2], [bHall.minX + 3.5, bHall.maxZ - 2.2]] },
+      { id: 'o_hall_cover_s', name: '大厅南侧掩体', kind: 'cover', floorId: '1F', solid: true, height: 1.3, points: [[bHall.minX + 7.0, bHall.minZ + 1.4], [bHall.minX + 9.0, bHall.minZ + 1.4], [bHall.minX + 9.0, bHall.minZ + 2.4], [bHall.minX + 7.0, bHall.minZ + 2.4]] },
+      { id: 'o_flank_loot', name: '支线补给箱', kind: 'loot', floorId: '1F', solid: false, height: 0.7, points: [[bFlank.maxX - 3.0, bFlank.maxZ - 2.2], [bFlank.maxX - 2.0, bFlank.maxZ - 2.2], [bFlank.maxX - 2.0, bFlank.maxZ - 1.2], [bFlank.maxX - 3.0, bFlank.maxZ - 1.2]] },
+      { id: 'o_climax_pillar_1', name: '决战北柱', kind: 'column', floorId: '1F', solid: true, height: 3.4, points: [[bClimax.minX + 3.5, bClimax.maxZ - 3.6], [bClimax.minX + 4.7, bClimax.maxZ - 3.6], [bClimax.minX + 4.7, bClimax.maxZ - 2.4], [bClimax.minX + 3.5, bClimax.maxZ - 2.4]] },
+      { id: 'o_climax_pillar_2', name: '决战南柱', kind: 'column', floorId: '1F', solid: true, height: 3.4, points: [[bClimax.minX + 3.5, bClimax.minZ + 2.4], [bClimax.minX + 4.7, bClimax.minZ + 2.4], [bClimax.minX + 4.7, bClimax.minZ + 3.6], [bClimax.minX + 3.5, bClimax.minZ + 3.6]] },
+      { id: 'o_climax_altar', name: '核心祭坛掩体', kind: 'cover', floorId: '1F', solid: true, height: 1.4, points: [[bClimax.minX + 7.5, bClimax.minZ + 2.2], [bClimax.minX + 9.5, bClimax.minZ + 2.2], [bClimax.minX + 9.5, bClimax.minZ + 3.4], [bClimax.minX + 7.5, bClimax.minZ + 3.4]] },
+    );
+
+    if (intent.hasMechanism) {
+      expanded.objects.push({
+        id: 'o_lever_flank',
+        name: '北侧解锁拉杆',
+        kind: 'interaction',
+        floorId: '1F',
+        solid: false,
+        height: 1.2,
+        points: [[bFlank.minX + 5.2, bFlank.maxZ - 2.2], [bFlank.minX + 6.2, bFlank.maxZ - 2.2], [bFlank.minX + 6.2, bFlank.maxZ - 1.2], [bFlank.minX + 5.2, bFlank.maxZ - 1.2]],
+      });
+      expanded.links.push({
+        id: 'lk_unlock_rest',
+        name: '拉杆开启整备廊门',
+        trigger: 'activated',
+        require: 'all',
+        from: ['o_lever_flank'],
+        to: [{ id: 'd_hall_rest', state: 'open' }],
+      });
+    }
+
+    if (intent.hasExtract) {
+      const bExt = box('r_extract');
+      expanded.objects.push({
+        id: 'o_extract_pad',
+        name: '撤离信标',
+        kind: 'extract',
+        floorId: '1F',
+        solid: false,
+        height: 0.4,
+        points: [[bExt.maxX - 3.0, (bExt.minZ + bExt.maxZ) / 2 - 1.0], [bExt.maxX - 1.2, (bExt.minZ + bExt.maxZ) / 2 - 1.0], [bExt.maxX - 1.2, (bExt.minZ + bExt.maxZ) / 2 + 1.0], [bExt.maxX - 3.0, (bExt.minZ + bExt.maxZ) / 2 + 1.0]],
+      });
+    }
+
+    if (intent.floors >= 2) {
+      expanded.stairs.push({
+        id: 'st_1f_2f',
+        name: '回廊楼梯',
+        fromFloorId: '1F',
+        toFloorId: '2F',
+        bottom: 'W',
+        points: [[bHall.minX + 1.2, bHall.minZ + 0.4], [bHall.minX + 5.2, bHall.minZ + 0.4], [bHall.minX + 5.2, bHall.minZ + 2.2], [bHall.minX + 1.2, bHall.minZ + 2.2]],
+      });
+      expanded.objects.push({
+        id: 'o_2f_supply',
+        name: '二层侦察补给',
+        kind: 'loot',
+        floorId: '2F',
+        solid: false,
+        height: 0.7,
+        points: [[17.5, 0.2], [18.7, 0.2], [18.7, 1.4], [17.5, 1.4]],
+      });
+    }
+    if (intent.floors >= 3) {
+      expanded.stairs.push({
+        id: 'st_1f_b1',
+        name: '密库下沉楼梯',
+        fromFloorId: 'B1',
+        toFloorId: '1F',
+        bottom: 'E',
+        points: [[bRest.minX + 1.5, bRest.minZ + 0.5], [bRest.minX + 5.5, bRest.minZ + 0.5], [bRest.minX + 5.5, bRest.minZ + 2.3], [bRest.minX + 1.5, bRest.minZ + 2.3]],
+      });
+      expanded.objects.push({
+        id: 'o_b1_relic',
+        name: '地下圣遗物',
+        kind: 'loot',
+        floorId: 'B1',
+        solid: false,
+        height: 0.8,
+        points: [[25.5, 1.5], [26.8, 1.5], [26.8, 2.8], [25.5, 2.8]],
+      });
+    }
+
+    // Enemies: warmup -> rest -> climax peak (respecting >=2.5m from doors)
+    const hallMidZ = (bHall.minZ + bHall.maxZ) / 2;
+    const climaxMidZ = (bClimax.minZ + bClimax.maxZ) / 2;
+    expanded.enemies.push(
+      { id: 'e_hall_scout', name: '大厅巡卫', floorId: '1F', roomId: 'r_hall', enemyType: 'scout', tier: 'normal', branch: 'main', center: [bHall.minX + 6.2, hallMidZ + 1.4] },
+      { id: 'e_flank_guard', name: '侧廊哨兵', floorId: '1F', roomId: 'r_flank', enemyType: 'scout', tier: 'normal', branch: 'optional', center: [bFlank.minX + 8.0, (bFlank.minZ + bFlank.maxZ) / 2] },
+      { id: 'e_climax_guard', name: '护卫精锐', floorId: '1F', roomId: 'r_climax', enemyType: 'vanguard', tier: 'elite', branch: 'main', center: [bClimax.minX + 6.5, climaxMidZ + 2.2] },
+      { id: 'e_climax_boss', name: intent.hasBoss ? '区域首领' : '高阶守卫', floorId: '1F', roomId: 'r_climax', enemyType: intent.hasBoss ? 'boss_warden' : 'vanguard', tier: intent.hasBoss ? 'boss' : 'elite', branch: 'main', center: [bClimax.minX + 8.5, climaxMidZ] },
+    );
+
+    const mainPts = [
+      [bEntry.minX + 2.5, (bEntry.minZ + bEntry.maxZ) / 2, 0],
+      [bHall.minX, hallMidZ, 0],
+      [bHall.minX + 6.0, hallMidZ, 0],
+      [bRest.minX, (bRest.minZ + bRest.maxZ) / 2, 0],
+      [bRest.maxX, (bRest.minZ + bRest.maxZ) / 2, 0],
+      [bClimax.minX + 6.0, climaxMidZ, 0],
+      [bClimax.maxX - 2.0, climaxMidZ, 0],
+    ];
+    if (intent.hasExtract) {
+      const bExt = box('r_extract');
+      mainPts.push([bExt.maxX - 2.2, (bExt.minZ + bExt.maxZ) / 2, 0]);
+    }
+    expanded.routes.push(
+      { id: 'rt_main', name: '主推进路线', kind: 'main', floorId: '1F', points: mainPts },
+      {
+        id: 'rt_flank',
+        name: '北侧绕行与补给线',
+        kind: 'optional',
+        floorId: '1F',
+        points: [
+          [bHall.minX + 3.0, bHall.maxZ - 1.5, 0],
+          [bHall.minX + 3.0, bFlank.minZ + 2.8, 0],
+          [bFlank.maxX - 2.5, bFlank.maxZ - 1.7, 0],
+        ],
+      },
+    );
+    if (intent.floors >= 2) {
+      expanded.routes.push({
+        id: 'rt_2f_scout',
+        name: '二层高台侦察线',
+        kind: 'optional',
+        floorId: '1F',
+        points: [
+          [bHall.minX + 1.5, bHall.minZ + 1.3, 0],
+          [bHall.minX + 5.0, bHall.minZ + 1.3, 3.6],
+          [18.0, 0.8, 3.6],
+        ],
+      });
+    }
+    if (intent.hasExtract) {
+      const bExt = box('r_extract');
+      expanded.routes.push({
+        id: 'rt_exit',
+        name: '撤离路线',
+        kind: 'exit',
+        floorId: '1F',
+        points: [
+          [bClimax.maxX - 2.0, climaxMidZ, 0],
+          [bExt.maxX - 2.2, (bExt.minZ + bExt.maxZ) / 2, 0],
+        ],
+      });
+    }
+
+    // Ensure bounds tightly cover everything with 4m padding
+    const allPts = [];
+    for (const r of expanded.rooms) allPts.push(...(r.points || []));
+    for (const o of expanded.objects) allPts.push(...(o.points || []));
+    for (const st of expanded.stairs) allPts.push(...(st.points || []));
+    const bb = G.boxOf(allPts);
+    expanded.meta.bounds = {
+      minX: Math.floor(bb.minX - 4),
+      maxX: Math.ceil(bb.maxX + 4),
+      minZ: Math.floor(bb.minZ - 4),
+      maxZ: Math.ceil(bb.maxZ + 4),
+    };
+
+    const snapped = G.snapAndClearGeometry(expanded);
+    const validation = V.validate(snapped.data);
+    return { data: snapped.data, validation, fixes: snapped.fixes, intent };
+  }
+
+  function buildGenerationPrompt(brief, designIntent = null) {
+    const { G } = getDeps();
+    const intent = G?.normalizeDesignIntent ? G.normalizeDesignIntent(designIntent || {}, brief) : null;
+    return [
+      'You are a senior level designer generating a valid AI_MAP_SPEC v1 JSON blockout.',
+      'Return ONLY a single raw JSON object (no markdown fences, no commentary).',
+      '',
+      'Coordinate system: meters, +X East, +Z North, +Y Up.',
+      'STRONGLY RECOMMENDED: use relative room placement so rooms share exact edges without gaps or overlap:',
+      '- First room: { "id":"r_entry", "name":"...", "floorId":"1F", "status":"planned", "size":[8,8], "at":[4,4] }',
+      '- Adjacent rooms: { "id":"r_hall", "name":"...", "floorId":"1F", "status":"planned", "size":[12,10], "attach":{ "to":"r_entry", "side":"E", "align":"center" } }',
+      '- Shared-edge doors: { "id":"d_1", "name":"...", "between":["r_entry","r_hall"], "width":2.2, "initial":"open" }',
+      '- Windows (real wall openings, never decorative boxes): { "id":"w_1", "name":"...", "onEdge":{ "roomId":"r_hall", "edgeIndex":2 }, "at":0.5, "width":1.8, "sillHeight":0.9, "height":1.3 } or "between":["r_a","r_b"].',
+      '',
+      'ARCHITECTURE (every room MUST declare it; decide per space from the theme, never one wall box for all):',
+      '- spaceType: "indoor" | "outdoor" | "semi_outdoor" (covered arcade / porch / terrace / railed courtyard). roofCoverage: "open" | "covered" | "partial".',
+      '- Roof geometry lives ONLY in objects[] { "kind":"roof", "baseHeight":<ceiling m>, "height":0.2, "solid":true, "points":[...] } or in the slab of an upper-floor room. "covered" rooms need roof/slab over >=60% of the footprint; "partial" needs some; "open" needs none. Optional ceilingHeight states the clear height under it.',
+      '- wallHeight = the room default perimeter wall (absent → floor height; 0 → no perimeter wall). Per-edge exceptions: "edgeOverrides":[{ "edgeIndex":2, "type":"railing"|"low_wall"|"wall"|"open", "height":1.05 }] (edge i = points[i]→points[i+1]; rect from size/attach: 0 south, 1 east, 2 north, 3 west).',
+      '- Typical choices (adapt, not a template): indoor rooms full walls + roof; grand halls taller walls; balconies / overlooks railing edges; courtyards / atria outdoor + open; underground passages lower ceilings; covered walkways semi_outdoor + low_wall or railing sides; facades use windows[].',
+      '',
+      'HARD CONSTRAINTS (must satisfy with 0 schema/event errors and 0 deadlocks):',
+      '1. schemaVersion: 1; meta: { title, units:"m", provenance:{ kind:"design", label:"Cindy AI", source:"level-workbench", generatedAt:"2026-12-07" }, player:{ radius:0.35, height:1.8, walkSpeed:4.2, rollDistance:3.0, rollDuration:0.35, interactionRange:2.0 }, designIntent:{...}, designNotes:[...] }',
+      '2. floors[]: ordered by ascending elevation (e.g. B1:-3.6, 1F:0, 2F:3.6), height > 0.',
+      '3. All IDs unique across floors/rooms/objects/enemies/doors/windows/routes/stairs/water/links/events (regex ^[A-Za-z0-9][A-Za-z0-9_.:-]*$).',
+      '4. Enemies inside their roomId polygon, tier: normal|elite|boss, branch: main|optional.',
+      '5. Exactly 1 main route (kind:"main") with points:[x,z] or [x,z,y], keeping >=0.6m clearance from solid objects.',
+      '6. Every initial:"closed" door MUST have a links[] entry opening it from a reachable trigger (no soft-locks).',
+      '7. Multi-floor maps MUST include stairs[] with explicit bottom:"N"|"S"|"E"|"W".',
+      '8. Optional events[] entries (move_npc/alert_npc/spawn_npc/teleport_player/show_message) must reference existing IDs.',
+      '',
+      'DESIGN INTENT & HEURISTICS (adapt to genre & creative intent—do NOT apply a one-size-fits-all template):',
+      intent ? `Active Design Intent: ${JSON.stringify(intent)}` : 'Shape topology, pacing curve, cover density, and branch payoffs to match the genre and emotional goal in the brief.',
+      '',
+      `Level design brief: ${brief}`,
+    ].join('\n');
+  }
+
+  function buildPatchPrompt(brief, editContext) {
+    return [
+      'You are a level designer applying a focused incremental patch to an existing AI_MAP_SPEC v1 map.',
+      'Return ONLY a raw JSON object of shape { "patch": { "meta":{}, "upsertRooms":[], "upsertObjects":[], "upsertEnemies":[], "upsertDoors":[], "upsertWindows":[], "upsertRoutes":[], "upsertStairs":[], "upsertWater":[], "upsertLinks":[], "upsertEvents":[], "removeIds":[] } }.',
+      'Keep architecture explicit: new/changed rooms carry spaceType + roofCoverage (+ edgeOverrides / windows / roof objects when the structure changes).',
+      'Only include entities that must be created, modified, or removed. Never touch unrelated entities. Respect meta.designIntent.',
+      '',
+      `Edit request: ${brief}`,
+      '',
+      'Minimal neighborhood context, designIntent, validation issues, and review notes:',
+      JSON.stringify(editContext),
+    ].join('\n');
+  }
+
+  const HARD_WARNING_CODES = new Set(['door-narrow', 'door-off-boundary', 'room-overlap', 'door-closed-unlinked', 'route-clearance']);
+
+  function buildRepairPrompt(mapData, validation, brief, eventErrors = [], { preferPatch = false } = {}) {
+    const { G } = getDeps();
+    const hardIssues = [
+      ...(validation.errors || []).map(e => ({ level: 'error', code: e.code, id: e.id || null, msg: e.msg })),
+      ...(eventErrors || []).map(e => ({ level: 'error', code: e.code, id: e.id || null, msg: e.msg })),
+      ...(validation.warnings || []).filter(w => HARD_WARNING_CODES.has(w.code)).map(w => ({ level: 'hard-warning', code: w.code, id: w.id || null, msg: w.msg })),
+    ].slice(0, 15);
+    const hasTargetedIds = preferPatch && (mapData.rooms || []).length >= 3 && hardIssues.some(i => i.id);
+    if (hasTargetedIds && G?.buildAiEditContext) {
+      const slice = G.buildAiEditContext(mapData, { selectedId: hardIssues.find(i => i.id)?.id || null, validation, hops: 1 });
+      return [
+        'Fix ONLY the listed Hard Constraint errors/warnings using a minimal incremental patch.',
+        'Return ONLY a raw JSON object of shape { "patch": { "upsertRooms":[], "upsertDoors":[], "upsertWindows":[], "upsertObjects":[], "upsertEnemies":[], "upsertRoutes":[], "upsertStairs":[], "upsertLinks":[], "upsertEvents":[], "removeIds":[] } }.',
+        `Original brief: ${brief}`,
+        `Hard constraint issues to fix: ${JSON.stringify(hardIssues)}`,
+        'Minimal neighborhood slice:',
+        JSON.stringify(slice),
+      ].join('\n');
+    }
+    return [
+      'Fix ONLY the listed Hard Constraint validation errors in this AI_MAP_SPEC v1 JSON map while preserving the Design Intent.',
+      'Return ONLY the repaired raw JSON object (no markdown, no explanation).',
+      `Original brief: ${brief}`,
+      `Hard constraint issues to fix: ${JSON.stringify(hardIssues)}`,
+      'Current map JSON:',
+      JSON.stringify(mapData),
+    ].join('\n');
+  }
+
+  function extractJson(raw) {
+    if (raw && typeof raw === 'object') return raw;
+    const text = String(raw || '').trim();
+    const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const body = fenced ? fenced[1].trim() : text;
+    try {
+      return JSON.parse(body);
+    } catch {
+      const start = body.indexOf('{');
+      const end = body.lastIndexOf('}');
+      if (start >= 0 && end > start) return JSON.parse(body.slice(start, end + 1));
+      throw new Error('Model did not return valid JSON');
+    }
+  }
+
+  async function runOneShotPipeline({
+    brief,
+    designIntent = null,
+    mode = 'auto', // 'auto' | 'ai' | 'offline'
+    callModel = null,
+    baseMap = null,
+    selectedId = null,
+    notes = [],
+    maxRepairRounds = 2,
+    onProgress = null,
+  } = {}) {
+    const { G, V, P } = getDeps();
+    const repairCap = Math.max(0, Math.min(3, Number.isFinite(maxRepairRounds) ? maxRepairRounds : 2));
+    const report = (step, message) => { if (typeof onProgress === 'function') onProgress({ step, message }); };
+
+    const summarize = (data, source, modelUsed = null, repairs = 0, fixes = [], fallbackReason = null) => {
+      const validation = V.validate(data);
+      const eventErrors = G.validateEvents ? G.validateEvents(data) : [];
+      const metrics = validation.errors.length === 0 ? G.evaluateMapMetrics(data) : null;
+      const pacing = validation.errors.length === 0 && P ? P.compute({
+        routes: data.routes || [],
+        enemies: data.enemies || [],
+        rooms: data.rooms || [],
+        doors: data.doors || [],
+        floors: data.floors || [],
+        wallOcclusion: true,
+      }) : null;
+      return {
+        ok: validation.errors.length === 0 && eventErrors.length === 0,
+        source,
+        model: modelUsed,
+        repairs,
+        repairCap,
+        snapFixes: fixes.length,
+        fallbackReason,
+        data,
+        validation,
+        eventErrors,
+        metrics,
+        pacingSummary: pacing ? {
+          mainLengthM: Number(pacing.L.toFixed(1)),
+          peakValue: Number(pacing.peak.v.toFixed(2)),
+          peakAtM: Number(pacing.peak.s.toFixed(1)),
+          restSegments: pacing.rest.length,
+          wallOcclusion: true,
+        } : null,
+      };
+    };
+
+    if (mode === 'offline' || typeof callModel !== 'function') {
+      report('offline', 'Using deterministic offline generator...');
+      const built = buildOfflineDraftFromBrief(brief);
+      return summarize(built.data, 'offline', null, 0, built.fixes);
+    }
+
+    let modelUsed = null;
+    try {
+      let currentData;
+      if (baseMap) {
+        report('context', 'Extracting minimal neighborhood edit context...');
+        const baseVal = V.validate(baseMap);
+        const ctx = G.buildAiEditContext(baseMap, { selectedId, notes, validation: baseVal, hops: selectedId ? 1 : 2 });
+        report('generate', 'Requesting incremental AI patch...');
+        const resp = await callModel(buildPatchPrompt(brief, ctx));
+        if (!resp?.ok) throw Object.assign(new Error(resp?.message || 'Model call failed'), { errorCode: resp?.errorCode });
+        modelUsed = resp.model || null;
+        const parsed = extractJson(resp.text);
+        const applied = G.applyAiPatch(baseMap, parsed, { autoSnap: true });
+        currentData = applied.data;
+      } else {
+        report('generate', 'Generating level blockout from brief via AI...');
+        const resp = await callModel(buildGenerationPrompt(brief, designIntent));
+        if (!resp?.ok) throw Object.assign(new Error(resp?.message || 'Model call failed'), { errorCode: resp?.errorCode });
+        modelUsed = resp.model || null;
+        const parsed = extractJson(resp.text);
+        currentData = G.expandRelativeLayout(parsed);
+      }
+
+      // Deterministic snap cleanup FIRST (zero extra LLM tokens for snap-fixable warnings!)
+      let fixes = [];
+      let val = V.validate(currentData);
+      if (val.errors.length === 0 && val.warnings.length > 0) {
+        const snapped = G.snapAndClearGeometry(currentData);
+        currentData = snapped.data;
+        fixes = snapped.fixes;
+        val = V.validate(currentData);
+      }
+
+      const needsHardRepair = (v, evErrs) =>
+        v.errors.length > 0 ||
+        evErrs.length > 0 ||
+        (v.warnings || []).some(w => HARD_WARNING_CODES.has(w.code));
+
+      let repairs = 0;
+      let evErrs = G.validateEvents ? G.validateEvents(currentData) : [];
+      while (needsHardRepair(val, evErrs) && repairs < repairCap) {
+        repairs += 1;
+        report('repair', `Repairing Hard Constraints (${repairs}/${repairCap}): ${val.errors.length + evErrs.length} error(s)...`);
+        const resp = await callModel(buildRepairPrompt(currentData, val, brief, evErrs, { preferPatch: true }));
+        if (!resp?.ok) break;
+        modelUsed = resp.model || modelUsed;
+        const parsed = extractJson(resp.text);
+        if (parsed && (parsed.patch || parsed.upsertRooms || parsed.upsertDoors || parsed.upsertObjects || parsed.upsertEnemies || parsed.upsertLinks || parsed.upsertEvents || parsed.removeIds)) {
+          const applied = G.applyAiPatch(currentData, parsed, { autoSnap: true });
+          currentData = applied.data;
+          fixes = fixes.concat(applied.fixes || []);
+        } else {
+          currentData = G.expandRelativeLayout(parsed);
+        }
+        val = V.validate(currentData);
+        evErrs = G.validateEvents ? G.validateEvents(currentData) : [];
+      }
+
+      if (val.errors.length === 0 && val.warnings.length > 0) {
+        const snapped = G.snapAndClearGeometry(currentData);
+        currentData = snapped.data;
+        fixes = fixes.concat(snapped.fixes || []);
+        val = V.validate(currentData);
+      }
+      if ((val.errors.length > 0 || evErrs.length > 0) && mode === 'auto' && !baseMap) {
+        const fallback = buildOfflineDraftFromBrief(brief);
+        return summarize(fallback.data, 'offline-fallback', modelUsed, repairs, fallback.fixes, `AI output still had ${val.errors.length + evErrs.length} hard error(s) after ${repairs} repair round(s)`);
+      }
+      return summarize(currentData, baseMap ? 'ai-patch' : 'ai', modelUsed, repairs, fixes);
+    } catch (err) {
+      if (mode === 'auto' && !baseMap) {
+        report('fallback', `AI unavailable (${err.errorCode || err.message}), falling back to deterministic generator...`);
+        const fallback = buildOfflineDraftFromBrief(brief);
+        return summarize(fallback.data, 'offline-fallback', modelUsed, 0, fallback.fixes, err.errorCode || err.message);
+      }
+      return {
+        ok: false,
+        source: 'ai-error',
+        errorCode: err.errorCode || 'PIPELINE_FAILED',
+        message: err.message || String(err),
+      };
+    }
+  }
+
+  const api = { parseBrief, buildOfflineDraftFromBrief, buildGenerationPrompt, buildPatchPrompt, buildRepairPrompt, extractJson, runOneShotPipeline };
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.LevelPipeline = api;
+})(typeof window !== 'undefined' ? window : globalThis);
+

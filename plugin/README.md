@@ -1,0 +1,88 @@
+# Level Workbench v1.5.11
+
+Adapted for Cindy from [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) by **关卡形态要乐奈**. See the [original license](BlockoutBench/LICENSE.md) and [changes](CHANGELOG.md), including large-map rendering improvements in v1.5.10 and v1.5.11.
+
+Required Notice: Copyright 2026 关卡形态要乐奈 (lchm2th@foxmail.com)
+
+AI Level Designer, Playable 3D Gameplay Prototyping & Independent Review Workbench for **Cindy** (`minCindyVersion: 0.1.169`).
+
+## v1.5.9 — precision knowledge routing, bilingual search, honest export/import & vertical reachability
+
+- **Unified 5-Scope Knowledge Router & Zero ARPG Fallback**: Distinguishes `property_edit`, `component_edit`, `local_mechanism_edit`, `full_level_design`, and `full_review`. Pure architectural or narrow component edits (e.g., editing a window, designing a church or hospital with an atrium, tweaking enemy patrol speed) never fall back to `arpg` or combat playbooks; budget is allocated dynamically by explicit user priority rather than fixed category ratios.
+- **Bilingual Word-Boundary Knowledge Search & Knowledge Sufficiency Assessment**: `query_knowledge_skills({ mode: "search", query, scope })` searches across all 31 local manuals, architecture/spatial guides, and 79 upstream Awesome Gamedev skills using concept-group word-boundary matching (resolving Chinese terms such as `门禁`, `窗户`, `中庭`, `潜行 视锥` while curbing substring polysemy). Auto-delivered `upstreamPreviews` extract task-matched sections and are explicitly labeled `isPreviewOnly: true`. Manuals, tool descriptions, and Co-Design prompts embed the **Knowledge Sufficiency Assessment** principle, and the knowledge audit strictly separates `recommended`, `search`, `preview`, `read`, and `applied_decision`.
+- **Direct Map Import & Honest Native Export**: Added `import_map` (`workdirPath` / `libraryPath` / `dataPath`) so large maps load directly without inline JSON pasting; UI import now separates canvas loading from async host persistence (retaining revision conflict protection). Declared `"library": true` for native OS Save As + Reveal-in-Folder + Copy JSON, with truthful 5-state reporting (`saved`, `cancelled`, `backup_only`, browser download fallback, `failed` — never claiming backup success when both data and library writes fail).
+- **Consistent Vertical Boundary Reachability & Bias-Free Critic Heuristics**: Cross-floor reachability reuses authoritative `resolveRoomEdges`, `openingCuts`, `collectFloorOpenings`, `resolveRuntimeObject` (supporting dynamic/stateful roofs), and player metrics (`pm.height`, `pm.stepHeight`) with zero hardcoded `1.2m`/`1.8m` thresholds. Design Critic progression checks (`nearby-door-switch`, `route-gate-bypass-review`, neutral `progressionContext`) run strictly inside Tier-2 Design Heuristics calibrated by genre and Design Intent, avoiding false shortest-path or keycard-carrier claims.
+
+## Architecture & built-in maps (v1.5.8+)
+
+The five built-in maps are **Fog Harbor** (`showcase`), **Mechanics Gauntlet**, **Metrics Gym**, **Twin Towers** and **Broken Bell Church**. Room edges and freestanding wall objects are different: use `rooms[].edgeOverrides` for one room edge, or `objects[kind="wall"]` with `wallType` for a separate partition or guardrail. Omitted heights inherit the wall's style; explicit heights and object states remain part of the map. Check actual height in Walk rather than measuring a cutaway preview.
+
+For a partially covered room, the inspector's one-click roof stays within its footprint; a failed construction leaves the map untouched. An explicit compound design such as “hospital with an atrium” can read a primary building section and one space section together; editing one window does not load hospital design. See [the manual](manual/level-design/MANUAL.md), [changes](CHANGELOG.md) and [what was actually tested](AUDIT.md).
+
+## Development inputs
+
+In this distribution the browser loads the five-map registry from `lib/maps.js`. The Cindy background entry `main.js` embeds that same registry, the shared `lib/core.js` and the Markdown from `manual/level-design/`. Edit the registry/core/Markdown inputs, **not both copies**. The registry's `tools/build.py` / `maps/manifest.json` header describes the upstream layout; this release does not ship that upstream tree. No map is regenerated from older sample files.
+
+From the unpacked plugin root, using Node.js (verified with Node 22; no npm install):
+
+~~~sh
+node sync_manual_bundle.cjs
+node sync_manual_bundle.cjs --check
+~~~
+
+The first command rebuilds the map/core/manual sections inside the shipped `main.js`. The second does not write files and exits nonzero on drift. Rebuilding an already synchronized tree is a no-op. To package the source, keep `ghost.json` at the archive root; keep the release ZIP outside that directory.
+
+## Earlier release: v1.5.1
+
+- **Concrete Resource-Aware Dynamic Reachability Solver**: Tracks concrete player & per-crate locations (`room`, `plate`, `step`), prevents a single crate from simultaneously pressing separated `hold` plates or acting as a distant stepping stone, checks door/corridor/stair crate clearance, validates physical metrics (`gap`, `deltaY`, `headroom`, `ledgeDepth`) on explicit `connections[]`, detects return-path traps, and cleanly distinguishes `confirmed_reachable`, `potentially_reachable`, `unreachable`, and `manual_verification_required`.
+- **Trusted Budget & Concurrent Revision Safety**: Model-supplied `origin: "user_requested"` and Agent `rollbackToRevision` can no longer reset or bypass auto-repair budgets (resets require trusted UI actions or host new-turn events). Modifying existing maps requires `expectedRevision` inside a serialized write lock (`withStorageLock`); raw Agent `forceOverwrite` is rejected without a single-use UI `overwriteToken`; failed history/intent/binding writes report explicit degradation warnings (`historyDegraded`, `rollbackCapability: "degraded"`).
+- **Closed-Loop Skill Usage & Honest Audit**: Active Agent `semanticClassification` runs first (zero extra LLM calls) with transparent `heuristic_keyword_fallback` labeling; `query_knowledge_skills` supports `listSections`, `file`, `section`, and `maxChars` budgeting; `recommended`, `read`, and `applied_decision` events are audited separately.
+- **Live 3D Combined Physics & Zero Dead Parameters**: Verified every UI player-metric parameter (`allowChained`, `allowRunJump`, `airControl`, `variableJumpHeight`, `allowDoubleJump`, `carrySpeedMultiplier`, etc.) drives real 3D physics + analysis; fixed crate unstacking/platform-edge/retracting-pad gravity settling, stair push blocking, and carried-crate narrow-passage blocking.
+
+## Highlights from v1.5.0
+
+1. **Engineering & Data-Safety Hardening**:
+   - **Repair attempts** can continue without a fixed count limit. Map validation and revision checks apply to each edit.
+   - **Field-Level Merge Patching + Revisions + Rollback + Conflict Detection**: `apply_patch` defaults to safe deep field merging (unmentioned fields stay intact; explicit `_replace: true` / `replaceIds` / `mergeMode: "replace"` for full replacement; `null` / `_unset` for field deletion), monotonic `revision` tracking, 15-snapshot rollback history, and `expectedRevision` optimistic conflict detection between manual 2D edits and Agent patches.
+   - **Unified Trigger & Event Validation**: Shared `validateTriggerRules` catches non-array `events`, missing `teleport_player` / `move_npc` destinations, blank `show_message` text, wrong entity types on `kill`/`clear_room`/`pressure_plate`, deleted targets, and conflicting plate configs.
+   - **Checked FS Persistence & Hard Constraint Export Gate**: Every file/index/export write verifies actual return status with rollback on partial index failures; exporting maps with unresolved Hard Constraints requires explicit user confirmation.
+2. **Fixed 3-Mode Pressure Plates & Multi-Source AND/OR**:
+   - Fixed root cause where unchecked `releaseReset` omitted the field while 3D runtime treated `undefined !== false` as reset-on-leave.
+   - Supports **Hold** (`hold`), **Latch / No-Reset** (`latch`), and **Toggle** (`toggle`, rising-edge only — never flickers per frame!), plus `activator` (`any`/`player`/`crate`/`weight`), `minWeight`, vertical contact tolerance, and full declarative AND/OR target recalculation across multiple sources.
+3. **Movable Push / Carry / Stackable Crates**:
+   - Configurable width/depth/height, weight, solid collision, pushable, carryable, climbable, walkable, pressure-plate activation, push speed, carry speed multiplier, stackability, and reset position.
+   - Built-in Light Crate (`1×1×1m`, `10kg`, push + carry) and Heavy Crate (`1.2×1.2×1.0m`, `40kg`, push-only) presets.
+   - 3D Walkthrough (`WASD` push, `G` grab/carry/drop) blocks wall/door/obstacle/player clipping and supports crate stacking and standing on crates.
+4. **Configurable Climbing & Disabled-By-Default Jumping + 60Hz Measurement**:
+   - Unified **Player Metrics** panel in the sidebar (`height`, `radius`, `eyeHeight`, `walkSpeed`, `runSpeed`, `stepHeight`, full `climb.*` and `jump.*` knobs).
+   - **Jumping is STRICTLY OFF by default** on all legacy and new maps; climbing (`E`) is independent of jumping (`Space`).
+   - Shared 60Hz fixed-timestep Euler controller + **`measure_player_metrics`** tool measuring real apex, short hop, stand/run gap reach, airtime, height-delta table, collider overhang, and ceiling clipping (frame-rate independent across 30/60/120fps).
+5. **Dynamic Capability-Aware Reachability & 2D Overlay Layer**:
+   - Distinguishes walk, stairs, auto-step, climb, jump, one-way drop, crate-assisted climb, mechanism unlock, teleport, `manual_verification_required` (bounded state budget), and truly unreachable rooms.
+6. **Full 79-Skill Awesome Gamedev Agent Skills Integration & Semantic Router**:
+   - Preserves all **79 verbatim skills**, references, scripts, router, `LICENSE`, and `NOTICE` from commit `523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10` (`external-skills/`), accessed on demand via **`query_knowledge_skills`** (`route` / `list` / `read` / `audit`) with an honest, real persisted skill audit log.
+7. **3-Mode Design Critic & Floor-Aware Branch Payoffs**:
+   - `run_design_critic` supports `light_self_review`, `independent_agent` (spawns a genuinely isolated Cindy task; never disguises self-review if unavailable), and `deep_review` (adds playtest telemetry + 3D WebGL PNG screenshot attachments).
+   - Fixed floor-aware optional branch reward verification + explicit `routes[].payoff` declarations.
+8. **Two New Built-In Playable Maps**:
+   - **`mechanics-gauntlet`**: 7-stage Kishōtenketsu puzzle course (3 plate modes, light/heavy crates, 2m crate-assisted climb, multi-plate weight AND lock, optional jump challenge wing).
+   - **`metrics-gym`**: Rapid technical tuning gym (0.5m–2.0m ledges, low-ceiling headroom trap, light/heavy/stackable crates, 3-mode plates, jump pads).
+
+## 3D Walkthrough Controls
+
+- `WASD` (+ `Shift` Sprint): Move & push pushable crates
+- `F`: Interact with switches / defeat enemies (non-walk 3D keeps `F` as focus)
+- `G`: Grab / carry / drop carryable crates
+- `E`: Climb / mantle ledges or crates (non-walk 3D keeps `E` as fly-up)
+- `Space`: Jump (only when `Enable Jump` is turned ON in Player Metrics)
+- Minimap click: Multi-floor A* auto-navigation
+
+## Export Capability Boundaries
+
+- **GLB (`.glb`)**: Static 3D whitebox meshes **ONLY** — does NOT contain pressure-plate, crate, climb, or jump runtime logic.
+- **Unity / UE Whitebox (`.json`)**: Exports whitebox geometry + structured `playerMetrics`, `measuredJump`, `movable`, `climbable`, `links`, and `events` metadata. Runtime gameplay must be bound via engine-side importer scripts/Blueprints.
+- **Map JSON (`.json`)**: Full `AI_MAP_SPEC v1` (+ v1.5 extensions), live-playable inside Level Workbench 3D Walkthrough.
+
+## Sources & Licenses
+
+See [LICENSE.md](LICENSE.md), `external-skills/LICENSE`, `external-skills/NOTICE`, and `manual/level-design/references/upstream-knowledge-matrix.md`.

@@ -1,0 +1,1101 @@
+{
+  "repo": "https://github.com/gamedev-skills/awesome-gamedev-agent-skills",
+  "website": "https://gamedev-skills.github.io/awesome-gamedev-agent-skills/",
+  "license": "Apache-2.0",
+  "commit": "523eb36dee00ab9c4c1d7a5eff1406e49ea5bc10",
+  "commitDate": "2026-12-04 19:48:46 +0545",
+  "syncedAt": "2026-12-07",
+  "sourceRepoPath": "BlockoutBench/external-skills/awesome-gamedev-agent-skills",
+  "packagingNote": "Full 79-skill upstream directory tree is preserved verbatim in source repo and bundled losslessly in upstream-skills-archive.json to stay within Cindy .cindy 256-file package limits.",
+  "skillCount": 79,
+  "referenceCount": 109,
+  "scriptCount": 18,
+  "routerFiles": [
+    "agents/openai.yaml",
+    "references/custom-engines.md",
+    "references/engine-detection.md",
+    "references/routing-table.md",
+    "SKILL.md"
+  ],
+  "catalog": [
+    {
+      "id": "ai-behavior-trees-utility-ai",
+      "name": "ai-behavior-trees-utility-ai",
+      "category": "disciplines",
+      "path": "skills/disciplines/ai-behavior-trees-utility-ai",
+      "description": "Engine-neutral behavior tree and utility AI code for NPCs in any language: Blackboard, reactive composites, decorators and response-curve scoring. Use when an enemy keeps chasing after losing sight, restarts its action every frame or flip-flops between choices. Not for FSMs, steering or pathfinding (`game-ai`) or Unreal BT, EQS and StateTree (`unreal-behavior-trees`).",
+      "references": [
+        "behavior-tree-core.md",
+        "best-practices-and-pitfalls.md",
+        "practical-examples.md",
+        "utility-ai-system.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_reasoning_adapted",
+      "sha256": "d16da2b8b09893d8"
+    },
+    {
+      "id": "audio-design",
+      "name": "audio-design",
+      "category": "disciplines",
+      "path": "skills/disciplines/audio-design",
+      "description": "Engine-neutral game audio technique: bus layout, volume sliders in decibels, loudness, ducking music under dialogue, adaptive music and SFX variation, with Godot, Unity and FMOD/Wwise mappings. Use when mixing a game, making music react to combat, fixing repetitive footsteps or beat sync, or a mix that clips or pumps. Not for the Godot audio API (`godot-audio`).",
+      "references": [
+        "adaptive-music.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "91d838af21f090f5"
+    },
+    {
+      "id": "camera-systems",
+      "name": "camera-systems",
+      "category": "disciplines",
+      "path": "skills/disciplines/camera-systems",
+      "description": "Builds and tunes game cameras, engine-neutral with Godot and Cinemachine 3 mappings: 2D follow with deadzone and look-ahead, third-person orbit, first-person look and split-screen. Use when the camera lags, jitters while following, shows past the level edge, clips through walls or changes with frame rate. Not for shake (`game-feel`) or physics timestep jitter (`physics-tuning`).",
+      "references": [
+        "follow-and-framing.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_runtime",
+      "sha256": "21c572deed67fcff"
+    },
+    {
+      "id": "create-game-assets",
+      "name": "create-game-assets",
+      "category": "disciplines",
+      "path": "skills/disciplines/create-game-assets",
+      "description": "Plans, generates or sources, and validates consistent game art: style guides, sprites, pixel art, tilesets, icons and textures, with QA and licence records. Use when making or AI-generating game art, fixing fake transparency, or checking Steam AI disclosure. Not for engine import (`godot-tilemap`, `godot-animation`, `unity-tilemap-2d`), UI layout (`game-ui-ux`) or sound (`audio-design`).",
+      "references": [
+        "art-direction.md",
+        "provenance.md",
+        "raster-pipeline.md",
+        "three-d-pipeline.md"
+      ],
+      "scripts": [
+        "asset_report.py",
+        "build_preview_sheet.py",
+        "requirements.txt"
+      ],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "64149a73a3fc1fad"
+    },
+    {
+      "id": "dialogue-systems",
+      "name": "dialogue-systems",
+      "category": "disciplines",
+      "path": "skills/disciplines/dialogue-systems",
+      "description": "Builds engine-neutral branching dialogue with Ink, Yarn Spinner or a small JSON graph runner: lines, choices, conditions, variables and localization IDs. Use for NPC conversations, dialogue trees, barks, .ink or .yarn files, or dialogue that dead-ends. Not for visual-novel backlog and skip (`visual-novel`), quests (`rpg`) or text box widgets (`godot-ui-control`, `game-ui-ux`).",
+      "references": [
+        "ink-and-yarn.md",
+        "runner.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "partial_event_support",
+      "sha256": "f96604a99dade2c1"
+    },
+    {
+      "id": "game-ai",
+      "name": "game-ai",
+      "category": "disciplines",
+      "path": "skills/disciplines/game-ai",
+      "description": "Designs engine-neutral enemy and NPC AI: picks FSM, behavior tree, utility or GOAP, and builds perception, steering and A* pathfinding. Use for patrol and chase, \"find a path to the player\", agents stuck on corners or AI that sees through walls. Not for BT or utility code (`ai-behavior-trees-utility-ai`), Unreal AI (`unreal-behavior-trees`) or Unity NavMesh (`unity-navmesh`).",
+      "references": [
+        "fsm-perception-steering.md",
+        "pathfinding.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_runtime",
+      "sha256": "5b36c3d22fbe60b3"
+    },
+    {
+      "id": "game-feel",
+      "name": "game-feel",
+      "category": "disciplines",
+      "path": "skills/disciplines/game-feel",
+      "description": "Adds engine-neutral juice to a working mechanic: trauma-based screen shake, hit-stop, eased tweens, squash and stretch, and knockback. Use when the game feels flat, weightless or not punchy, or hits and jumps should feel satisfying. Not for coyote time (`platformer`), input buffering (`input-systems`), camera follow (`camera-systems`) or HUD layout (`game-ui-ux`).",
+      "references": [
+        "feedback-recipes.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_runtime",
+      "sha256": "a34fd80a3c6b55df"
+    },
+    {
+      "id": "game-ui-ux",
+      "name": "game-ui-ux",
+      "category": "disciplines",
+      "path": "skills/disciplines/game-ui-ux",
+      "description": "Engine-neutral design rules for game HUDs and menus: anchors and containers, scaling, safe areas, gamepad focus, HUDs driven by events instead of polling, and accessibility minimums. Use for menus, health bars or inventory screens that break on ultrawide or phones. Pair with `godot-ui-control` or `roblox-ui`. Not for button juice (`game-feel`) or rebinding (`input-systems`).",
+      "references": [
+        "layout-and-flow.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_ui",
+      "sha256": "206590066489cad0"
+    },
+    {
+      "id": "input-systems",
+      "name": "input-systems",
+      "category": "disciplines",
+      "path": "skills/disciplines/input-systems",
+      "description": "Engine-neutral input architecture with Godot InputMap code: named actions, stick deadzones, buffered presses and rebinding with conflict checks. Use for controller support or a rebind menu, or a drifting stick, WASD on AZERTY, or a dropped press. Not for coyote time (`platformer`) or Unity and Unreal input assets (`unity-input-system`, `unreal-enhanced-input`).",
+      "references": [
+        "buffering-and-accessibility.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_runtime",
+      "sha256": "3fccea4c4d810615"
+    },
+    {
+      "id": "level-design",
+      "name": "level-design",
+      "category": "disciplines",
+      "path": "skills/disciplines/level-design",
+      "description": "Engine-neutral level design with Godot checks: player metrics from the real controller, key and ability gating with a soft-lock check, and pacing. Use when laying out a level or metroidvania gates, or players get lost or a key sits behind its own door. Not for generation (`procedural-gen`), painting tiles (`godot-tilemap`, `unity-tilemap-2d`) or jump tuning (`platformer`).",
+      "references": [
+        "pacing-and-flow.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_tool_and_check",
+      "sha256": "aa5d7a8f97987e12"
+    },
+    {
+      "id": "performance-optimization",
+      "name": "performance-optimization",
+      "category": "disciplines",
+      "path": "skills/disciplines/performance-optimization",
+      "description": "Finds and fixes game frame-rate problems by measurement in Godot, Unity, Unreal or Roblox: CPU- vs GPU-bound, then the biggest fix (draw calls, pooling, GC spikes). Use for low FPS, stutter, a first-use hitch, or requests to optimize or profile. Not for build size (`unity-build-size`), physics jitter (`physics-tuning`) or network lag (`roblox-networking`, `godot-multiplayer`).",
+      "references": [
+        "profiling-and-budgets.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "09d4aecbc31544e8"
+    },
+    {
+      "id": "physics-tuning",
+      "name": "physics-tuning",
+      "category": "disciplines",
+      "path": "skills/disciplines/physics-tuning",
+      "description": "Engine-neutral physics tuning with Godot checks: fixed timestep and interpolation, CCD against tunnelling, damping, solver iterations and collision layer matrices. Use when bodies jitter, fast objects pass through walls or physics feels floaty or wrong. Not for engine physics APIs (`godot-physics`, `unity-physics`, `roblox-physics`, `phaser-arcade-physics`) or jump feel (`platformer`).",
+      "references": [
+        "timestep-and-ccd.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_tool_and_check",
+      "sha256": "0a1731f575267054"
+    },
+    {
+      "id": "procedural-gen",
+      "name": "procedural-gen",
+      "category": "disciplines",
+      "path": "skills/disciplines/procedural-gen",
+      "description": "Engine-neutral procedural generation in Python with Godot and Unity mappings: seeded RNG, dungeon layouts, wave function collapse, noise terrain and loot tables. Use for a dungeon generator, WFC or Perlin terrain, or seeds that give different maps. Not for roguelike run structure (`roguelike`), deckbuilders (`card-game`) or painting tiles (`godot-tilemap`, `unity-tilemap-2d`).",
+      "references": [
+        "dungeon-generation.md",
+        "noise.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_reasoning_adapted",
+      "sha256": "9b6d6c8e64313b1d"
+    },
+    {
+      "id": "save-systems",
+      "name": "save-systems",
+      "category": "disciplines",
+      "path": "skills/disciplines/save-systems",
+      "description": "Engine-neutral save and load with Godot and Python code: what to serialize, slots and autosave, atomic writes and versioned migration. Use for save/load or a continue button, or saves that corrupt after a crash or break after a patch. Not for Roblox DataStores (`roblox-datastores`), data assets (`godot-resources`, `unity-scriptableobjects`) or genre save screens (`rpg`, `visual-novel`).",
+      "references": [
+        "versioning-and-migration.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "84620777d23dd018"
+    },
+    {
+      "id": "shader-programming",
+      "name": "shader-programming",
+      "category": "disciplines",
+      "path": "skills/disciplines/shader-programming",
+      "description": "Engine-neutral shader technique in GLSL with HLSL equivalents: how dissolve, outline, fresnel rim and post effects work, and porting GLSL to HLSL. Use when the math of an effect is the question, or for specks or mobile shimmer. To write a shader in one engine, its skill alone is enough (`godot-shaders`, `threejs-materials-lighting`, `pixijs-rendering`). Not for particles (`unreal-niagara`).",
+      "references": [
+        "effects.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "6030cc5f4abbded4"
+    },
+    {
+      "id": "ebitengine-game",
+      "name": "ebitengine-game",
+      "category": "ebitengine",
+      "path": "skills/ebitengine/ebitengine-game",
+      "description": "Creates, debugs and packages 2D games in Go with Ebitengine v2: a play-and-retry loop, input, pixel-art scaling, text, audio and desktop, WASM or mobile builds. Use when go.mod requires ebiten/v2 or the user wants a game in Go, or on blurry pixel art, missed key presses or stutter. Not for engine patches; pair with `game-feel`, `game-ui-ux` or a genre skill for design.",
+      "references": [
+        "architecture-and-testing.md",
+        "assets-and-animation.md",
+        "audio.md",
+        "ci-and-release.md",
+        "design-and-quality.md",
+        "gameplay-systems.md",
+        "input.md",
+        "monetization.md",
+        "networking.md",
+        "playtest-diagnostics.md",
+        "project-and-builds.md",
+        "publishing-and-platforms.md",
+        "rendering.md",
+        "text-and-ui.md",
+        "tilemaps.md"
+      ],
+      "scripts": [
+        "check_ebitengine.py",
+        "new_game.py",
+        "package_macos_app.py"
+      ],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "1714b14fc05484b2"
+    },
+    {
+      "id": "card-game",
+      "name": "card-game",
+      "category": "genres",
+      "path": "skills/genres/card-game",
+      "description": "Designs card games and deckbuilders in any engine: cards as data with one effect interpreter, deck zones, a trigger stack and seeded shuffles. Use for a Slay the Spire- or Balatro-like or a TCG, or cards that duplicate or streaky shuffles. Pair with the engine skill for card data and hand UI (`godot-resources`, `godot-ui-control`, `unity-scriptableobjects`). Not for grid crawlers (`roguelike`).",
+      "references": [
+        "effect-resolution.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "d1e7eeddf0467aeb"
+    },
+    {
+      "id": "fps-shooter",
+      "name": "fps-shooter",
+      "category": "genres",
+      "path": "skills/genres/fps-shooter",
+      "description": "Designs first-person shooter combat in any engine: hitscan vs projectiles, time-to-kill, damage falloff, recoil patterns, ADS sensitivity and lag-compensated hits. Use for a Doom- or Counter-Strike-like, or guns that feel weak or shots that do not register. Not for the camera rig (`camera-systems`), shake and hit-stop (`game-feel`) or raycast APIs (`godot-physics`, `unity-physics`).",
+      "references": [
+        "shooting-and-feel.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_heuristic",
+      "sha256": "d8650c874bb25651"
+    },
+    {
+      "id": "platformer",
+      "name": "platformer",
+      "category": "genres",
+      "path": "skills/genres/platformer",
+      "description": "Designs 2D platformers in any engine: jump feel (coyote time, jump buffering, variable height, fall gravity, corner correction), wall jumps, hazards, checkpoints and one-way platforms. Use for a Mario- or Celeste-like, or a jump that feels floaty or laggy. Pair with the engine skill (`godot-2d-movement`, `phaser-arcade-physics`). Not for generic input buffering (`input-systems`) or juice (`game-feel`).",
+      "references": [
+        "feel-tuning.md"
+      ],
+      "scripts": [
+        "jump_tuner.py"
+      ],
+      "workbenchSupport": "integrated_tool_and_check",
+      "sha256": "3ab3e898b1785eb9"
+    },
+    {
+      "id": "puzzle",
+      "name": "puzzle",
+      "category": "genres",
+      "path": "skills/genres/puzzle",
+      "description": "Designs grid and logic puzzle games in any engine: match-3 cascades, Sokoban pushing, unique-solution grids (nonogram, Sudoku), exact undo and solver-checked levels. Use for a Candy Crush-like, Sokoban or Picross, or broken cascades, drifting undo or unsolvable levels. Not for physics puzzlers (`platformer`, `physics-tuning`) or card games (`card-game`).",
+      "references": [
+        "board-and-resolution.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_tool_and_check",
+      "sha256": "c361d9b010c4ad74"
+    },
+    {
+      "id": "roguelike",
+      "name": "roguelike",
+      "category": "genres",
+      "path": "skills/genres/roguelike",
+      "description": "Designs run-based roguelikes and roguelites in any engine: run structure, permadeath, meta-progression, seeded and daily runs, turn order and symmetric field of view. Use for NetHack- or Hades-style games, or runs that feel cheap. Pair with `procedural-gen` for dungeon generation and `save-systems` for run vs meta saves. Not for roguelike deckbuilders (`card-game`).",
+      "references": [
+        "run-seeds-fov.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_reasoning_adapted",
+      "sha256": "3eb0d258f59cb4e3"
+    },
+    {
+      "id": "rpg",
+      "name": "rpg",
+      "category": "genres",
+      "path": "skills/genres/rpg",
+      "description": "Designs RPG progression and combat numbers in any engine: stats with a modifier stack, XP curves, damage formulas, items and equipment (slots, rarity, affixes) and quests. Use for a JRPG or Diablo-style looter, or stats wrong after unequipping. Pair with `save-systems` to save characters and inventory. Not for crafting and carry weight (`survival-crafting`) or dialogue (`dialogue-systems`).",
+      "references": [
+        "stats-combat-quests.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "integrated_heuristic",
+      "sha256": "d62e3327dba436b6"
+    },
+    {
+      "id": "survival-crafting",
+      "name": "survival-crafting",
+      "category": "genres",
+      "path": "skills/genres/survival-crafting",
+      "description": "Designs survival-crafting loops in any engine: gathering, recipes and tech trees, carry weight, spoilage, hunger and temperature, and base building. Use for a Minecraft-, Valheim- or Don't Starve-like, or crafting that eats materials or needs that feel like chores. Not for RPG equipment stats (`rpg`), terrain generation (`procedural-gen`) or save files (`save-systems`).",
+      "references": [
+        "needs-and-crafting.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_reasoning_adapted",
+      "sha256": "371227f620b439b0"
+    },
+    {
+      "id": "tower-defense",
+      "name": "tower-defense",
+      "category": "genres",
+      "path": "skills/genres/tower-defense",
+      "description": "Designs tower defense games in any engine: lane and maze pathing, wave pacing, targeting priorities, armoured and flying counters, and the gold economy, with a wave-curve checker. Use for a Bloons- or Kingdom Rush-like, or late waves that are impossible or trivial or a dominant tower. Not for pathfinding (`game-ai`) or survival base building (`survival-crafting`).",
+      "references": [
+        "balancing.md"
+      ],
+      "scripts": [
+        "td_curve_check.py"
+      ],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "ade7127027da2981"
+    },
+    {
+      "id": "visual-novel",
+      "name": "visual-novel",
+      "category": "genres",
+      "path": "skills/genres/visual-novel",
+      "description": "Builds visual novels and choice-driven stories in Ren'Py or any engine: routes and endings, save-anywhere, backlog, skip-read-only and typewriter text. Use for a VN or dating sim, or loads at the wrong line, skip running through unread text or an unreachable ending. Not for dialogue in a larger game or Ink and Yarn (`dialogue-systems`) or text box widgets (`godot-ui-control`).",
+      "references": [
+        "script-and-flow.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "f8267b3698778203"
+    },
+    {
+      "id": "godot-2d-movement",
+      "name": "godot-2d-movement",
+      "category": "godot",
+      "path": "skills/godot/godot-2d-movement",
+      "description": "Godot 4.7 CharacterBody2D movement in GDScript: platformer run and jump, top-down 8-direction motion, slopes and one-way platforms, with a headless landing test. Use when a 2D controller will not move, falls through the floor or is_on_floor() is always false. Not for coyote time and jump feel (`platformer`), RigidBody2D, raycasts or 3D (`godot-physics`) or tile levels (`godot-tilemap`).",
+      "references": [
+        "controller-recipes.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "9c3ef74766690863"
+    },
+    {
+      "id": "godot-3d-essentials",
+      "name": "godot-3d-essentials",
+      "category": "godot",
+      "path": "skills/godot/godot-3d-essentials",
+      "description": "Godot 4.7 3D scene setup: Camera3D, lights, WorldEnvironment (sky, ambient, tonemap, fog), StandardMaterial3D, GridMap and local vs global transforms, with a headless scene check. Use when a 3D scene renders black or washed out, a mesh is invisible, or a child rotates on the wrong axis. Not for spatial shaders (`godot-shaders`), bodies and raycasts (`godot-physics`) or camera feel (`camera-systems`).",
+      "references": [
+        "scene-and-environment.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_handoff_guidance",
+      "sha256": "34ab112dc5b00b39"
+    },
+    {
+      "id": "godot-animation",
+      "name": "godot-animation",
+      "category": "godot",
+      "path": "skills/godot/godot-animation",
+      "description": "Godot 4.7 animation APIs: AnimationPlayer, AnimationTree state machines, AnimatedSprite2D and create_tween() Tweens, with a headless state test. Use when travel() does nothing, an animation will not play, a tween snaps back or the log says \"Animation not found\". Not for easing choices (`game-feel`), sprite art (`create-game-assets`) or Unity (`unity-animation`).",
+      "references": [
+        "animation-tree-and-tween.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "ed3e5c471c268639"
+    },
+    {
+      "id": "godot-audio",
+      "name": "godot-audio",
+      "category": "godot",
+      "path": "skills/godot/godot-audio",
+      "description": "Godot 4.7 audio APIs: AudioStreamPlayer 2D and 3D, the bus layout, AudioServer volume and mute, polyphony, looping imports and playback position for beat sync. Use when wiring SFX, music or volume sliders in Godot, or a sound is silent, cut off, does not loop or ignores its bus. Not for engine-neutral mixing, ducking or adaptive music (`audio-design`).",
+      "references": [
+        "buses-and-effects.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "28bd5fc92c87ae26"
+    },
+    {
+      "id": "godot-csharp",
+      "name": "godot-csharp",
+      "category": "godot",
+      "path": "skills/godot/godot-csharp",
+      "description": "C# and .NET in Godot 4.7: partial node classes, the PascalCase lifecycle, [Export] and [Signal], signals as C# events, the .csproj and calling GDScript. Use for .cs scripts in Godot, porting GDScript to C#, a failed build, or a failed web or Android export. Not for GDScript (`godot-gdscript`), Unity C# (`unity-csharp-scripting`) or export presets (`godot-export`).",
+      "references": [
+        "csharp-setup-and-interop.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "96d2099fa22bc328"
+    },
+    {
+      "id": "godot-export",
+      "name": "godot-export",
+      "category": "godot",
+      "path": "skills/godot/godot-export",
+      "description": "Exports Godot 4.7 projects: templates, export_presets.cfg for desktop, Web and Android, command-line exports and web COOP/COEP headers. Use on \"No export template found\", a blank web build, a SharedArrayBuffer error or files missing after export. Not for tests in CI (`godot-gdscript-headless-testing`), store uploads (`steam-publish`, `itch-publish`) or netcode (`godot-multiplayer`).",
+      "references": [
+        "presets-and-cli.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "c717d70d041288f1"
+    },
+    {
+      "id": "godot-gdscript",
+      "name": "godot-gdscript",
+      "category": "godot",
+      "path": "skills/godot/godot-gdscript",
+      "description": "GDScript 2.0 for Godot 4.7: static typing, @export and @onready, await and coroutines, and porting 3.x code. Use for .gd parse errors (\"Cannot infer the type\"), a coroutine that never resumes, a null @onready variable or upgrade breakage. Not for signals (`godot-signals-groups`), scenes (`godot-nodes-scenes`), C# (`godot-csharp`) or CI tests (`godot-gdscript-headless-testing`).",
+      "references": [
+        "annotations-and-typing.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "8a6ff7ee8bbb9b39"
+    },
+    {
+      "id": "godot-gdscript-headless-testing",
+      "name": "godot-gdscript-headless-testing",
+      "category": "godot",
+      "path": "skills/godot/godot-gdscript-headless-testing",
+      "description": "Runs Godot 4.7 GDScript tests with godot --headless and a SceneTree runner that exits non-zero on failure, so CI can gate merges. Owns Godot tests in CI. Use for GitHub Actions jobs or a headless run that hangs or exits 0 despite SCRIPT ERROR lines. Not for export in CI (`godot-export`), GDScript language (`godot-gdscript`) or Unity tests (`unity-csharp-scripting`).",
+      "references": [],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "60e3b0715f359cca"
+    },
+    {
+      "id": "godot-multiplayer",
+      "name": "godot-multiplayer",
+      "category": "godot",
+      "path": "skills/godot/godot-multiplayer",
+      "description": "Godot 4.7 high-level multiplayer: ENet host and join, @rpc with rpc_id(), MultiplayerSpawner and MultiplayerSynchronizer, with a two-instance headless test. Use for online or LAN co-op in Godot, or a rejected RPC, spawned nodes missing on clients, or state that does not sync. Not for Roblox (`roblox-networking`), server exports (`godot-export`) or local split-screen (`camera-systems`).",
+      "references": [
+        "replication-and-rpc.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "4ae9c91d56b752f6"
+    },
+    {
+      "id": "godot-nodes-scenes",
+      "name": "godot-nodes-scenes",
+      "category": "godot",
+      "path": "skills/godot/godot-nodes-scenes",
+      "description": "Godot 4.7 scene-tree structure: reusable .tscn scenes, instantiate(), autoloads and a checker for broken res:// paths and uids. Use when spawning bullets or enemies, or on \"Node not found\", \"previously freed instance\" or scenes broken after files moved, even if the user only says the project broke. Not for GDScript syntax (`godot-gdscript`) or signals (`godot-signals-groups`).",
+      "references": [
+        "tree-and-instancing.md"
+      ],
+      "scripts": [
+        "check_godot_project.py"
+      ],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "427233a865e26be8"
+    },
+    {
+      "id": "godot-physics",
+      "name": "godot-physics",
+      "category": "godot",
+      "path": "skills/godot/godot-physics",
+      "description": "Godot 4.7 physics API in 2D and 3D: body and Area types, collision_layer and mask bits, Area signals for hurtboxes, RayCast and space queries, and Jolt (3D default since 4.6). Use when objects pass through each other, body_entered never fires or a raycast hits itself. Not for engine-neutral jitter and tunnelling (`physics-tuning`) or CharacterBody movement (`godot-2d-movement`).",
+      "references": [
+        "bodies-and-queries.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_handoff_guidance",
+      "sha256": "af68a114f0713f7b"
+    },
+    {
+      "id": "godot-resources",
+      "name": "godot-resources",
+      "category": "godot",
+      "path": "skills/godot/godot-resources",
+      "description": "Godot 4.7 data-driven design with custom Resources: class_name and @export fields, .tres files, shared references vs duplicate_deep(), uids and threaded loading. Use for items, stats or enemy configs as data, or when editing one enemy changes every enemy or a .tres stops loading. Not for save slots (`save-systems`) or the C# version (`godot-csharp`).",
+      "references": [
+        "resource-patterns.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "8d5221a909216e01"
+    },
+    {
+      "id": "godot-shaders",
+      "name": "godot-shaders",
+      "category": "godot",
+      "path": "skills/godot/godot-shaders",
+      "description": "Godot 4.7 Shading Language syntax and pipeline: canvas_item, spatial and particle shaders, built-ins, ShaderMaterial wiring, a headless compile check and 3.x porting. Use for a .gdshader, a SHADER ERROR, shader parameters set from GDScript, or an effect that looks washed out or sorts wrong. Not for effect maths such as dissolve or outline (`shader-programming`).",
+      "references": [
+        "shading-language.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "59fe1cef5831c425"
+    },
+    {
+      "id": "godot-signals-groups",
+      "name": "godot-signals-groups",
+      "category": "godot",
+      "path": "skills/godot/godot-signals-groups",
+      "description": "Godot 4.7 signals and node groups: typed signals, connect() with Callables, one-shot and deferred connections, event-bus autoloads and call_group broadcasts. Use when nodes must talk without hard references, a handler fires twice or never, or the log says \"already connected\". Not for GDScript syntax (`godot-gdscript`) or autoload setup (`godot-nodes-scenes`).",
+      "references": [
+        "signal-patterns.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "d6e8e087f3534c93"
+    },
+    {
+      "id": "godot-tilemap",
+      "name": "godot-tilemap",
+      "category": "godot",
+      "path": "skills/godot/godot-tilemap",
+      "description": "Godot 4.7 tile maps with TileMapLayer and TileSet: atlas sources, data layers, terrain autotiling and set_cell or local_to_map at runtime. Use for 2D tile levels in Godot, tiles with no collision, a click on the wrong cell or porting a deprecated TileMap. Not for Unity (`unity-tilemap-2d`), tile art (`create-game-assets`) or generation (`procedural-gen`).",
+      "references": [
+        "tileset-and-terrains.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "dfe249e2daed8f75"
+    },
+    {
+      "id": "godot-ui-control",
+      "name": "godot-ui-control",
+      "category": "godot",
+      "path": "skills/godot/godot-ui-control",
+      "description": "Godot 4.7 Control-node API for menus and HUDs: anchors, Containers, Theme and StyleBox, focus neighbours and stretch settings, with a headless layout check. Use when Godot UI overlaps or drifts on resize, buttons ignore the gamepad, or an invisible panel swallows clicks. Not for engine-neutral UI rules (`game-ui-ux`; load both) or rebinding (`input-systems`).",
+      "references": [
+        "layout-and-theming.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "aaca3aa929d5889d"
+    },
+    {
+      "id": "bevy-ecs",
+      "name": "bevy-ecs",
+      "category": "other-engines",
+      "path": "skills/other-engines/bevy-ecs",
+      "description": "Builds and debugs Bevy 0.20 games in Rust: components, Query and Commands systems, schedules, States, observers and headless tests. Use when Cargo.toml depends on bevy, on a B0001 query-conflict panic, or pre-0.20 code (EventReader, SpriteBundle). Not for engine-neutral AI, generation, physics or shaders (`game-ai`, `procedural-gen`, `physics-tuning`, `shader-programming`).",
+      "references": [
+        "queries-and-scheduling.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "611736c318c68cc4"
+    },
+    {
+      "id": "defold-core",
+      "name": "defold-core",
+      "category": "other-engines",
+      "path": "skills/other-engines/defold-core",
+      "description": "Builds and debugs Defold 1.14 games in Lua: collections, game objects, input focus, msg.post messaging, factories, collection proxies and Bob builds. Use for .collection or .script files, on_input never firing, a proxy that never loads, or \"could not be found when dispatching message\". Not for LÖVE (`love2d-core`), HUD rules (`game-ui-ux`) or physics feel (`physics-tuning`).",
+      "references": [
+        "build-and-run.md",
+        "file-formats.md"
+      ],
+      "scripts": [
+        "check_defold_project.py"
+      ],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "49824c113635554a"
+    },
+    {
+      "id": "love2d-core",
+      "name": "love2d-core",
+      "category": "other-engines",
+      "path": "skills/other-engines/love2d-core",
+      "description": "Builds and debugs LÖVE (Love2D) 11.x games in Lua: main.lua callbacks, conf.lua, fixed steps, crisp pixel-art scaling, love.filesystem saves and a scripted run. Use when main.lua calls love.*, or on blurry pixel art, the blue error screen or speed tied to frame rate. Not for Defold (`defold-core`) or engine-neutral saves and input (`save-systems`, `input-systems`).",
+      "references": [
+        "state-stack.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "5a6a855c02e682d3"
+    },
+    {
+      "id": "pygame-core",
+      "name": "pygame-core",
+      "category": "other-engines",
+      "path": "skills/other-engines/pygame-core",
+      "description": "Builds and debugs 2D games in Python with pygame-ce (imported as pygame): the event-update-draw loop, delta time, Surfaces and Rects, Sprite groups and headless tests. Use when code imports pygame, or a window says not responding, speed differs per PC or pygame and pygame-ce conflict. Not for engine-neutral input or saves (`input-systems`, `save-systems`) or jump feel (`platformer`).",
+      "references": [
+        "sprites-and-collision.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "20c2119e15c32d86"
+    },
+    {
+      "id": "roblox-characters",
+      "name": "roblox-characters",
+      "category": "other-engines",
+      "path": "skills/other-engines/roblox-characters",
+      "description": "Roblox player characters: CharacterAdded lifecycle, Humanoid and HumanoidRootPart, R6, R15 and custom rigs, respawn and Tools. Use when a character script breaks after respawn, animations do not play or replicate, or sprint code fights the Humanoid. Not for hit validation (`roblox-networking`), forces and raycasts (`roblox-physics`) or cameras (`camera-systems`).",
+      "references": [
+        "lifecycle-and-animation.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "0d36f7720af74577"
+    },
+    {
+      "id": "roblox-datastores",
+      "name": "roblox-datastores",
+      "category": "other-engines",
+      "path": "skills/other-engines/roblox-datastores",
+      "description": "Roblox DataStoreService persistence: load on join, save on leave and BindToClose, UpdateAsync vs SetAsync, session locking and OrderedDataStore leaderboards. Use for lost player data, items duplicating after teleport, or \"too many requests\" errors. Not for engine-neutral saves (`save-systems`), Luau basics (`roblox-luau`) or economy numbers (`roblox-simulator-economy`).",
+      "references": [
+        "sessions-and-limits.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "07a1647d6d69acc6"
+    },
+    {
+      "id": "roblox-luau",
+      "name": "roblox-luau",
+      "category": "other-engines",
+      "path": "skills/other-engines/roblox-luau",
+      "description": "Roblox Luau scripting and code structure: services, Instances, Script vs LocalScript vs ModuleScript, the task library and typed Luau, with selene and luau-lsp checks. Use when a LocalScript does not run, a client gets nil after joining or wait() needs replacing. Not for remotes (`roblox-networking`), saving (`roblox-datastores`) or live-place edits (`roblox-studio-workflow`).",
+      "references": [
+        "client-server.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "870f8e32bfabb358"
+    },
+    {
+      "id": "roblox-networking",
+      "name": "roblox-networking",
+      "category": "other-engines",
+      "path": "skills/other-engines/roblox-networking",
+      "description": "Roblox client-server networking and anti-exploit: RemoteEvent and RemoteFunction contracts, server authority, rate limits, hit validation and replication. Use when a remote trusts the client, exploiters spam remotes or gain items, or hits register wrongly. Not for Luau basics (`roblox-luau`), saving (`roblox-datastores`) or force and raycast APIs (`roblox-physics`).",
+      "references": [
+        "validation-and-testing.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "17da856242097764"
+    },
+    {
+      "id": "roblox-physics",
+      "name": "roblox-physics",
+      "category": "other-engines",
+      "path": "skills/other-engines/roblox-physics",
+      "description": "Roblox physics and spatial queries: assemblies, constraints, collision groups, Raycast and Shapecast, and network ownership. Use when parts fall through or jitter, Touched is unreliable, a ray hits the shooter, or BodyMovers need replacing. Not for hit legitimacy (`roblox-networking`), Humanoid movement (`roblox-characters`) or engine-neutral tuning (`physics-tuning`).",
+      "references": [
+        "queries-and-ownership.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "9f440f059f568a5b"
+    },
+    {
+      "id": "roblox-simulator-economy",
+      "name": "roblox-simulator-economy",
+      "category": "other-engines",
+      "path": "skills/other-engines/roblox-simulator-economy",
+      "description": "Roblox simulator, tycoon and idle-game economies in Luau: upgrade cost curves, income per second, rebirth pacing, big-number formatting and paid-egg odds, with a Lune calculator. Use for baseCost or rebirth numbers or unearned currency. Not for DataStores (`roblox-datastores`), remote limits (`roblox-networking`), shop layout (`roblox-ui`) or wave economies (`tower-defense`).",
+      "references": [
+        "formulas.md",
+        "server-patterns.md"
+      ],
+      "scripts": [
+        "balance.luau",
+        "economy_math.luau",
+        "test_economy_math.luau"
+      ],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "0539324fe816f8f0"
+    },
+    {
+      "id": "roblox-studio-workflow",
+      "name": "roblox-studio-workflow",
+      "category": "other-engines",
+      "path": "skills/other-engines/roblox-studio-workflow",
+      "description": "Safely edits an existing Roblox place or Rojo project: finds the source of truth and proves changes with the right test mode or Studio MCP (execute_luau). Use when an agent edits a .rbxl or Rojo project, works through Studio MCP tools, or must report what was tested. Not for installing Studio MCP (`roblox-get-started`) or the feature code (`roblox-luau`, `roblox-ui`).",
+      "references": [
+        "studio-mcp.md",
+        "studio-verification.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "96c6976e66ad1e13"
+    },
+    {
+      "id": "roblox-ui",
+      "name": "roblox-ui",
+      "category": "other-engines",
+      "path": "skills/other-engines/roblox-ui",
+      "description": "Roblox UI with ScreenGui and PlayerGui: ResetOnSpawn, UDim2 scale and offset, UIListLayout flex, safe areas, StyleSheet, gamepad selection and touch controls. Use for Roblox HUDs, shops or settings menus, or UI that clips on phones, resets on respawn or loses controller focus. Load `game-ui-ux` too. Not for input mapping (`input-systems`) or purchase checks (`roblox-networking`).",
+      "references": [
+        "input-navigation.md",
+        "responsive-layout.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "f1876f484c5b0d2c"
+    },
+    {
+      "id": "unity-animation",
+      "name": "unity-animation",
+      "category": "unity",
+      "path": "skills/unity/unity-animation",
+      "description": "Unity 6.3 LTS character animation with the Animator (Mecanim): states and transitions, blend trees, Avatar Mask layers, root motion and humanoid IK. Use for SetTrigger wiring, a transition that lags or never fires, sliding root motion, or an upper-body layer overriding the legs. Not for AI state machines (`game-ai`), juice (`game-feel`) or Godot (`godot-animation`).",
+      "references": [
+        "blend-trees-and-ik.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "3ccf24b7d3ae81f4"
+    },
+    {
+      "id": "unity-build-pipeline",
+      "name": "unity-build-pipeline",
+      "category": "unity",
+      "path": "skills/unity/unity-build-pipeline",
+      "description": "Builds and ships Unity 6.3 LTS players: Build Profiles, IL2CPP vs Mono, managed stripping with link.xml, scripted BuildPlayer, Addressables and CI or headless builds. Use when automating a Unity build or MissingMethodException appears only in the player. Not for a build that is too big (`unity-build-size`) or store uploads (`steam-publish`, `itch-publish`).",
+      "references": [
+        "ci-build-script.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "4f1ca081cea6529d"
+    },
+    {
+      "id": "unity-build-size",
+      "name": "unity-build-size",
+      "category": "unity",
+      "path": "skills/unity/unity-build-size",
+      "description": "Finds and shrinks what makes a Unity 6.3 LTS build too big: Build Report reading, uncompressed textures, glTFast models, PCM audio and per-platform levers. Use when an APK, AAB, WebGL build or Steam depot is over a size limit or the download is too big. Not for frame rate (`performance-optimization`), build scripts or stripping (`unity-build-pipeline`) or store uploads (`steam-publish`).",
+      "references": [
+        "gltf-textures.md",
+        "platform-android.md",
+        "platform-desktop-steam.md",
+        "platform-ios.md",
+        "platform-web.md"
+      ],
+      "scripts": [
+        "build_report.py",
+        "check_unity_build_size.py"
+      ],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "d607ef8114ca8663"
+    },
+    {
+      "id": "unity-csharp-scripting",
+      "name": "unity-csharp-scripting",
+      "category": "unity",
+      "path": "skills/unity/unity-csharp-scripting",
+      "description": "Writes and fixes Unity 6.3 LTS C# gameplay scripts: MonoBehaviour lifecycle, serialization, .meta/GUID discipline and command-line tests. Use for new or renamed .cs files, \"Missing script\" or a field missing from the Inspector. Not for physics (`unity-physics`), input (`unity-input-system`), data assets (`unity-scriptableobjects`) or builds (`unity-build-pipeline`).",
+      "references": [
+        "agent-checks.md",
+        "lifecycle-and-coroutines.md"
+      ],
+      "scripts": [
+        "check_unity_project.py"
+      ],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "7051dd1e3d2f500e"
+    },
+    {
+      "id": "unity-input-system",
+      "name": "unity-input-system",
+      "category": "unity",
+      "path": "skills/unity/unity-input-system",
+      "description": "Wires Unity 6.3 LTS player input with the Input System package: .inputactions assets, action maps, PlayerInput and control schemes. Use when input does nothing or fires under a menu, FindAction returns null, the old Input class throws, or Input.GetAxis code needs porting. Not for engine-neutral buffering, remapping or deadzones (`input-systems`) or jump feel (`platformer`).",
+      "references": [
+        "rebinding.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_handoff_guidance",
+      "sha256": "1a6c7344b41d1deb"
+    },
+    {
+      "id": "unity-navmesh",
+      "name": "unity-navmesh",
+      "category": "unity",
+      "path": "skills/unity/unity-navmesh",
+      "description": "Unity 6.3 LTS pathfinding with the AI Navigation package: NavMeshSurface baking, NavMeshAgent, NavMeshLink jumps and runtime rebakes. Use when a Unity enemy should chase or patrol, an agent will not move or warps, a path is partial, or the Bake tab is missing. Not for deciding when NPCs move (`game-ai`, `ai-behavior-trees-utility-ai`) or force-driven movement (`unity-physics`).",
+      "references": [],
+      "scripts": [],
+      "workbenchSupport": "structured_export_metadata",
+      "sha256": "a34561f4b2f3c349"
+    },
+    {
+      "id": "unity-physics",
+      "name": "unity-physics",
+      "category": "unity",
+      "path": "skills/unity/unity-physics",
+      "description": "Unity 6.3 LTS physics in 3D and 2D: Rigidbody and Rigidbody2D, forces and linearVelocity, the layer collision matrix and raycasts. Use when an object falls through the floor, OnTriggerEnter never fires, or a ground ray hits the player. Not for engine-neutral tunnelling tuning (`physics-tuning`), tilemap colliders (`unity-tilemap-2d`) or NavMesh (`unity-navmesh`).",
+      "references": [
+        "physics-2d.md",
+        "raycasting-and-joints.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "structured_export_metadata",
+      "sha256": "c87fcc9a7e726515"
+    },
+    {
+      "id": "unity-scriptableobjects",
+      "name": "unity-scriptableobjects",
+      "category": "unity",
+      "path": "skills/unity/unity-scriptableobjects",
+      "description": "Unity 6.3 LTS data and decoupling with ScriptableObjects: CreateAssetMenu config assets, shared runtime variables, event channels and .asset files made from code. Use for replacing singletons, data-driven items or cards, or values that persist after leaving Play mode. Not for saving progress (`save-systems`) or Godot Resources (`godot-resources`).",
+      "references": [
+        "event-channels.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "f7804e8de5533466"
+    },
+    {
+      "id": "unity-tilemap-2d",
+      "name": "unity-tilemap-2d",
+      "category": "unity",
+      "path": "skills/unity/unity-tilemap-2d",
+      "description": "Unity 6.3 LTS 2D tilemaps: the Tile Palette, Tilemap Collider 2D with a Composite Collider, Rule Tiles and runtime SetTile. Use for painting or generating a tile level, seams between tile colliders, RuleTile not found, or hex and isometric grids. Not for level design (`level-design`), generation (`procedural-gen`), movement (`unity-physics`) or Godot (`godot-tilemap`).",
+      "references": [],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "3cbaf9f6c08ce024"
+    },
+    {
+      "id": "unreal-behavior-trees",
+      "name": "unreal-behavior-trees",
+      "category": "unreal",
+      "path": "skills/unreal/unreal-behavior-trees",
+      "description": "Unreal Engine 5 (UE 5.8) NPC AI with Behavior Trees, Blackboards, EQS and StateTree: decorators with Observer Aborts, C++ BTTask nodes and running trees from an AIController. Use for UE enemy AI, BT_, BB_ or EQS_ assets, \"my AI just stands there\" or \"MoveTo fails\". Not for engine-neutral BT or utility code (`ai-behavior-trees-utility-ai`) or choosing FSM vs BT (`game-ai`).",
+      "references": [
+        "custom-bttask.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_handoff_guidance",
+      "sha256": "b3385ac5ab1ad8f4"
+    },
+    {
+      "id": "unreal-blueprints",
+      "name": "unreal-blueprints",
+      "category": "unreal",
+      "path": "skills/unreal/unreal-blueprints",
+      "description": "Unreal Engine 5 (UE 5.8) Blueprint visual scripting: Blueprint Classes vs the Level Blueprint, Event Graph, and Cast, Interfaces and Event Dispatchers. Use for BP graphs, how one Blueprint calls another, \"cast failed\", slow Event Tick or Blueprint compile errors. Not for C++ (`unreal-cpp-gameplay`), input assets (`unreal-enhanced-input`) or AI trees (`unreal-behavior-trees`).",
+      "references": [
+        "communication.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "structured_export_metadata",
+      "sha256": "ad0acb70e4b30e5c"
+    },
+    {
+      "id": "unreal-cpp-gameplay",
+      "name": "unreal-cpp-gameplay",
+      "category": "unreal",
+      "path": "skills/unreal/unreal-cpp-gameplay",
+      "description": "Unreal Engine 5 (UE 5.8) C++ gameplay code: UCLASS and UPROPERTY reflection, the Gameplay Framework, GC-safe pointers, Build.cs and command-line builds. Use for GENERATED_BODY, Live Coding, \"unresolved external symbol\" or UHT errors. Not for Blueprints (`unreal-blueprints`), Enhanced Input (`unreal-enhanced-input`) or packaging (`unreal-packaging`); engine source builds are out of scope.",
+      "references": [
+        "components-and-gc.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "5d43cc4c5791c9b6"
+    },
+    {
+      "id": "unreal-enhanced-input",
+      "name": "unreal-enhanced-input",
+      "category": "unreal",
+      "path": "skills/unreal/unreal-enhanced-input",
+      "description": "Unreal Engine 5 (UE 5.8) player input with Enhanced Input: Input Actions (IA_), Mapping Contexts (IMC_), ETriggerEvent bindings and remappable keys. Use when wiring move, look or fire, building a rebind menu, or input does nothing, stops after respawn or fires every frame. Not for engine-neutral input design (`input-systems`) or the Character class (`unreal-cpp-gameplay`).",
+      "references": [
+        "cpp-setup.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "e61c28c998700c2e"
+    },
+    {
+      "id": "unreal-niagara",
+      "name": "unreal-niagara",
+      "category": "unreal",
+      "path": "skills/unreal/unreal-niagara",
+      "description": "Unreal Engine 5 (UE 5.8) Niagara VFX: systems, emitters, User parameters, spawning from C++ or Blueprints, bounds and GPU vs CPU sim. Use for any Unreal particle effect, NS_ assets, muzzle flashes or impacts, or effects that do not show, vanish at the screen edge or never stop. Not for Unity VFX Graph, shader authoring (`shader-programming`) or hit-stop (`game-feel`).",
+      "references": [],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "b1a8f779f6bf3031"
+    },
+    {
+      "id": "unreal-packaging",
+      "name": "unreal-packaging",
+      "category": "unreal",
+      "path": "skills/unreal/unreal-packaging",
+      "description": "Packages and ships Unreal Engine 5 (UE 5.8) projects: Shipping builds, cooking, pak/IoStore and RunUAT BuildCookRun with UAT and cook log reading. Use for a packaged game with a black screen, a map missing in the build, \"BUILD FAILED\" or an AutomationTool exit code. Not for store uploads (`steam-publish`, `itch-publish`) or gameplay compile errors (`unreal-cpp-gameplay`).",
+      "references": [],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "301eb2da6530dc29"
+    },
+    {
+      "id": "phaser-arcade-physics",
+      "name": "phaser-arcade-physics",
+      "category": "web-engines",
+      "path": "skills/web-engines/phaser-arcade-physics",
+      "description": "Phaser 4 Arcade Physics movement and collision: bodies, velocity, gravity, colliders vs overlaps, groups and bullet pools. Use for a Phaser platformer or top-down controller, or a sprite that ignores physics, onFloor() always false or bodies passing through walls. Not for scenes and the loader (`phaser-core`), coyote time (`platformer`) or tunnelling theory (`physics-tuning`).",
+      "references": [
+        "bodies-and-collision.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "f819282a817d17ee"
+    },
+    {
+      "id": "phaser-core",
+      "name": "phaser-core",
+      "category": "web-engines",
+      "path": "skills/web-engines/phaser-core",
+      "description": "Sets up and debugs Phaser 4 games (and pinned Phaser 3.90): Game config, Scene lifecycle, the loader, scene transitions and Phaser 3 to 4 migration. Use when code imports phaser, or on a black screen, assets undefined in create, or a HUD scene behind the game. Not for colliders (`phaser-arcade-physics`), HUD layout (`game-ui-ux`) or PixiJS (`pixijs-rendering`).",
+      "references": [
+        "scene-flow.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "96078eb6153ebe2a"
+    },
+    {
+      "id": "pixijs-rendering",
+      "name": "pixijs-rendering",
+      "category": "web-engines",
+      "path": "skills/web-engines/pixijs-rendering",
+      "description": "Builds and debugs 2D browser game rendering with PixiJS v8: async init, Assets loading, the Container and Sprite scene graph, pointer dragging and v7-to-v8 migration. Use when a game or playable ad uses pixi.js, or on a blank canvas, clicks not firing, or drag stopping at the sprite edge. Not for dashboards or charts, Phaser (`phaser-core`) or 3D (`threejs-scene-setup`).",
+      "references": [
+        "assets-and-display.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "6d3172b4dcfdff37"
+    },
+    {
+      "id": "threejs-gltf-loading",
+      "name": "threejs-gltf-loading",
+      "category": "web-engines",
+      "path": "skills/web-engines/threejs-gltf-loading",
+      "description": "Loads glTF/GLB models into three.js r187 and plays their animations: GLTFLoader, DRACO, Meshopt and KTX2 decoders, AnimationMixer cross-fades and SkeletonUtils clones. Use when a model is invisible or tiny, decoder files 404, animations never play, or clones share one skeleton. Not for scene setup (`threejs-scene-setup`) or lighting (`threejs-materials-lighting`).",
+      "references": [
+        "loaders-and-animation.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "53cde522165a263c"
+    },
+    {
+      "id": "threejs-materials-lighting",
+      "name": "threejs-materials-lighting",
+      "category": "web-engines",
+      "path": "skills/web-engines/threejs-materials-lighting",
+      "description": "Lights and shades three.js r187 scenes: standard, physical and unlit materials, lights, shadows, HDR environment lighting and tone mapping. Use when a mesh renders black or washed out, shadows are missing or full of acne, or EffectComposer darkens the image. Not for renderer setup (`threejs-scene-setup`), model loading (`threejs-gltf-loading`) or custom shaders (`shader-programming`).",
+      "references": [
+        "materials-lights-table.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "1384f42a7b05571e"
+    },
+    {
+      "id": "threejs-scene-setup",
+      "name": "threejs-scene-setup",
+      "category": "web-engines",
+      "path": "skills/web-engines/threejs-scene-setup",
+      "description": "Sets up and debugs a plain three.js r187 game or 3D scene: import maps, Scene, PerspectiveCamera and WebGLRenderer, setAnimationLoop with Timer, resize, OrbitControls and WebGPURenderer. Use on \"Failed to resolve module specifier three\", a black canvas or nothing animating. Not for GLB loading (`threejs-gltf-loading`), materials (`threejs-materials-lighting`) or React Three Fiber.",
+      "references": [
+        "scene-graph.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "engine_reference_only",
+      "sha256": "9ad1167784df0a99"
+    },
+    {
+      "id": "game-docs",
+      "name": "game-docs",
+      "category": "workflows",
+      "path": "skills/workflows/game-docs",
+      "description": "Writes and maintains a game's design docs: a one-page GDD with a feature index and short feature notes, kept true to the code by a link and status checker. Use for \"draft a GDD\", \"spec out this mechanic\", or updating docs after a playtest or code change. Not for building a game when no docs were asked for (`prototype-fast`, `game-jam`), READMEs or level layouts (`level-design`).",
+      "references": [
+        "architecture-template.md",
+        "doc-rules.md",
+        "feature-templates.md",
+        "gdd-template.md",
+        "workflow-modes.md"
+      ],
+      "scripts": [
+        "check_docs.py"
+      ],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "210b192c944357ca"
+    },
+    {
+      "id": "game-jam",
+      "name": "game-jam",
+      "category": "workflows",
+      "path": "skills/workflows/game-jam",
+      "description": "Plans and ships a game jam entry against a fixed deadline: reads the jam rules, scopes to the clock, keeps a cut list and checks the build before submitting. Use for Ludum Dare, GMTK, Global Game Jam or any itch.io jam, a 48-hour game, or \"we're behind, what do we cut\". Not for untimed experiments (`prototype-fast`) or upload commands (`itch-publish`).",
+      "references": [],
+      "scripts": [],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "8d773d1332678bff"
+    },
+    {
+      "id": "itch-publish",
+      "name": "itch-publish",
+      "category": "workflows",
+      "path": "skills/workflows/itch-publish",
+      "description": "Publishes and updates games on itch.io with the butler CLI: butler push to user/game:channel, channel platform tags, HTML5 builds, --userversion and CI uploads. Use for \"upload to itch\", an HTML5 game that downloads instead of playing, a blank or 403 web build, or \"invalid target\". Not for Steam (`steam-publish`) or jam scope (`game-jam`).",
+      "references": [
+        "butler-ci.md"
+      ],
+      "scripts": [],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "b99896e6da57e110"
+    },
+    {
+      "id": "prototype-fast",
+      "name": "prototype-fast",
+      "category": "workflows",
+      "path": "skills/workflows/prototype-fast",
+      "description": "Builds a throwaway playable prototype in about an hour to answer one question, usually \"is this mechanic fun?\": a one-question brief, a greybox, a debug HUD, a playtest and a keep, kill or retune call. Use for \"prototype this\", \"just get something playable\" or whether to keep prototype code. Not for a timed jam (`game-jam`) or level blockouts (`level-design`).",
+      "references": [],
+      "scripts": [],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "7ec735cb0d87631e"
+    },
+    {
+      "id": "steam-publish",
+      "name": "steam-publish",
+      "category": "workflows",
+      "path": "skills/workflows/steam-publish",
+      "description": "Publishes or updates a game on Steam with Steamworks and SteamPipe: depots, app_build .vdf scripts, steamcmd uploads, beta branches, SetLive, store review and Coming Soon. Use for steamcmd, ContentBuilder, \"Failed to get application info\", Steam Deck Verified or \"ship it on Steam\". Not for itch.io (`itch-publish`) or Steamworks SDK calls in game code.",
+      "references": [
+        "steampipe-build-scripts.md"
+      ],
+      "scripts": [
+        "check_steam_build.py"
+      ],
+      "workbenchSupport": "design_guidance_verbatim",
+      "sha256": "f66aa9261d5e152b"
+    }
+  ]
+}

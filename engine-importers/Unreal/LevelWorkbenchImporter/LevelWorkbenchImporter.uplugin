@@ -1,0 +1,15 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "1.5.9",
+  "FriendlyName": "Level Workbench Importer",
+  "Description": "Editor-only tools that create a static Unreal whitebox from a Level Workbench UE JSON export.",
+  "Category": "Editor",
+  "CanContainContent": true,
+  "EnabledByDefault": false,
+  "Plugins": [
+    { "Name": "PythonScriptPlugin", "Enabled": true },
+    { "Name": "EditorScriptingUtilities", "Enabled": true },
+    { "Name": "GeometryScripting", "Enabled": true }
+  ]
+}

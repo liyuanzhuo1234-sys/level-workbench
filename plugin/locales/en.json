@@ -1,0 +1,164 @@
+{
+  "name": "Level Workbench",
+  "description": "AI level designer & 3D gameplay prototype workbench: Design Intent, semantic 79-skill Awesome Gamedev router, 3-mode plates, push/carry crates, climbing & fixed-step jump measurement, dynamic reachability, 3-mode Design Critic, and Unity/UE/GLB export.",
+  "whenToUse": "Use to plan Design Intent, route game-design skills, build/patch/validate/critique AI_MAP_SPEC v1 levels, prototype 3-mode pressure plates, push/carry crates, climbing & jumping in 3D, analyze dynamic reachability, or export Unity/UE/GLB whiteboxes.",
+  "mainView": { "title": "Level Workbench" },
+  "taskView": { "title": "Level Canvas" },
+  "tools": {
+    "plan_design_intent": {
+      "description": "Establish and persist Design Intent and run scope-aware Skill Router (no ARPG fallback when genre is unspecified). Auto-delivered slices are only a starting baseline; proactively search and read uncovered topics on complex tasks.",
+      "parameters": {
+        "/properties/brief": { "title": "Design Brief", "description": "User's level idea or goal summary." },
+        "/properties/designIntent": { "title": "Structured Design Intent", "description": "Explicit Design Intent fields." },
+        "/properties/mapKey": { "title": "Bind To Map Key", "description": "Optional existing map key." },
+        "/properties/stage": { "title": "Workflow Stage", "description": "Stage for reference routing." },
+        "/properties/deepResearch": { "title": "Deep Research Mode", "description": "Expand skill routing for complex hybrid tasks." },
+        "/properties/includePlaybooks": { "title": "Include Playbooks", "description": "Auto-load primary genre & top craft playbook slices (default true)." },
+        "/properties/includeUpstreamDigests": { "title": "Include Upstream Digests", "description": "Auto-attach compact digests & heading TOCs for routed upstream skills (default true)." }
+      }
+    },
+    "query_knowledge_skills": {
+      "description": "Scope-aware Skill Router, bilingual cross-corpus search (local manuals + architecture + 79 upstream skills), catalog list, verbatim reader, and 5-stage audit (recommended/search/preview/read/applied). Proactively search and read when baseline slices leave design gaps.",
+      "parameters": {
+        "/properties/mode": { "title": "Mode", "description": "route, search, list, read, or audit." },
+        "/properties/brief": { "title": "Request Brief", "description": "Design request summary." },
+        "/properties/primaryGenre": { "title": "Primary Genre", "description": "LLM-identified primary genre." },
+        "/properties/secondaryGenres": { "title": "Secondary Genres", "description": "Secondary blended genres." },
+        "/properties/coreMechanics": { "title": "Core Mechanics", "description": "Core mechanics list." },
+        "/properties/supportingMechanics": { "title": "Supporting Mechanics", "description": "Supporting mechanics list." },
+        "/properties/playerCapabilities": { "title": "Player Capabilities", "description": "Active player abilities." },
+        "/properties/targetEngine": { "title": "Target Engine", "description": "Target game engine." },
+        "/properties/requestedUpstreamSkills": { "title": "Requested Skills", "description": "Explicit upstream skill IDs." },
+        "/properties/stage": { "title": "Stage", "description": "Current workflow stage." },
+        "/properties/deepResearch": { "title": "Deep Research", "description": "Broader skill composition." },
+        "/properties/includePlaybooks": { "title": "Include Playbooks", "description": "Auto-load primary genre & top craft playbooks in route mode." },
+        "/properties/includeUpstreamDigests": { "title": "Include Upstream Digests", "description": "Auto-attach compact digests & TOCs for routed upstream skills." },
+        "/properties/scope": { "title": "Search Scope", "description": "Scope for search mode: all, workbench, architecture, or upstream." },
+        "/properties/category": { "title": "Catalog Category", "description": "Filter list mode by category." },
+        "/properties/query": { "title": "Search Query", "description": "Keyword or phrase query for search or list mode." },
+        "/properties/skillId": { "title": "Skill ID", "description": "Single upstream skill ID to read verbatim." },
+        "/properties/skillIds": { "title": "Skill IDs", "description": "Up to 3 upstream skill IDs to read verbatim." },
+        "/properties/includeReferences": { "title": "Include References", "description": "Include verbatim references/*.md." },
+        "/properties/referenceName": { "title": "Reference Filter", "description": "Optional reference filename filter." },
+        "/properties/includeScripts": { "title": "Include Scripts", "description": "Include verbatim scripts/*." },
+        "/properties/reason": { "title": "Load Reason", "description": "Reason logged in audit trail." },
+        "/properties/applicability": { "title": "Applicability", "description": "Applicability note logged in audit trail." },
+        "/properties/limit": { "title": "Audit Limit", "description": "Max audit entries (1-100)." }
+      }
+    },
+    "measure_player_metrics": {
+      "description": "Run shared 60Hz fixed-timestep jump measurement & dynamic capability reachability analysis.",
+      "parameters": {
+        "/properties/key": { "title": "Map Key", "description": "Optional saved or built-in map key." },
+        "/properties/mapJson": { "title": "Map JSON", "description": "Optional inline map JSON." },
+        "/properties/player": { "title": "Player Metrics Override", "description": "Optional explicit meta.player override." },
+        "/properties/ceilingClearanceM": { "title": "Ceiling Clearance (m)", "description": "Optional ceiling clearance test height." }
+      }
+    },
+    "list_maps": {
+      "description": "List saved drafts and 5 built-in maps with session binding & autoRepairLimit.",
+      "parameters": {
+        "/properties/includeBuiltins": { "title": "Include Built-in Maps", "description": "Include built-in maps (default true)." }
+      }
+    },
+    "get_map": {
+      "description": "Read a map by key with revision, historyRevisions, validation, and diagnostics.",
+      "parameters": {
+        "/properties/key": { "title": "Map Key", "description": "Map key from list_maps." },
+        "/properties/includeJson": { "title": "Include Full JSON", "description": "Include full JSON (default true)." }
+      }
+    },
+    "get_edit_context": {
+      "description": "Fetch minimal local context slice, revision, repairBudget, links/events, and review notes.",
+      "parameters": {
+        "/properties/key": { "title": "Map Key", "description": "Target map key." },
+        "/properties/selectedId": { "title": "Selected Entity ID", "description": "Optional focused entity ID." },
+        "/properties/hops": { "title": "Room Hops", "description": "Neighborhood radius (1-4)." }
+      }
+    },
+    "create_or_update_map": {
+      "description": "Save a new or updated map with revision conflict checks and optional allowDraft mode.",
+      "parameters": {
+        "/properties/key": { "title": "Map Key", "description": "Safe map identifier." },
+        "/properties/mapJson": { "title": "Map JSON", "description": "AI_MAP_SPEC v1 (+ v1.5) JSON object." },
+        "/properties/designIntent": { "title": "Design Intent", "description": "Optional meta.designIntent." },
+        "/properties/autoSnap": { "title": "Auto-Snap Geometry", "description": "Auto-snap geometry clearances." },
+        "/properties/allowDraft": { "title": "Allow Flawed Draft", "description": "Save draft even with Hard Constraints." },
+        "/properties/expectedRevision": { "title": "Expected Revision", "description": "Optimistic concurrency revision." },
+        "/properties/forceOverwrite": { "title": "Force Overwrite", "description": "Override revision conflict." },
+        "/properties/origin": { "title": "Edit Origin", "description": "auto_repair or user_requested." },
+        "/properties/openCanvas": { "title": "Open Side Canvas", "description": "Open side Level Canvas." }
+      }
+    },
+    "apply_patch": {
+      "description": "Field-level safe merge patch (or replace), acceptedHeuristics (patch optional), rollbackToRevision, revision conflict checks.",
+      "parameters": {
+        "/properties/key": { "title": "Source Map Key", "description": "Existing map key." },
+        "/properties/patch": { "title": "Incremental Patch", "description": "Field-level patch object (optional if justifying/rolling back)." },
+        "/properties/mergeMode": { "title": "Merge Mode", "description": "merge (default) or replace." },
+        "/properties/saveAsKey": { "title": "Save As Key", "description": "Fork key for built-in maps." },
+        "/properties/designIntent": { "title": "Update Design Intent", "description": "Merge into meta.designIntent." },
+        "/properties/acceptedHeuristics": { "title": "Accepted Heuristics", "description": "Creative override rationales." },
+        "/properties/expectedRevision": { "title": "Expected Revision", "description": "Optimistic conflict revision." },
+        "/properties/forceOverwrite": { "title": "Force Overwrite", "description": "Bypass conflict check." },
+        "/properties/rollbackToRevision": { "title": "Rollback Revision", "description": "Restore prior revision snapshot." },
+        "/properties/allowDraft": { "title": "Allow Flawed Draft", "description": "Save draft with unresolved Hard Constraints." },
+        "/properties/origin": { "title": "Edit Origin", "description": "auto_repair or user_requested." },
+        "/properties/autoSnap": { "title": "Auto-Snap Geometry", "description": "Run geometry snap after patch." }
+      }
+    },
+    "validate_and_analyze": {
+      "description": "Run schema checks, trigger/event validation, dynamic reachability, floor-aware branch audit, and 3-tier diagnostics.",
+      "parameters": {
+        "/properties/key": { "title": "Map Key", "description": "Map key to validate." },
+        "/properties/mapJson": { "title": "Raw Map JSON", "description": "Inline map JSON." },
+        "/properties/designIntent": { "title": "Design Intent Override", "description": "Optional Design Intent override." },
+        "/properties/wallOcclusion": { "title": "Wall-Occluded Pacing", "description": "Use wall occlusion." },
+        "/properties/compact": { "title": "Compact Metrics", "description": "Return compact metrics." },
+        "/properties/includeCriticPacket": { "title": "Include Critic Packet", "description": "Include 12-dim criticBrief." }
+      }
+    },
+    "run_design_critic": {
+      "description": "Run 12-dimension Design Critic in light_self_review, independent_agent, or deep_review mode.",
+      "parameters": {
+        "/properties/key": { "title": "Map Key", "description": "Map key to critique." },
+        "/properties/mode": { "title": "Critic Mode", "description": "light_self_review, independent_agent, or deep_review." },
+        "/properties/designIntent": { "title": "Design Intent Override", "description": "Optional Design Intent." },
+        "/properties/playtestLog": { "title": "Playtest Telemetry", "description": "Optional 3D playtest log." },
+        "/properties/screenshots": { "title": "3D Screenshots", "description": "Optional PNG captures for deep_review." }
+      }
+    },
+    "open_canvas": {
+      "description": "Open or focus the side-by-side Level Canvas on a map or entity.",
+      "parameters": {
+        "/properties/key": { "title": "Map Key", "description": "Map key." },
+        "/properties/focusId": { "title": "Focus Entity ID", "description": "Optional entity ID to highlight." }
+      }
+    },
+    "import_map": {
+      "description": "Import a map JSON directly from workspace, plugin library, or plugin data storage without pasting raw JSON.",
+      "parameters": {
+        "/properties/workdirPath": { "title": "Workspace File Path", "description": "Safe relative path inside the current workspace." },
+        "/properties/libraryPath": { "title": "Library File Path", "description": "Safe relative path inside the plugin library." },
+        "/properties/dataPath": { "title": "Plugin Data Path", "description": "Safe relative path inside plugin data storage." },
+        "/properties/key": { "title": "Target Map Key", "description": "Optional map key slug." },
+        "/properties/designIntent": { "title": "Design Intent Override", "description": "Optional meta.designIntent to embed." },
+        "/properties/expectedRevision": { "title": "Expected Revision", "description": "Required when overwriting an existing saved map." },
+        "/properties/allowDraft": { "title": "Allow Flawed Draft", "description": "Save even if Hard Constraints remain." },
+        "/properties/autoSnap": { "title": "Auto-Snap Geometry", "description": "Snap geometry clearances on import." },
+        "/properties/openCanvas": { "title": "Open Side Canvas", "description": "Open Level Canvas after import." }
+      }
+    },
+    "export_whitebox": {
+      "description": "Export unity/ue/glb/json whitebox with Hard Constraint gate, checked FS + Library writes, optional Save As dialog & capability boundaries.",
+      "parameters": {
+        "/properties/key": { "title": "Map Key", "description": "Map key." },
+        "/properties/format": { "title": "Export Format", "description": "unity, glb, ue, or json." },
+        "/properties/workdirPath": { "title": "Workspace Output Path", "description": "Safe relative path inside workspace." },
+        "/properties/promptSaveAs": { "title": "Prompt OS Save As Dialog", "description": "Open native OS Save As dialog via Cindy Library." },
+        "/properties/includeEnemies": { "title": "Include Enemy Placeholders", "description": "Include enemy capsules in GLB." },
+        "/properties/allowUnresolvedHardConstraints": { "title": "User Confirmed Unresolved Export", "description": "Confirm export despite unresolved Hard Constraints." }
+      }
+    }
+  }
+}

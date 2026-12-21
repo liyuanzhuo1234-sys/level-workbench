@@ -1,0 +1,278 @@
+{
+  "schemaVersion": 3,
+  "id": "level-workbench",
+  "name": "Level Workbench",
+  "description": "AI level designer & 3D gameplay prototype workbench: Design Intent, semantic 79-skill Awesome Gamedev router, 3-mode plates, push/carry crates, climbing & fixed-step jump measurement, dynamic reachability, 3-mode Design Critic, and Unity/UE/GLB export.",
+  "whenToUse": "Use to plan Design Intent, route game-design skills, build/patch/validate/critique AI_MAP_SPEC v1 levels, prototype 3-mode pressure plates, push/carry crates, climbing & jumping in 3D, analyze dynamic reachability, or export Unity/UE/GLB whiteboxes.",
+  "version": "1.5.11",
+  "releaseNotes": "大型白盒增加可关闭的远景简化。随镜头距离显示小型掩体，按需生成物件和台阶轮廓，精简屏幕占比过小的房间标签。合批绘制梯口边框和非当前楼层的底板。连续掉帧时自动降低 3D 渲染分辨率，停下后恢复。选中物件、机关和漫游碰撞继续使用完整数据。",
+  "minCindyVersion": "0.1.169",
+  "entry": "main.js",
+  "launch": "on-demand",
+  "command": "level",
+  "readme": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "locales": {
+    "en": "locales/en.json",
+    "zh-CN": "locales/zh-CN.json"
+  },
+  "mainView": {
+    "title": "Level Workbench",
+    "icon": "puzzle",
+    "html": "main-view.html"
+  },
+  "taskView": {
+    "title": "Level Canvas",
+    "html": "main-view.html"
+  },
+  "agent": {
+    "tasks": true
+  },
+  "sessionContext": true,
+  "fs": true,
+  "library": true,
+  "manual": {
+    "items": [
+      {
+        "dir": "manual/level-design",
+        "name": "level-design",
+        "description": "AI level designer protocol & semantic Skill Router: 3-tier rules, Design Intent, 9 genres × 9 craft modules, 79-skill Awesome Gamedev coverage matrix, 3-mode Critic, plates/crates/climb/jump specs, field-level patching & export boundaries."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "plan_design_intent",
+      "description": "Establish and persist Design Intent, run unified scope-aware Skill Router (no ARPG fallback when genre is unspecified), and auto-deliver baseline playbooks, prioritized architecture sections, and task-matched upstream preview excerpts in skillRoute.localManualReads. Auto-delivered knowledge is only a starting baseline — assess knowledge sufficiency before designing and proactively call query_knowledge_skills({ mode: 'search' }) + mode: 'read' for uncovered topics on complex tasks.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "brief": { "type": "string", "title": "Design Brief", "description": "User's level idea or goal summary." },
+          "semanticClassification": { "type": "object", "title": "Agent Semantic Classification", "description": "Structured classification by the active Agent: { primaryGenre, secondaryGenres[], coreMechanics[], supportingMechanics[], focusAreas[], requestedUpstreamSkills[], reasoning }. For architecture, use current-request focusAreas such as walls, openings, roof, vertical, spatial, whole-building-review, worship, offices, atria, industry, healthcare, public interiors." },
+          "designIntent": { "type": "object", "title": "Structured Design Intent", "description": "Explicit fields: genre, secondaryGenres, subgenre, goal, playerCapabilities, coreMechanics, supportingMechanics, targetEngine, coreLoop, targetEmotions, topology, pacingProfile, openingStyle, combatFocus, combatCoverStyle, branchPayoffTypes, keyConstraints, creativeOverrides, acceptedHeuristics, appliedSkills." },
+          "mapKey": { "type": "string", "title": "Bind To Map Key", "description": "Optional existing saved map key to attach meta.designIntent onto." },
+          "stage": { "type": "string", "title": "Workflow Stage", "enum": ["plan", "build", "patch", "critic", "review"], "description": "Workflow stage for reference routing (default 'plan')." },
+          "deepResearch": { "type": "boolean", "title": "Deep Research Mode", "description": "Expand recommended craft/upstream modules for complex hybrid tasks (default false)." },
+          "readLocalSections": { "type": "boolean", "description": "Automatically read routed playbooks, architecture sections and upstream digests (default true); false returns recommendations only." },
+          "includePlaybooks": { "type": "boolean", "title": "Include Playbooks", "description": "Include primary genre & top craft playbook slices in automatic route reads (default true)." },
+          "includeUpstreamDigests": { "type": "boolean", "title": "Include Upstream Digests", "description": "Include compact actionable digests & heading TOCs for top 1-4 routed upstream skills (default true)." },
+          "maxChars": { "type": "integer", "description": "Total automatic local Markdown body-character budget (200-16000, default 9600)." }
+
+        }
+      }
+    },
+    {
+      "name": "query_knowledge_skills",
+      "description": "Scope-aware Skill Router, bilingual word-boundary cross-corpus search (local manuals + architecture + 79 upstream skills), and bounded section reader. Route mode auto-delivers scope-appropriate baseline knowledge (upstreamPreviews are previews only). Proactively use search + read whenever baseline slices leave important design questions uncovered on complex/hybrid/architectural tasks; skip extra searches for narrow edits. Audit strictly separates recommended, search, preview, read, and applied_decision.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mode": { "type": "string", "title": "Mode", "enum": ["route", "list", "search", "read", "audit"], "description": "Operation mode: route (default), search (unified full-text + heading search across local & 79 upstream skills), list catalog, read TOC or bounded file/section slice(s), or audit history." },
+          "brief": { "type": "string", "title": "Request Brief", "description": "Current request summary; for patch/review describe the current edit/check rather than the existing map's full design intent." },
+          "semanticClassification": { "type": "object", "title": "Agent Semantic Classification", "description": "Active Agent classification { primaryGenre, secondaryGenres[], coreMechanics[], focusAreas[], requestedUpstreamSkills[], reasoning }. Architecture focusAreas describe the current request (walls, openings, roof, vertical, spatial, whole-building-review, worship, offices, atria, industry, healthcare, public interiors); omit for keyword fallback." },
+          "primaryGenre": { "type": "string", "title": "Primary Genre", "description": "Agent-identified primary genre (e.g. horror, puzzle, stealth, arpg)." },
+          "secondaryGenres": { "type": "array", "title": "Secondary Genres", "items": { "type": "string" }, "description": "Secondary blended genres." },
+          "coreMechanics": { "type": "array", "title": "Core Mechanics", "items": { "type": "string" }, "description": "Core mechanics (e.g. push_crates, pressure_plates, climbing, stealth)." },
+          "supportingMechanics": { "type": "array", "title": "Supporting Mechanics", "items": { "type": "string" }, "description": "Supporting gameplay mechanics." },
+          "playerCapabilities": { "type": "array", "title": "Player Capabilities", "items": { "type": "string" }, "description": "Active player abilities (walk, climb, jump, carry_crate)." },
+          "targetEngine": { "type": "string", "title": "Target Engine", "description": "Target game engine (unity, unreal, godot, etc.)." },
+          "requestedUpstreamSkills": { "type": "array", "title": "Requested Skills", "items": { "type": "string" }, "description": "Explicit upstream skill IDs chosen by Agent semantic analysis." },
+          "stage": { "type": "string", "title": "Stage", "description": "Current workflow stage (plan/build/patch/critic/review)." },
+          "deepResearch": { "type": "boolean", "title": "Deep Research", "description": "Allow broader skill composition (default false)." },
+          "readLocalSections": { "type": "boolean", "description": "Route mode: automatically return routed playbooks, architecture sections and upstream digests (default true); false preserves recommendations-only behavior." },
+          "includePlaybooks": { "type": "boolean", "title": "Include Playbooks", "description": "Route mode: automatically include primary genre & top craft playbook slices (default true)." },
+          "includeUpstreamDigests": { "type": "boolean", "title": "Include Upstream Digests", "description": "Route mode: automatically include compact actionable digests & TOCs for top 1-4 routed upstream skills (default true)." },
+          "scope": { "type": "string", "title": "Search Scope", "enum": ["all", "workbench", "architecture", "upstream"], "description": "Search mode scope: all (default), workbench (local manuals), architecture (building & spatial grammar), or upstream (79 Awesome Gamedev skills)." },
+          "category": { "type": "string", "title": "Catalog Category", "description": "Filter list mode by category (disciplines, genres, unity, unreal, godot, etc.)." },
+          "query": { "type": "string", "title": "Search Query", "description": "Keyword or phrase query for search or list mode (supports Chinese & English multi-term queries)." },
+          "skillId": { "type": "string", "title": "Skill ID or Manual Path", "description": "Upstream skill ID, or exact local logical manual path from recommendedSections/recommendedManuals (e.g. level-design/references/architectural-grammar.md)." },
+          "skillIds": { "type": "array", "title": "Skill IDs", "items": { "type": "string" }, "description": "Up to 3 upstream IDs or local logical manual paths, sharing one character budget." },
+          "listSections": { "type": "boolean", "title": "List Sections TOC Only", "description": "Return only file & Markdown heading TOC without loading full body text (default false)." },
+          "file": { "type": "string", "title": "Target File", "description": "Upstream: SKILL.md (default), references/<name>, or scripts/<name>. Local manual: omit (skillId is already the file path)." },
+          "section": { "type": "string", "title": "Target Heading Section", "description": "Markdown heading title/substring to extract only that section." },
+          "maxChars": { "type": "integer", "title": "Max Chars Budget", "description": "Total body-character cap shared across an explicit read or automatic route reads (200-16000, default 9600)." },
+          "offset": { "type": "integer", "title": "Char Offset", "description": "Pagination start offset when reading a truncated section/file (default 0)." },
+          "includeReferences": { "type": "boolean", "title": "Include References", "description": "Include bounded references/*.md files when reading SKILL.md (default false)." },
+          "referenceName": { "type": "string", "title": "Reference Filter", "description": "Optional substring filter for a specific reference filename." },
+          "includeScripts": { "type": "boolean", "title": "Include Scripts", "description": "Include bounded scripts/* files when reading SKILL.md (default false)." },
+          "reason": { "type": "string", "title": "Load Reason", "description": "Why this skill/section is being read (logged in read audit)." },
+          "applicability": { "type": "string", "title": "Applicability", "description": "How this reading applies to the current design task." },
+          "limit": { "type": "integer", "title": "Audit Limit", "description": "Max audit entries to return (1-100, default 30)." }
+        }
+      }
+    },
+    {
+      "name": "measure_player_metrics",
+      "description": "Simulate real fixed-timestep (60Hz) jump arcs, reach-by-height-delta, collider overhang & ceiling clipping using the exact 3D Walkthrough physics, plus optional dynamic capability reachability for a map.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Map Key", "description": "Optional saved or built-in map key to read meta.player and compute dynamic reachability." },
+          "mapJson": { "type": "object", "title": "Map JSON", "description": "Optional inline map JSON to analyze." },
+          "player": { "type": "object", "title": "Player Metrics Override", "description": "Optional explicit meta.player override (height, radius, walkSpeed, runSpeed, climb, jump)." },
+          "ceilingClearanceM": { "type": "number", "title": "Ceiling Clearance (m)", "description": "Optional ceiling clearance height in meters to test jump clipping." }
+        }
+      }
+    },
+    {
+      "name": "list_maps",
+      "description": "List all available level maps (5 built-in maps including mechanics-gauntlet & metrics-gym plus saved drafts, showing current session binding and autoRepairLimit).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "includeBuiltins": { "type": "boolean", "title": "Include Built-in Maps", "description": "Include built-in sample maps (default true)." }
+        }
+      }
+    },
+    {
+      "name": "get_map",
+      "description": "Read a saved or built-in map by key with monotonic revision, lastEditor, historyRevisions, validation, dynamic reachability, and 3-tier diagnostics.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Map Key", "description": "Map key from list_maps." },
+          "includeJson": { "type": "boolean", "title": "Include Full JSON", "description": "Include full map JSON (default true; pass false for compact summary)." }
+        },
+        "required": ["key"]
+      }
+    },
+    {
+      "name": "get_edit_context",
+      "description": "Fetch a minimal local neighborhood slice (1-2 hops) around selectedId plus revision, repairBudget, active Design Intent, nearby links/events, and review notes.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Map Key", "description": "Target map key." },
+          "selectedId": { "type": "string", "title": "Selected Entity ID", "description": "Optional room, object, enemy, door, stair, link, or event ID." },
+          "hops": { "type": "integer", "title": "Room Hops", "description": "Room graph radius (default 1 if selectedId given, else 2; max 4)." }
+        },
+        "required": ["key"]
+      }
+    },
+    {
+      "name": "create_or_update_map",
+      "description": "Create or replace a level map (auto-expands relative layout incl. between/onEdge windows, validates schema + triggers + dynamic reachability + architecture consistency, checks expectedRevision, supports allowDraft=true). Every room should declare spaceType (indoor/outdoor/semi_outdoor) and roofCoverage (open/covered/partial); use edgeOverrides for low walls / railings / open edges, windows[] for real wall openings, and roof objects for roof geometry.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Map Key", "description": "Alphanumeric/hyphen/underscore map key." },
+          "mapJson": { "type": "object", "title": "Map JSON", "description": "AI_MAP_SPEC v1 (+ v1.5 gameplay) JSON object." },
+          "designIntent": { "type": "object", "title": "Design Intent", "description": "Optional meta.designIntent to embed." },
+          "autoSnap": { "type": "boolean", "title": "Auto-Snap Geometry", "description": "Auto-snap door/route/enemy clearances (default false)." },
+          "allowDraft": { "type": "boolean", "title": "Allow Flawed Draft", "description": "Save work-in-progress draft even with unresolved Hard Constraints (explicitly marked hardConstraintsPassed=false)." },
+          "expectedRevision": { "type": "integer", "title": "Expected Revision", "description": "REQUIRED when updating an existing saved map; prevents overwriting concurrent user edits." },
+          "overwriteToken": { "type": "string", "title": "Trusted Overwrite Token", "description": "Single-use UI-issued grant token authorizing conflict overwrite." },
+          "forceOverwrite": { "type": "boolean", "title": "Force Overwrite", "description": "Untrusted from Agent calls (rejected unless paired with a user-issued overwriteToken)." },
+          "appliedSkills": { "type": "array", "title": "Applied Skill Decisions", "items": { "type": "object" }, "description": "Array of { skillId, file?, section?, influence } explaining how consulted skills shaped concrete level design decisions." },
+          "origin": { "type": "string", "title": "Edit Origin", "enum": ["auto_repair", "user_requested"], "description": "Informational edit origin." },
+          "openCanvas": { "type": "boolean", "title": "Open Side Canvas", "description": "Open side-by-side Level Canvas (default true)." }
+        },
+        "required": ["key", "mapJson"]
+      }
+    },
+    {
+      "name": "apply_patch",
+      "description": "Safely apply a field-level merge patch (or explicit replace), justify heuristics via acceptedHeuristics (patch optional!), or rollbackToRevision, with expectedRevision conflict detection. Supports upsertWindows and architecture fields (spaceType, roofCoverage, ceilingHeight, edgeOverrides, wall objects wallType).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Source Map Key", "description": "Existing map key to patch." },
+          "patch": { "type": "object", "title": "Incremental Patch", "description": "Optional when passing acceptedHeuristics/designIntent/rollbackToRevision. Keys: meta, upsertFloors/Rooms/Doors/Windows/Objects/Enemies/Routes/Stairs/Water/Links/Events, replaceIds, replace*, removeIds." },
+          "mergeMode": { "type": "string", "title": "Merge Mode", "enum": ["merge", "replace"], "description": "Field-level deep merge (default 'merge') or whole-entity replacement ('replace')." },
+          "saveAsKey": { "type": "string", "title": "Save As Key", "description": "Required when forking a built-in map." },
+          "designIntent": { "type": "object", "title": "Update Design Intent", "description": "Optional fields merged into meta.designIntent." },
+          "acceptedHeuristics": { "type": "array", "title": "Accepted Heuristic Rationales", "items": { "type": "object" }, "description": "Array of { code, rationale } justifying intentional creative deviations." },
+          "expectedRevision": { "type": "integer", "title": "Expected Revision", "description": "REQUIRED when patching an existing saved map (re-checked inside serialized write lock)." },
+          "overwriteToken": { "type": "string", "title": "Trusted Overwrite Token", "description": "Single-use UI-issued grant token authorizing conflict overwrite." },
+          "forceOverwrite": { "type": "boolean", "title": "Force Overwrite", "description": "Untrusted from Agent calls (rejected without user-issued overwriteToken)." },
+          "rollbackToRevision": { "type": "integer", "title": "Rollback Revision", "description": "Restore a previous revision snapshot from history." },
+          "appliedSkills": { "type": "array", "title": "Applied Skill Decisions", "items": { "type": "object" }, "description": "Array of { skillId, file?, section?, influence } explaining how consulted skills guided this patch." },
+          "allowDraft": { "type": "boolean", "title": "Allow Flawed Draft", "description": "Save draft even if Hard Constraints remain (marked hardConstraintsPassed=false)." },
+          "origin": { "type": "string", "title": "Edit Origin", "enum": ["auto_repair", "user_requested"], "description": "Informational edit origin." },
+          "autoSnap": { "type": "boolean", "title": "Auto-Snap Geometry", "description": "Run geometry snap after patch (default true)." }
+        },
+        "required": ["key"]
+      }
+    },
+    {
+      "name": "validate_and_analyze",
+      "description": "Run schema checks, unified trigger/event validation, dynamic capability reachability, floor-aware branch payoff audit, and 3-tier diagnostics.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Map Key", "description": "Saved or built-in map key." },
+          "mapJson": { "type": "object", "title": "Raw Map JSON", "description": "Inline map JSON if not saved yet." },
+          "designIntent": { "type": "object", "title": "Design Intent Override", "description": "Optional Design Intent override." },
+          "wallOcclusion": { "type": "boolean", "title": "Wall-Occluded Pacing", "description": "Use wall-occluded pacing model (default true)." },
+          "compact": { "type": "boolean", "title": "Compact Metrics", "description": "Return compact metrics summary (default false)." },
+          "includeCriticPacket": { "type": "boolean", "title": "Include Critic Packet", "description": "Include 12-dimension criticBrief (default true)." }
+        }
+      }
+    },
+    {
+      "name": "run_design_critic",
+      "description": "Run 12-dimension Level Design Critic in 3 explicit modes: light_self_review (default), independent_agent (genuine isolated Cindy task; refuses to fake if unavailable), or deep_review (with playtestLog & 3D screenshots).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Map Key", "description": "Target map key to critique." },
+          "mode": { "type": "string", "title": "Critic Mode", "enum": ["light_self_review", "independent_agent", "deep_review"], "description": "Review mode (default 'light_self_review')." },
+          "designIntent": { "type": "object", "title": "Design Intent Override", "description": "Optional Design Intent override." },
+          "playtestLog": { "type": "array", "title": "Playtest Telemetry", "items": { "type": "object" }, "description": "Optional 3D Walkthrough playtest events for deep_review." },
+          "screenshots": { "type": "array", "title": "3D Screenshots", "items": { "type": "object" }, "description": "Optional [{ base64, name }] PNG captures for deep_review." },
+          "appliedSkills": { "type": "array", "title": "Applied Skill Decisions", "items": { "type": "object" }, "description": "Optional [{ skillId, file?, section?, influence }] citing skills applied during review." }
+        },
+        "required": ["key"]
+      }
+    },
+    {
+      "name": "open_canvas",
+      "description": "Open or focus the side-by-side interactive 2D/3D Level Canvas on a specific map and optional entity ID.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Map Key", "description": "Saved or built-in map key." },
+          "focusId": { "type": "string", "title": "Focus Entity ID", "description": "Optional room, door, object, enemy, stair, link, or event ID." }
+        },
+        "required": ["key"]
+      }
+    },
+    {
+      "name": "import_map",
+      "description": "Import an existing AI_MAP_SPEC v1 JSON map file directly from the current task workspace (workdirPath), plugin library (libraryPath), or plugin data storage (dataPath) without pasting raw JSON into tool arguments. Validates, persists, binds session, and opens the Level Canvas.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "workdirPath": { "type": "string", "title": "Workspace File Path", "description": "Safe relative path to a map JSON inside the current task working directory (e.g. 'prism-horizon-hq.json')." },
+          "libraryPath": { "type": "string", "title": "Library File Path", "description": "Optional relative path inside the plugin persistent library (e.g. 'exports/my-map.json')." },
+          "dataPath": { "type": "string", "title": "Plugin Data Path", "description": "Optional relative path inside plugin data storage (e.g. 'exports/my-map.json')." },
+          "key": { "type": "string", "title": "Target Map Key", "description": "Optional map key slug (defaults to sanitized filename)." },
+          "designIntent": { "type": "object", "title": "Design Intent Override", "description": "Optional meta.designIntent to attach on import." },
+          "expectedRevision": { "type": "integer", "title": "Expected Revision", "description": "Required when overwriting an existing saved map key." },
+          "overwriteToken": { "type": "string", "title": "Trusted Overwrite Token", "description": "Single-use UI-issued grant token authorizing conflict overwrite." },
+          "allowDraft": { "type": "boolean", "title": "Allow Flawed Draft", "description": "Import and save even if Hard Constraints remain (default false)." },
+          "autoSnap": { "type": "boolean", "title": "Auto-Snap Geometry", "description": "Run geometry snap after import (default false)." },
+          "openCanvas": { "type": "boolean", "title": "Open Side Canvas", "description": "Open side-by-side Level Canvas after import (default true)." }
+        }
+      }
+    },
+    {
+      "name": "export_whitebox",
+      "description": "Export a whitebox to unity, ue, glb (static geometry ONLY), or json with Hard Constraint confirmation gate, checked FS + Cindy Library writes, optional native OS Save As dialog (promptSaveAs), and explicit exportCapabilityBoundary.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "title": "Map Key", "description": "Map key to export." },
+          "format": { "type": "string", "title": "Export Format", "enum": ["unity", "glb", "ue", "json"], "description": "Target export format." },
+          "workdirPath": { "type": "string", "title": "Workspace Output Path", "description": "Optional safe relative path inside user workspace." },
+          "promptSaveAs": { "type": "boolean", "title": "Prompt OS Save As Dialog", "description": "Open the native OS Save As dialog via Cindy Library so the user can choose any destination folder (default false)." },
+          "includeEnemies": { "type": "boolean", "title": "Include Enemy Placeholders", "description": "Include enemy capsules in GLB export (default true)." },
+          "allowUnresolvedHardConstraints": { "type": "boolean", "title": "User Confirmed Unresolved Export", "description": "Pass true ONLY after presenting unresolved Hard Constraints to the user and getting explicit confirmation." }
+        },
+        "required": ["key", "format"]
+      }
+    }
+  ]
+}

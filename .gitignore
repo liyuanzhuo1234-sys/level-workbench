@@ -1,0 +1,11 @@
+.cindy-trust.json
+.env
+.env.*
+node_modules/
+__pycache__/
+*.pyc
+*.cindy
+*.zip
+*.unitypackage
+.DS_Store
+Thumbs.db
