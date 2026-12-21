@@ -1,10 +1,11 @@
 {
   "name": "白盒图台",
-  "description": "AI 关卡策划与 3D 玩法原型工作台：Design Intent、79 项 Awesome Gamedev 语义知识路由、三模式压板、推搬箱子、攀爬与 60Hz 跳跃实测、动态可达分析、三模式 Design Critic 及 Unity/UE/GLB 导出。",
+  "description": "结合建筑空间与动线生成白盒，框选局部预览修改，支持 3D 试玩、可达性分析和 Unity、UE、GLB 导出。",
   "whenToUse": "需要规划 Design Intent、按需调用 79 项游戏开发知识、共创/局部修补/校验/评审 AI_MAP_SPEC v1 关卡、在 3D 中试玩压板/推搬箱子/攀爬/跳跃、分析动态可达性或导出 Unity/UE/GLB 白盒时找我。",
   "mainView": { "title": "白盒图台" },
   "taskView": { "title": "关卡画布" },
   "tools": {
+    "preview_region": { "description": "将框选区修改提案送到画布校验和预览，仅用于带票据的局部提案任务，不保存地图。" },
     "plan_design_intent": {
       "description": "建立并持久化 Design Intent，执行统一任务范围识别的 Skill Router（无品类时不回退 ARPG）。自动投递仅为基础知识，复杂任务设计前应评估知识充分性并主动检索精读。",
       "parameters": {

@@ -555,3 +555,25 @@ html[data-theme="dark"] .wb-guide-banner.is-link {
 @media (max-width: 780px) {
   .wb-qg-grid { grid-template-columns: 1fr; }
 }
+
+/* Inline panel leaves the entire floor plan available for region selection. */
+#regionPanel:not([hidden]) {
+  display:grid; gap:6px; padding:8px 12px; background:var(--surface);
+  border-block:1px solid var(--line); color:var(--ink); font-size:12px;
+}
+.regionRow { display:flex; flex-wrap:wrap; gap:5px; align-items:center }
+#regionPanel :is(select,button,input) {
+  min-width:0; max-width:100%; padding:5px 8px; font:inherit; color:inherit;
+  background:var(--bg); border:1px solid var(--line); border-radius:6px;
+}
+#regionPanel button:not(:disabled) { cursor:pointer }
+#regionPanel button:disabled { opacity:.5 }
+#regionPanel button:not(:disabled):hover { border-color:currentColor }
+#regionPanel #regionApply:not(:disabled), #regionBtn.active {
+  color:#fff; background:#126752; border-color:#126752;
+}
+#regionBrief { flex:1 1 140px }
+#regionResult { white-space:pre-line; max-height:66px; overflow:auto; line-height:1.5; overflow-wrap:anywhere }
+#regionResult[data-error="true"] { color:#b24521 }
+html[data-theme="dark"] #regionResult[data-error="true"] { color:#ffab8c }
+#map.regionDrawing { cursor:crosshair; touch-action:none }

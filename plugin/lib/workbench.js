@@ -790,6 +790,7 @@
       }
     }
     svg.innerHTML = html;
+    window.dispatchEvent(new Event('workbench:plan-painted'));
     $('empty').hidden = true;
     renderLegend();
     renderMapMeta();
@@ -5587,6 +5588,7 @@
   }
 
   function loadMap(key, external) {
+    if (state.tool==='region') setTool(null,{silent:true});
     const data = external || maps[key];
     if (!data) return;
     // Commit any active text/number input on the previous map BEFORE switching state.key/state.data
@@ -6592,6 +6594,13 @@
       walkToEntity,
       undoEdit,
       redoEdit,
+      planPoint,
+      applyRegion(snapshot,proposal) {
+        if (!state.data || JSON.stringify(state.data)!==snapshot) throw Error('地图已变化，请重新框选 / Map changed');
+        pushUndoSnapshot();
+        state.data = proposal;
+        commitMapMutation('region-edit');
+      },
       commitMapMutation,
       evaluateMapMetrics: (opts = {}) => (state.data ? window.WorkbenchGeometry.evaluateMapMetrics(state.data, opts) : null),
       analyzeDynamicReachability: (opts = {}) => (state.data ? window.WorkbenchGeometry.analyzeDynamicReachability(state.data, opts) : null),

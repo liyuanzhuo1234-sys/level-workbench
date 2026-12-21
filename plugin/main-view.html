@@ -76,6 +76,7 @@
     <div class="wb-build-sep" aria-hidden="true"></div>
     <div class="wb-build-group">
       <span class="wb-build-label" data-i18n="grpModify">摆放与连线</span>
+      <button type="button" id="regionBtn" class="wb-pal-btn" aria-pressed="false">▣ 局部修改</button>
       <button id="buildDragBtn" type="button" class="wb-pal-btn wb-pal-mode" data-i18n="btnDragResize" title="拖动房间/物件/敌人/门/楼梯移动，拖动四角蓝点调整大小">✋ 拖动/缩放</button>
       <button id="buildLinkBtn" type="button" class="wb-pal-btn wb-pal-link" data-i18n="btnLink" title="第 1 步点击触发源（开关/敌人/房间），第 2 步点击目标（门/闸门）">🔗 机关连线</button>
     </div>
@@ -312,6 +313,27 @@
         <span id="guideBannerText">💡 当前：浏览模式 · 点击地图元素在右侧查看/编辑属性，或点上方「② 编辑搭建」增删元素与设置机关连线。</span>
         <button id="guideExitToolBtn" type="button" class="wb-guide-exit" hidden data-i18n="exitTool">退出当前工具 (Esc)</button>
       </div>
+      <div id="regionPanel" hidden>
+        <div class="regionRow">
+          <select id="regionFloor" aria-label="Floor"></select>
+          <select id="regionMode" aria-label="Local action">
+            <option value="window">沿外墙开窗</option>
+            <option value="balcony">外挑阳台与门</option>
+            <option value="cover">增设掩体</option>
+            <option value="low">降低掩体</option>
+            <option value="high">抬高掩体</option>
+            <option value="clear">移除掩体</option>
+          </select>
+          <button id="regionPreview" type="button">预览</button>
+          <button id="regionApply" type="button" disabled>应用</button>
+          <button id="regionCancel" type="button">取消</button>
+        </div>
+        <div class="regionRow">
+          <input id="regionBrief" maxlength="800" autocomplete="off">
+          <button id="regionAsk" type="button">AI 局部提案</button>
+        </div>
+        <output id="regionResult" aria-live="polite"></output>
+      </div>
       <div class="wb-canvas" id="canvasWrap">
         <svg id="map" xmlns="http://www.w3.org/2000/svg" tabindex="0" role="img" aria-label="Level Map"></svg>
         <div class="wb-gl" id="gl3d" tabindex="0" role="img" aria-label="Level 3D View" hidden></div>
@@ -420,5 +442,6 @@
   <script src="/lib/workbench-3d.js"></script>
   <script src="/lib/workbench.js"></script>
   <script src="/main-view.js"></script>
+  <script src="/lib/region-editor.js"></script>
 </body>
 </html>

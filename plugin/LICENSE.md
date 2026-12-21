@@ -4,7 +4,7 @@ Required Notice: Copyright 2026 关卡形态要乐奈 (lchm2th@foxmail.com)
 
 Original project by 关卡形态要乐奈: [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench). See [upstream terms](BlockoutBench/LICENSE.md), [third-party notices](BlockoutBench/THIRD_PARTY_NOTICES.md) and [modifications](CHANGELOG.md).
 
-## 1. Level Workbench Plugin (v1.0.0–v1.5.11)
+## 1. Level Workbench Plugin (v1.0.0–v1.6.0)
 Cindy plugin adapter, 2D/3D gameplay prototyping mechanics (3-mode pressure plates, movable push/carry/stackable crates, configurable climbing, disabled-by-default 60Hz jumping & measurement), dynamic capability reachability analyzer, 3-tier diagnostics, 3-mode Design Critic, semantic Skill Router, and built-in maps (`mechanics-gauntlet`, `metrics-gym`).
 
 ## 2. Upstream BlockoutBench Core

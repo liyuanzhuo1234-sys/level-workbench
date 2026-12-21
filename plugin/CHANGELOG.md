@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.6.0] - 2026-12-21
+
+- Adapt offline footprints, entrance courts, gallery connections, lock ordering and projecting balconies to a brief. Expose spatial planning and route samples in co-design.
+- Stage floor-scoped window, balcony and cover edits or a Cindy task proposal, validate the candidate and commit via one undo snapshot.
+- Add regression tests for layout, selection boundaries, proposal transport and 2D interaction.
+
 ## [1.5.11] - 2026-12-10
 
 - Large maps simplify distant small cover props and room labels, and generate detailed outlines as the camera approaches their chunks. The 3D toolbar toggle restores full detail for inspection.

@@ -1,6 +1,6 @@
 {
   "name": "Level Workbench",
-  "description": "AI level designer & 3D gameplay prototype workbench: Design Intent, semantic 79-skill Awesome Gamedev router, 3-mode plates, push/carry crates, climbing & fixed-step jump measurement, dynamic reachability, 3-mode Design Critic, and Unity/UE/GLB export.",
+  "description": "Design architecture and routes together, preview local edits, playtest in 3D, analyze reachability and export to Unity, UE or GLB.",
   "whenToUse": "Use to plan Design Intent, route game-design skills, build/patch/validate/critique AI_MAP_SPEC v1 levels, prototype 3-mode pressure plates, push/carry crates, climbing & jumping in 3D, analyze dynamic reachability, or export Unity/UE/GLB whiteboxes.",
   "mainView": { "title": "Level Workbench" },
   "taskView": { "title": "Level Canvas" },

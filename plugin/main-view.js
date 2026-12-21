@@ -451,6 +451,10 @@
         if (is3d) msg = `[3D] ${msg}`;
         cls = 'is-active';
         showExit = true;
+      } else if (tool === 'region') {
+        msg = currentLang==='zh-CN' ? '框选同一楼层，完整框入可修改元素。跨界元素锁定。虚线为原状，实线为预览。' : 'Enclose whole items on one floor. Dashed = original, solid = preview.';
+        cls = 'is-active';
+        showExit = true;
       } else if (tool === 'patrol-pick') {
         msg = is3d ? `[3D] ${t('guidePatrolPick')}` : t('guidePatrolPick');
         cls = 'is-active';
@@ -782,6 +786,7 @@
     channel.onmessage = ev => {
       const msg = ev?.data;
       if (!msg) return;
+      if (msg.type === 'region-proposal') window.dispatchEvent(new CustomEvent('workbench:proposal',{detail:msg}));
       if (msg.type === 'host-context-changed') {
         const ctx = msg.context || {};
         applyLocale(ctx.uiLocale ?? ctx.locale ?? 'en');
@@ -2067,6 +2072,8 @@
   // Expose host bridge hooks for diagnostics and E2E verification
   window.__workbenchHost = {
     clientId: CLIENT_ID,
+    requestRegion: payload => requestBrain('region-draft',payload),
+    isBuiltIn: key=>BUILTIN_MAP_KEYS.has(key),
     applyIncomingMapUpdate,
     flushMapSave,
     flushAllSaves,

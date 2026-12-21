@@ -2,10 +2,10 @@
   "schemaVersion": 3,
   "id": "level-workbench",
   "name": "Level Workbench",
-  "description": "AI level designer & 3D gameplay prototype workbench: Design Intent, semantic 79-skill Awesome Gamedev router, 3-mode plates, push/carry crates, climbing & fixed-step jump measurement, dynamic reachability, 3-mode Design Critic, and Unity/UE/GLB export.",
+  "description": "Design architecture and routes together, preview local edits, playtest in 3D, analyze reachability and export to Unity, UE or GLB.",
   "whenToUse": "Use to plan Design Intent, route game-design skills, build/patch/validate/critique AI_MAP_SPEC v1 levels, prototype 3-mode pressure plates, push/carry crates, climbing & jumping in 3D, analyze dynamic reachability, or export Unity/UE/GLB whiteboxes.",
-  "version": "1.5.11",
-  "releaseNotes": "大型白盒增加可关闭的远景简化。随镜头距离显示小型掩体，按需生成物件和台阶轮廓，精简屏幕占比过小的房间标签。合批绘制梯口边框和非当前楼层的底板。连续掉帧时自动降低 3D 渲染分辨率，停下后恢复。选中物件、机关和漫游碰撞继续使用完整数据。",
+  "version": "1.6.0",
+  "releaseNotes": "底图联动建筑体量、庭院分流、外挑阳台与上下换线。编辑搭建新增单层框选，支持掩体调整、AI 局部提案、差异预览和撤销。",
   "minCindyVersion": "0.1.169",
   "entry": "main.js",
   "launch": "on-demand",
@@ -43,6 +43,18 @@
     ]
   },
   "tools": [
+    {
+      "name": "preview_region",
+      "description": "Send proposed local edits to the originating canvas for validation and user confirmation. For a region-draft task with a ticket only. Does not save.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "ticket": { "type": "string", "title": "Region ticket", "description": "Ticket from this canvas request." },
+          "ops": { "type": "array", "title": "Local edits", "description": "Each item is {type,id,set} or {type,id,remove:true}. Set contains changed fields only.", "items": { "type": "object" } }
+        },
+        "required": ["ticket","ops"]
+      }
+    },
     {
       "name": "plan_design_intent",
       "description": "Establish and persist Design Intent, run unified scope-aware Skill Router (no ARPG fallback when genre is unspecified), and auto-deliver baseline playbooks, prioritized architecture sections, and task-matched upstream preview excerpts in skillRoute.localManualReads. Auto-delivered knowledge is only a starting baseline — assess knowledge sufficiency before designing and proactively call query_knowledge_skills({ mode: 'search' }) + mode: 'read' for uncovered topics on complex tasks.",

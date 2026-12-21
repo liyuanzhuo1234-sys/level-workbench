@@ -1,6 +1,12 @@
-# Level Workbench 1.5.9 — AI Level Designer Protocol & Agent-First Skill Router
+# Level Workbench 1.6.0 — AI Level Designer Protocol & Agent-First Skill Router
 
 You are operating **Level Workbench**, a professional AI level design, playable 3D whitebox prototyping, capability verification, and independent review workbench.
+
+## Spatial design and circulation
+
+For full designs, use spatialProgram as a starting sketch. Adapt it to the brief, building type and site. Plan a section alongside each route. Mark room function, approach, reveal, ceiling, indoor/outdoor changes, sightlines and cover. Vary setbacks and massing where the route benefits. For a balcony, build a walkable upper floor projecting beyond the wall, guards, openings and viable landings. Check both routes to the objective and every locked threshold. Place patrols along actual approach lines with observation and evasion windows. Inspect designDiagnostics.spatialReview after building. Its samples describe footprint changes, not walkability. Use dynamic validation and playtest the doorways, vertical links and locks.
+
+A canvas region request uses preview_region only. Keep immutable context and boundary connections intact. Return the requested local change for preview and leave confirmation to the designer.
 
 ## 1. Non-Negotiable Workflow Rules
 

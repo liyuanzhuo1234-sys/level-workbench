@@ -1,10 +1,16 @@
-# Level Workbench v1.5.11
+# Level Workbench v1.6.0
 
 Adapted for Cindy from [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) by **关卡形态要乐奈**. See the [original license](BlockoutBench/LICENSE.md) and [changes](CHANGELOG.md), including large-map rendering improvements in v1.5.10 and v1.5.11.
 
 Required Notice: Copyright 2026 关卡形态要乐奈 (lchm2th@foxmail.com)
 
 AI Level Designer, Playable 3D Gameplay Prototyping & Independent Review Workbench for **Cindy** (`minCindyVersion: 0.1.169`).
+
+## v1.6.0 · Architecture and circulation
+
+Compare a single-floor linear warehouse with a two-floor stealth hospital using the offline seed. Check the courtyard detour, balcony stairs, entry sequence and objective approach. Co-design includes spatial guidance and samples of rooms along routes. Playtest actual visibility and traversal.
+
+In Build → Local edit, choose a floor and drag a box. Preview an exterior window, an upper balcony with a door and railings (allow a free 4 × 2.4 m bay), or cover changes. Ask AI creates a Cindy task using the selected items, adjacent geometry and instructions. Keep the selection open. Only enclosed rooms, doors, windows, objects and enemies can be changed. Stairs, rules and other floors remain locked. Dashed outlines mark the original, solid outlines show the proposal. Apply to commit a single undo step, or cancel. Built-in maps open as copies on apply.
 
 ## v1.5.9 — precision knowledge routing, bilingual search, honest export/import & vertical reachability
 

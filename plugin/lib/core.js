@@ -11345,11 +11345,11 @@
   function parseBrief(rawBrief) {
     const text = String(rawBrief || '').trim();
     const lower = text.toLowerCase();
-    const floors = /三层|3层|3f|b1|three[- ]?floor/i.test(text) ? 3
-      : (/双层|两层|二层|2层|二楼|2f|高台|俯瞰|挑空|two[- ]?floor|multi[- ]?floor|balcony|overlook/i.test(text) ? 2 : 1);
+    const floors = /单层|一层平房|single[- ]?(floor|storey)|one[- ]?floor/i.test(text) ? 1 : /三层|3层|3f|b1|three[- ]?floor/i.test(text) ? 3
+      : (/双层|两层|二层|2层|二楼|2f|阳台|上下换线|高台|俯瞰|挑空|two[- ]?floor|multi[- ]?floor|balcony|overlook/i.test(text) ? 2 : 1);
     const hasExtract = /撤离|逃生|出口|脱出|extract|escape|exit/i.test(text);
     const hasMechanism = /机关|开关|钥匙|解锁|锁门|闸门|压板|拉杆|解谜|lock|switch|lever|puzzle|gate/i.test(text);
-    const hasLoop = /回环|绕后|潜行|侧翼|分支|捷径|支线|loop|flank|stealth|shortcut|branch/i.test(text) || true;
+    const hasLoop = !/单线|线性|不分支|linear|no branches/i.test(text);
     const hasOverlook = floors >= 2 && /高台|俯瞰|挑空|狙击|回廊|阳台|中庭|overlook|balcony|atrium|highground/i.test(text);
     const hasBoss = /boss|首领|决战|王座|圣殿|祭坛|citadel|throne|boss战/i.test(text);
     const themeMatch = text.match(/(废墟|遗迹|仓库|展馆|博物馆|神殿|实验室|信号站|要塞|地牢|工厂|码头|港口|基地|医院|监狱|堡垒|ruins|warehouse|museum|temple|lab|citadel|dungeon|factory|harbor|base)/i);
@@ -11358,10 +11358,270 @@
     return { text, floors, hasExtract, hasMechanism, hasLoop, hasOverlook, hasBoss, theme, title };
   }
 
-  // Deterministic zero-API multi-stage generator (brief -> topology -> relative layout -> expanded valid AI_MAP_SPEC v1).
+  // Region proposals operate on an isolated copy. Never normalize/snap the entire
+  // map here: even a valid global layout fix could change locked neighbours.
+  const regionTypes = ['rooms','doors','windows','objects','enemies'];
+  function regionContext(data, box) {
+    const {floorId,minX,minZ,maxX,maxZ} = box;
+    if (!data.floors.some(f => f.id === floorId) || ![minX,minZ,maxX,maxZ].every(Number.isFinite) ||
+        minX>=maxX || minZ>=maxZ) throw Error('无效选区 / Invalid region');
+    const inside = e => {
+      const pts = e.points || (e.center && [e.center]);
+      return e.floorId===floorId && Array.isArray(pts) && pts.length>0 &&
+        pts.every(([x,z]) => x>=minX && x<=maxX && z>=minZ && z<=maxZ);
+    };
+    const editable = [], nearby = [];
+    for (const type of [...regionTypes,'stairs','routes','water']) {
+      for (const e of data[type] || []) {
+        if (![e.floorId,e.fromFloorId,e.toFloorId].includes(floorId)) continue;
+        const pts = e.points || (e.center && [e.center]);
+        if (!pts?.length) continue;
+        if (regionTypes.includes(type) && inside(e)) editable.push({type,entity:e});
+        else if (![([x])=>x<minX-2,([x])=>x>maxX+2,([,z])=>z<minZ-2,([,z])=>z>maxZ+2].some(fn=>pts.every(fn)))
+          nearby.push({type,id:e.id,kind:e.kind,points:pts});
+      }
+    }
+    return {box,editable,nearby};
+  }
+
+  function proposeRegion(data,box,ops) {
+    const {G,V} = getDeps();
+    const {editable} = regionContext(data,box);
+    if (!Array.isArray(ops) || !ops.length || ops.length>100) throw Error('需要 1–100 项修改 / Expected 1–100 edits');
+    const copy = JSON.parse(JSON.stringify(data)), changed = [], seen = new Set();
+    const permitted = {
+      rooms:['name','points','beat','spaceType','roofCoverage','edgeOverrides','wallHeight','ceilingHeight'],
+      doors:['name','points','width'],windows:['name','points','height','width','sillHeight'],
+      objects:['name','points','height','baseHeight','kind','solid','wallType'],
+      enemies:['name','center','roomId','enemyType','tier','branch']
+    };
+    for (const op of ops) {
+      const {type,id,set,remove} = op;
+      if (!regionTypes.includes(type) || typeof id!=='string' || !/^[\w][\w.:-]{0,95}$/.test(id) || seen.has(id))
+        throw Error('类型或 ID 无效 / Invalid or repeated ID');
+      seen.add(id);
+      const list = copy[type] ||= [];
+      const i = list.findIndex(e=>e.id===id), old = list[i];
+      if (old && !editable.some(r=>r.type===type && r.entity.id===id))
+        throw Error(id+' 在框外或跨边界 / Locked by selection');
+      if (remove===true) {
+        if (!old || set) throw Error(id+' / Invalid deletion');
+        list.splice(i,1);
+        changed.push({type,id,before:old});
+        continue;
+      }
+      if (!set || typeof set!=='object' || Array.isArray(set) || Object.keys(set).some(k=>!permitted[type].includes(k)))
+        throw Error(id+' / Field outside local scope');
+      const after = {...(old || {id,floorId:box.floorId}),...set};
+      if (!old && type==='rooms') after.status='planned';
+      const pts = type==='enemies' ? [after.center] : after.points;
+      if (!Array.isArray(pts) || !pts.length || pts.length>256 ||
+          !pts.every(p=>Array.isArray(p) && p.length===2 && p.every(Number.isFinite) &&
+          p[0]>=box.minX && p[0]<=box.maxX && p[1]>=box.minZ && p[1]<=box.maxZ))
+        throw Error(id+' 越出选区 / Outside selection');
+      if (JSON.stringify(old)===JSON.stringify(after)) continue;
+      if (old) list[i]=after; else list.push(after);
+      changed.push({type,id,before:old,after});
+    }
+    if (!changed.length) throw Error('没有变化 / No changes');
+    const result=V.validate(copy), errors=[...result.errors,...G.validateTriggerRules(copy)];
+    const critical = new Set([...HARD_WARNING_CODES,'window-off-wall','window-too-tall','window-door-overlap','window-overlap']);
+    if (result.warnings.some(w=>critical.has(w.code))) {
+      const baseline=new Set(V.validate(data).warnings.map(w=>JSON.stringify(w)));
+      errors.push(...result.warnings.filter(w=>critical.has(w.code)&&!baseline.has(JSON.stringify(w))));
+    }
+    if (errors.length) throw Error(errors.slice(0,3).map(e=>e.msg||e.message||e.code).join(' · '));
+    const reach = G.analyzeDynamicReachability(copy);
+    if (reach.trulyUnreachableRooms?.length) {
+      const prior = G.analyzeDynamicReachability(data);
+      const lost = reach.trulyUnreachableRooms.filter(id=>!prior.trulyUnreachableRooms.includes(id));
+      if (lost.length) throw Error('新增不可达房间 / Unreachable: '+lost.join(', '));
+    }
+    return {data:copy,changed,warnings:result.warnings,uncertain:!!reach.budgetExceeded ||
+      !!reach.requiresManualVerification?.length || !!reach.potentiallyReachableRooms?.length};
+  }
+
+  // Project the selection centre onto a real wall. Keep the original room
+  // untouched and build only inside the rectangle, including the shared opening.
+  function facadeProposal(data,box,balcony) {
+    const {G}=getDeps();
+    const {floorId,minX,maxX,minZ,maxZ}=box;
+    const level=data.floors.find(f=>f.id===floorId)?.elevation;
+    if (balcony && !(level>0)) throw Error('请先切到地上二层或以上 / Choose an upper floor');
+    const cx=(minX+maxX)/2,cz=(minZ+maxZ)/2;
+    const candidates=[];
+    const inside=([x,z])=>x>=minX && x<=maxX && z>=minZ && z<=maxZ;
+    const same=e=>e.floorId===floorId;
+    const blockers=[...(data.doors||[]),...(data.windows||[]),...(data.objects||[]).filter(o=>o.kind!=='roof'&&o.solid)].filter(same)
+      .concat((data.stairs||[]).filter(s=>s.fromFloorId===floorId||s.toFloorId===floorId));
+    const plans=data.rooms.filter(same);
+    for (const room of plans) {
+      for (const {a,b,type,height} of G.resolveRoomArchitecture(data,room).edges) {
+        const dx=b[0]-a[0],dz=b[1]-a[1],len=Math.hypot(dx,dz),width=balcony?4:1.6;
+        if (type!=='wall' || height<2.3 || len<width+.4) continue;
+        const u=dx/len,v=dz/len;
+        const s=Math.min(len-width/2-.2,Math.max(width/2+.2,(cx-a[0])*u+(cz-a[1])*v));
+        const x=a[0]+u*s,z=a[1]+v*s;
+        const out=G.pointInPolygon([x-v*.1,z+u*.1],room.points)?-1:1;
+        const at=(t,d=0)=>[x+u*t-v*d*out,z+v*t+u*d*out].map(n=>+n.toFixed(5));
+        const opening=[at(-.8),at(.8)];
+        if(!opening.every(inside) || blockers.some(o=>{
+          if (!o.points?.length) return false;
+          if (o.points.length===2) {
+            const [[x0,z0],[x1,z1]]=o.points;
+            const dx=x1-x0,dz=z1-z0;
+            const t=Math.max(0,Math.min(1,((x-x0)*dx+(z-z0)*dz)/(dx*dx+dz*dz||1)));
+            return Math.hypot(x-x0-t*dx,z-z0-t*dz)<.95;
+          }
+          return G.pointToPolygonDistance([x,z],o.points)<1.45;
+        }))continue;
+        const id=Date.now().toString(36);
+        const ops=[];
+        if(balcony){
+          const points=[at(-2),at(2),at(2,2.4),at(-2,2.4)];
+          if(!points.every(inside))continue;
+          const bb=G.boxOf(points), bounds=data.meta?.bounds;
+          if(bounds && (bb.minX<bounds.minX||bb.minZ<bounds.minZ||bb.maxX>bounds.maxX||bb.maxZ>bounds.maxZ))continue;
+          const obstructed=data.rooms.some(r=>{
+            if(r.id===room.id)return false;
+            const h=data.floors.find(f=>f.id===r.floorId)?.elevation;
+            if(h>level || (h<level && r.spaceType==='outdoor'))return false;
+            const b=G.boxOf(r.points);
+            return b.minX<bb.maxX-.001 && b.maxX>bb.minX+.001 && b.minZ<bb.maxZ-.001 && b.maxZ>bb.minZ+.001;
+          });
+          if(obstructed || [at(-1.95,1),at(1.95,1),at(0,2.35)].some(p=>G.pointInPolygon(p,room.points))) continue;
+          ops.push({type:'rooms',id:'terrace_'+id,set:{name:'外挑阳台',spaceType:'outdoor',roofCoverage:'open',wallHeight:0,
+            points,edgeOverrides:[1,2,3].map(edgeIndex=>({edgeIndex,type:'railing',height:1.05}))}});
+          ops.push({type:'doors',id:'access_'+id,set:{name:'阳台门',width:1.6,points:opening}});
+        } else {
+          if(plans.some(r=>r.id!==room.id && G.pointInPolygon(at(0,.2),r.points)))continue;
+          ops.push({type:'windows',id:'window_'+id,set:{name:'采光窗',width:1.6,height:1.3,sillHeight:.9,points:opening}});
+        }
+        candidates.push({ops,rank:Math.hypot(x-cx,z-cz)});
+      }
+    }
+    if(candidates.length)return candidates.sort((a,b)=>a.rank-b.rank)[0].ops;
+    throw Error(balcony?'框住一段空闲外墙和外侧 4 × 2.4 m 空地，避开下层建筑 / Select a clear projecting bay and wall':'框住一段无门窗的外墙 / Select a free exterior wall');
+  }
+
+  function regionPreset(data,box,mode) {
+    if (mode==='window' || mode==='balcony') return facadeProposal(data,box,mode==='balcony');
+    const {editable} = regionContext(data,box);
+    const {G}=getDeps();
+    if (mode==='cover') {
+      const {floorId,minX,minZ,maxX,maxZ} = box;
+      const rooms=data.rooms.filter(r=>r.floorId===floorId);
+      const solids=[...(data.objects||[]),...(data.stairs||[]),...(data.doors||[])].filter(e=>
+        [e.floorId,e.fromFloorId,e.toFloorId].includes(floorId) && e.kind!=='roof' && e.points?.length);
+      const radius=data.meta?.player?.radius || .35;
+      const candidates=[];
+      for (let i=1;i<=9;i++) for (let j=1;j<=9;j++) {
+        const x=+(minX+i*(maxX-minX)/10).toFixed(2),z=+(minZ+j*(maxZ-minZ)/10).toFixed(2);
+        candidates.push({x,z,rank:(i-5)**2+(j-5)**2});
+      }
+      const id='cover_'+Date.now().toString(36);
+      for (const {x,z} of candidates.sort((a,b)=>a.rank-b.rank)) {
+        if(x-.9<minX || x+.9>maxX || z-.4<minZ || z+.4>maxZ) continue;
+        if(!rooms.some(r=>G.pointInPolygon([x,z],r.points) && G.polygonEdgeDistance([x,z],r.points)>1+radius)) continue;
+        if(solids.some(e=>{const b=G.boxOf(e.points);return x>=b.minX-1.4 && x<=b.maxX+1.4 && z>=b.minZ-.9 && z<=b.maxZ+.9;})) continue;
+        if((data.enemies||[]).some(e=>e.floorId===floorId && Math.hypot(e.center[0]-x,e.center[1]-z)<1.5)) continue;
+        if((data.routes||[]).some(r=>r.floorId===floorId && r.points.some(([u,v],i)=>{
+          if(!i)return false;
+          const [a,b]=r.points[i-1],dx=u-a,dz=v-b;
+          const t=Math.max(0,Math.min(1,((x-a)*dx+(z-b)*dz)/(dx*dx+dz*dz||1)));
+          return Math.hypot(x-a-t*dx,z-b-t*dz)<1+radius;
+        }))) continue;
+        const points=[[x-.9,z-.4],[x+.9,z-.4],[x+.9,z+.4],[x-.9,z+.4]].map(p=>p.map(v=>+v.toFixed(2)));
+        return [{type:'objects',id,set:{name:'掩体 / Cover',kind:'cover',solid:true,height:1.2,points}}];
+      }
+      throw Error('没有避开路线的空位，请扩大框选范围 / No clear space. Try a larger region.');
+    }
+    const ops=editable.filter(r=>r.type==='objects' && r.entity.kind==='cover').map(({entity:e})=>({
+      type:'objects',id:e.id,...(mode==='clear'?{remove:true}:{set:{height:mode==='low' ? .8 : 1.6}})
+    }));
+    if (!ops.length) throw Error('请完整框入掩体 / Fully enclose a cover object');
+    return ops;
+  }
+
+  // Approximate design readout. Avoid interpreting slopes as flat rooms.
+  function spatialReview(data) {
+    const {G} = getDeps();
+    const floors = data.floors || [];
+    const rooms = (data.rooms || []).filter(r => Array.isArray(r.points) && r.points.length >= 3);
+    const byFloor = new Map(floors.map(f => [f.id,rooms.filter(r => r.floorId === f.id)]));
+    const area = r => Math.abs(r.points.reduce((s,[x,z],i) => {
+      const [u,v] = r.points[(i+1)%r.points.length];
+      return s+x*v-u*z;
+    },0)/2);
+    const notes = [];
+    const sections = [];
+    for (const route of (data.routes || []).slice(0,12)) {
+      const path = route.points || [];
+      const sequence = [];
+      let samples = 0, gaps = 0;
+      for (let i=1; i<path.length && samples<900; i++) {
+        const [x,z,h] = path[i-1], [u,v,k] = path[i];
+        if (h != null && k != null && Math.abs(h-k)>.1) continue;
+        const floor = h == null ? route.floorId : floors.find(f => Math.abs(f.elevation-h)<.1)?.id;
+        const candidates = byFloor.get(floor);
+        if (!candidates) continue;
+        const count = Math.min(120, Math.max(1,Math.ceil(Math.hypot(u-x,v-z))));
+        for (let j=0; j<count; j++) {
+          const t = (j+.5)/count;
+          const p = [x+(u-x)*t,z+(v-z)*t];
+          const room = candidates.find(r => G.pointInPolygon(p,r.points));
+          samples++;
+          if (!room) { gaps++; continue; }
+          if (sequence.at(-1) !== room) sequence.push(room);
+        }
+      }
+      const areas = sequence.map(area);
+      const changes = sequence.filter((r,i) => i && sequence[i-1].spaceType !== r.spaceType).length;
+      if (areas.length>=4 && Math.max(...areas)<1.35*Math.min(...areas) && !changes)
+        notes.push(route.id + ': similar room sizes and exposure throughout. Consider a compressed threshold before a larger landmark if appropriate.');
+      if (route.kind==='optional' && sequence.length>1 && sequence[0]===sequence.at(-1))
+        notes.push(route.id + ': returns to the same room. Verify the detour reward or rejoin farther downstream.');
+      if (gaps) notes.push(route.id + ': samples outside room polygons. Review exterior ground, landings and route points.');
+      sections.push({routeId:route.id,roomIds:sequence.slice(0,24).map(r=>r.id),
+        footprintM2:areas.slice(0,24).map(Math.round), exposureChanges:changes, offPlanSamples:gaps});
+    }
+    for (const f of floors) {
+      if (f.elevation <= 0) continue;
+      const connectors = (data.stairs || []).filter(s => [s.fromFloorId,s.toFloorId].includes(f.id));
+      if (connectors.length===1) notes.push(f.id + ': one stair/ladder only. Verify another return, or keep as an intentional lookout.');
+    }
+    return { sections, suggestions:notes, basis:'Approximate plan samples. Verify movement, sightlines and gates separately.' };
+  }
+
+  function spatialProgram(brief) {
+    const { text, floors, hasLoop, hasMechanism } = parseBrief(brief);
+    const industrial = /仓库|厂房|工厂|货运|车间|warehouse|factory|industrial/i.test(text);
+    const civic = /展馆|博物馆|医院|学校|庭院|中庭|museum|hospital|courtyard|atrium/i.test(text);
+    const covert = /潜入|潜行|渗透|stealth|infiltrat/i.test(text);
+    const turn = /转折|折线|曲折|拐角|dogleg/i.test(text) ||
+      (!industrial && !/直线|直通|轴线|straight|axial/i.test(text) && (civic || covert || /教堂|神殿|遗迹|ruin|temple/i.test(text)));
+    const hallWidth = /宏大|宽阔|大型|vast|large/i.test(text) ? 20 : industrial ? 16 : civic ? 14 : 12;
+    return {
+      industrial, civic, covert, turn, hallWidth, floors, hasLoop,
+      sequence: [industrial ? '收货门斗' : '入口门厅', industrial ? '分拣跨' : civic ? '公共中庭' : '集散大厅',
+        turn ? '转折缓冲间' : '收束过厅', industrial ? '装配主跨' : '目标大空间'],
+      circulation: [
+        hasLoop ? '入口分流，穿过露天前院和有顶外廊，在大厅下游再汇合。以绕行距离换取观察或补给。' : '按单线推进，不强加回环。侧室只承载支线或机关。',
+        floors > 1 ? (hasLoop ? '门厅外梯接外挑阳台，穿二层回廊，从内梯返回大厅。' : '室内楼梯连接俯瞰平台。') : '保留单层，以开间、净高和室内外过渡做节奏。',
+        hasMechanism ? '所有支路在锁前汇合，开关位于锁前可达的侧廊。' : '比较直达与绕行的视线、暴露和收益。',
+      ],
+      guidance: 'Adapt to the brief. Design room uses, massing and routes together. Sketch compression/release, door sightlines, vertical clearance, wing setbacks and usable outdoor voids. Mark split/rejoin and a distinct payoff for each bypass. Use actual projecting floor polygons, landings and railings for balconies. Trace via real openings, keep guards off thresholds and validate locks from both sides.'
+    };
+  }
+
   function buildOfflineDraftFromBrief(rawBrief) {
     const { G, V } = getDeps();
     const intent = parseBrief(rawBrief);
+    const program = spatialProgram(rawBrief);
+    const { hallWidth, turn, industrial, civic, covert } = program;
+    const east = 8 + hallWidth;
+    const rect = (x,z,w,d) => [[x,z],[x+w,z],[x+w,z+d],[x,z+d]];
+    const rail = (...edges) => edges.map(edgeIndex => ({ edgeIndex, type: 'railing', height: 1.05 }));
     const today = new Date().toISOString().slice(0, 10);
 
     const floors = [{ id: '1F', name: '1F 主层', elevation: 0, height: 3.6 }];
@@ -11376,16 +11636,26 @@
       {
         id: 'r_hall', name: '中枢大厅', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered',
         ...(twoStorey ? { wallHeight: 7.2, ceilingHeight: 7.0 } : { ceilingHeight: 3.6 }),
-        size: [12, 10], attach: { to: 'r_entry', side: 'E', align: 'center' }, beat: twoStorey ? '挑空大厅：热身交火与二层俯瞰' : '热身交火与路径分流', color: '#e3d5b7',
+        size: [hallWidth, 10], attach: { to: 'r_entry', side: 'E', align: 'center' }, beat: twoStorey ? '挑空大厅：热身交火与二层俯瞰' : '热身交火与路径分流', color: '#e3d5b7',
       },
       {
         id: 'r_flank', name: '北侧绕行廊', floorId: '1F', status: 'planned', spaceType: 'semi_outdoor', roofCoverage: 'covered', wallHeight: 3.2, ceilingHeight: 3.0,
         edgeOverrides: [{ edgeIndex: 2, type: 'low_wall', height: 1.1 }],
-        size: [12, 6], attach: { to: 'r_hall', side: 'N', align: 'center' }, beat: '有顶棚的外廊：潜行绕后与补给支线', color: '#d7e3d4',
+        size: [hallWidth, 6], attach: { to: 'r_hall', side: 'N', align: 'center' }, beat: '有顶棚的外廊：潜行绕后与补给支线', color: '#d7e3d4',
       },
-      { id: 'r_rest', name: '整备缓冲廊', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered', ceilingHeight: 3.6, size: [8, 8], attach: { to: 'r_hall', side: 'E', align: 'center' }, beat: '高潮前喘息整备段', color: '#dce4ea' },
-      { id: 'r_climax', name: intent.hasBoss ? '核心决战殿' : '主目标大厅', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered', wallHeight: 5, ceilingHeight: 4.8, size: [12, 12], attach: { to: 'r_rest', side: 'E', align: 'center' }, beat: '高潮战斗区域（高墙大殿，高窗采光）', color: '#ecd6ce' },
+      { id: 'r_rest', name: '整备缓冲廊', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered', ceilingHeight: 3.6, points: rect(east, 0, 8, 8), beat: '高潮前喘息整备段', color: '#dce4ea' },
+      { id: 'r_climax', name: intent.hasBoss ? '核心决战殿' : '主目标大厅', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered', wallHeight: 5, ceilingHeight: 4.8, points: turn ? rect(east+2, 8, 12, 12) : rect(east+8, -2, 12, 12), beat: '高潮战斗区域（高墙大殿，高窗采光）', color: '#ecd6ce' },
     ];
+    const [entry, hall, flank, rest, target] = rooms;
+    [entry.name, hall.name, rest.name] = [program.sequence[0], program.sequence[1], program.sequence[2]];
+    if (industrial && !intent.hasBoss) target.name = program.sequence[3];
+    if (intent.hasLoop) {
+      const courtX = civic ? -2 : industrial ? 0 : 2;
+      rooms.push({ id:'r_court', name: industrial ? '卸货前场' : civic ? '下客庭院' : '侧院',
+        floorId:'1F', status:'planned', spaceType:'outdoor', roofCoverage:'open', wallHeight:0,
+        edgeOverrides:rail(2,3), points:rect(courtX,8,8-courtX,7), color:'#c7decb',
+        beat:'绕开大厅正门，穿院进入有顶侧廊' });
+    } else flank.beat = '侧室补给与折返';
     if (intent.hasExtract) {
       rooms.push({
         id: 'r_extract', name: '撤离平台', floorId: '1F', status: 'planned', spaceType: 'outdoor', roofCoverage: 'open', wallHeight: 0,
@@ -11405,7 +11675,7 @@
         roofCoverage: 'covered',
         ceilingHeight: 3.4,
         edgeOverrides: [{ edgeIndex: 2, type: 'railing', height: 1.05 }],
-        points: [[8, -1], [20, -1], [20, 3], [8, 3]],
+        points: rect(8,-1,hallWidth,4),
         beat: '二层高台俯瞰与捷径视野',
         color: '#dfd8ec',
       });
@@ -11419,7 +11689,7 @@
         spaceType: 'indoor',
         roofCoverage: 'covered',
         ceilingHeight: 3.6,
-        points: [[20, -2], [28, -2], [28, 6], [20, 6]],
+        points: rect(east, -2, 8, 8),
         beat: '地下隐藏补给与探索回报',
         color: '#d4dce6',
       });
@@ -11428,10 +11698,27 @@
     const doors = [
       { id: 'd_entry_hall', name: '门厅大门', between: ['r_entry', 'r_hall'], width: 2.2, initial: 'open' },
       { id: 'd_hall_flank', name: '北侧入口', between: ['r_hall', 'r_flank'], width: 2.0, initial: 'open', at: 0.25 },
-      { id: 'd_flank_return', name: '北侧绕回门', between: ['r_hall', 'r_flank'], width: 2.0, initial: 'open', at: 0.8 },
       { id: 'd_hall_rest', name: '整备廊门', between: ['r_hall', 'r_rest'], width: 2.0, initial: intent.hasMechanism ? 'closed' : 'open' },
       { id: 'd_rest_climax', name: '决战殿大门', between: ['r_rest', 'r_climax'], width: 2.4, initial: 'open' },
     ];
+    if (intent.hasLoop) {
+      doors.push(
+        {id:'d_entry_court', name:'前院侧门', between:['r_entry','r_court'], width:1.8, initial:'open'},
+        {id:'d_court_flank', name:'外廊入口', between:['r_court','r_flank'], width:1.8, initial:'open'}
+      );
+      if (twoStorey) {
+        rooms.push(
+          {id:'r_landing', name:'外梯前坪', floorId:'1F', status:'planned', spaceType:'outdoor', roofCoverage:'partial',
+            wallHeight:0, edgeOverrides:rail(0,1,3), points:rect(0,-6,8,6), beat:'外梯换线', color:'#d6dfcf'},
+          {id:'r_balcony', name:'悬挑观景阳台', floorId:'2F', status:'planned', spaceType:'outdoor', roofCoverage:'open',
+            wallHeight:0, edgeOverrides:rail(0,1,3), points:rect(0,-4,16,3), beat:'进入回廊前可回望入口', color:'#ddd2ba'}
+        );
+        doors.push(
+          {id:'d_entry_land', name:'门厅南门', between:['r_entry','r_landing'], at:.2, width:1.8, initial:'open'},
+          {id:'d_balcony', name:'观景门', between:['r_balcony','r_2f_overlook'], at:.2, width:1.8, initial:'open'}
+        );
+      }
+    }
     if (intent.hasExtract) {
       doors.push({ id: 'd_climax_exit', name: '撤离闸门', between: ['r_climax', 'r_extract'], width: 2.4, initial: 'open' });
     }
@@ -11442,12 +11729,12 @@
         title: intent.title,
         subtitle: `基于需求生成的 ${intent.floors} 层白盒结构`,
         units: 'm',
-        provenance: { kind: 'design', label: 'LevelWorkbench Pipeline 1.5.9', source: 'one-sentence-generator', generatedAt: today },
+        provenance: { kind: 'design', label: 'LevelWorkbench Pipeline 1.6.0', source: 'one-sentence-generator', generatedAt: today },
         player: { radius: 0.35, height: 1.8, walkSpeed: 4.2, sprintSpeed: 6.5, rollDistance: 3.0, rollDuration: 0.35, interactionRange: 2.0 },
         designIntent: G.normalizeDesignIntent ? G.normalizeDesignIntent({}, rawBrief) : undefined,
         designNotes: [
           `需求输入：${intent.text || '标准多段节奏白盒关卡'}`,
-          '采用相对贴靠布局与共边门展开，避免房间压盖、门脱边与开门杀。',
+          program.sequence.join(' → '), ...program.circulation,
           '离线起底白盒结构，可根据实际 Design Intent 与品类名目继续通过 Cindy 共创迭代。',
         ],
       },
@@ -11471,11 +11758,12 @@
       links: [],
     };
 
+    if (turn) draft.windows = draft.windows.filter(w => !w.id.startsWith('w_climax_s'));
     const expanded = G.expandRelativeLayout(draft);
     const rMap = new Map(expanded.rooms.map(r => [r.id, r]));
     const box = id => G.boxOf(rMap.get(id).points);
 
-    const bEntry = box('r_entry');
+    // Anchors below use the expanded footprints.
     const bHall = box('r_hall');
     const bFlank = box('r_flank');
     const bRest = box('r_rest');
@@ -11572,7 +11860,7 @@
         floorId: 'B1',
         solid: false,
         height: 0.8,
-        points: [[25.5, 1.5], [26.8, 1.5], [26.8, 2.8], [25.5, 2.8]],
+        points: rect(east+5.5,1.5,1.3,1.3),
       });
     }
 
@@ -11586,45 +11874,45 @@
       { id: 'e_climax_boss', name: intent.hasBoss ? '区域首领' : '高阶守卫', floorId: '1F', roomId: 'r_climax', enemyType: intent.hasBoss ? 'boss_warden' : 'vanguard', tier: intent.hasBoss ? 'boss' : 'elite', branch: 'main', center: [bClimax.minX + 8.5, climaxMidZ] },
     );
 
-    const mainPts = [
-      [bEntry.minX + 2.5, (bEntry.minZ + bEntry.maxZ) / 2, 0],
-      [bHall.minX, hallMidZ, 0],
-      [bHall.minX + 6.0, hallMidZ, 0],
-      [bRest.minX, (bRest.minZ + bRest.maxZ) / 2, 0],
-      [bRest.maxX, (bRest.minZ + bRest.maxZ) / 2, 0],
-      [bClimax.minX + 6.0, climaxMidZ, 0],
-      [bClimax.maxX - 2.0, climaxMidZ, 0],
-    ];
-    if (intent.hasExtract) {
-      const bExt = box('r_extract');
-      mainPts.push([bExt.maxX - 2.2, (bExt.minZ + bExt.maxZ) / 2, 0]);
+    // Use the resolved door centres, not guessed wall coordinates. Route height is absolute Y.
+    function threshold(id,y=0) {
+      const [a,b] = expanded.doors.find(d => d.id === id).points;
+      return [(a[0]+b[0])/2,(a[1]+b[1])/2,y];
     }
+    const fork = [4,4,0], merge = [east-2,4,0];
+    const door = threshold('d_rest_climax');
+    const mainPts = [[2.5,4,0],fork,threshold('d_entry_hall'),[14,4,0],merge,threshold('d_hall_rest'),
+      ...(turn ? [[door[0],4,0],door,[door[0],climaxMidZ,0]] : [door]),
+      [bClimax.minX+6,climaxMidZ,0],[bClimax.maxX-2,climaxMidZ,0]];
+    if (intent.hasExtract) mainPts.push(threshold('d_climax_exit'),[box('r_extract').maxX-2.2,climaxMidZ,0]);
+    const back = threshold('d_hall_flank');
+    const approach = intent.hasLoop ? [fork,threshold('d_entry_court'),[threshold('d_entry_court')[0],12,0],
+      threshold('d_court_flank')] : [merge,[back[0],6.5,0],back];
+    const stop = [intent.hasMechanism ? 13.7 : east-2.5,13.3,0];
+    const flankPts = [...approach,...(intent.hasLoop ? [] : [[back[0],12,0]]),stop,[back[0],12,0],back,[back[0],6.5,0],merge];
     expanded.routes.push(
-      { id: 'rt_main', name: '主推进路线', kind: 'main', floorId: '1F', points: mainPts },
-      {
-        id: 'rt_flank',
-        name: '北侧绕行与补给线',
-        kind: 'optional',
-        floorId: '1F',
-        points: [
-          [bHall.minX + 3.0, bHall.maxZ - 1.5, 0],
-          [bHall.minX + 3.0, bFlank.minZ + 2.8, 0],
-          [bFlank.maxX - 2.5, bFlank.maxZ - 1.7, 0],
-        ],
-      },
+      {id:'rt_main',name:'主推进路线',kind:'main',floorId:'1F',points:mainPts},
+      {id:'rt_flank',name:intent.hasLoop ? '穿院绕行与汇合' : '侧室折返',kind:'optional',floorId:'1F',points:flankPts}
     );
-    if (intent.floors >= 2) {
-      expanded.routes.push({
-        id: 'rt_2f_scout',
-        name: '二层高台侦察线',
-        kind: 'optional',
-        floorId: '1F',
-        points: [
-          [bHall.minX + 1.5, bHall.minZ + 1.3, 0],
-          [bHall.minX + 5.0, bHall.minZ + 1.3, 3.6],
-          [18.0, 0.8, 3.6],
-        ],
-      });
+    if (intent.hasMechanism) {
+      // The main solution must visit the lever before traversing the locked threshold.
+      if (intent.hasLoop) mainPts.splice(2,3,...flankPts.slice(1));
+      else mainPts.splice(5,0,...flankPts.slice(1));
+    }
+    if (covert) {
+      expanded.enemies.find(e => e.id === 'e_hall_scout').center = [12,4.8];
+      expanded.enemies.find(e => e.id === 'e_flank_guard').center = [11,10.5];
+    }
+    if (twoStorey) {
+      const ascent = [[8.6,.3,0],[9.2,.3,0],[13.2,.3,3.6],[14,.3,3.6]];
+      if (intent.hasLoop) {
+        expanded.stairs.push({id:'st_facade',name:'外立面楼梯',fromFloorId:'1F',toFloorId:'2F',
+          bottom:'W',points:rect(1.5,-3.4,4,1.8)});
+      }
+      expanded.routes.push({id:'rt_2f_scout',name:intent.hasLoop?'外梯上行与内梯回落':'二层侦察线',kind:'optional',floorId:'1F',
+        points:intent.hasLoop ? [fork,threshold('d_entry_land'),[.8,-.8,0],[.8,-2.5,0],[1.5,-2.5,0],[5.5,-2.5,3.6],
+          [threshold('d_balcony')[0],-2.5,3.6],threshold('d_balcony',3.6),...ascent.reverse(),[8.6,4,0]]
+          : [...ascent,[18,.8,3.6]]});
     }
     if (intent.hasExtract) {
       const bExt = box('r_extract');
@@ -11665,6 +11953,7 @@
       'You are a senior level designer generating a valid AI_MAP_SPEC v1 JSON blockout.',
       'Return ONLY a single raw JSON object (no markdown fences, no commentary).',
       '',
+      'Spatial planning guidance (adapt, do not copy): ' + JSON.stringify(spatialProgram(brief)),
       'Coordinate system: meters, +X East, +Z North, +Y Up.',
       'STRONGLY RECOMMENDED: use relative room placement so rooms share exact edges without gaps or overlap:',
       '- First room: { "id":"r_entry", "name":"...", "floorId":"1F", "status":"planned", "size":[8,8], "at":[4,4] }',
@@ -11894,7 +12183,7 @@
     }
   }
 
-  const api = { parseBrief, buildOfflineDraftFromBrief, buildGenerationPrompt, buildPatchPrompt, buildRepairPrompt, extractJson, runOneShotPipeline };
+  const api = { regionContext, proposeRegion, regionPreset, spatialReview, spatialProgram, parseBrief, buildOfflineDraftFromBrief, buildGenerationPrompt, buildPatchPrompt, buildRepairPrompt, extractJson, runOneShotPipeline };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LevelPipeline = api;
 })(typeof window !== 'undefined' ? window : globalThis);
