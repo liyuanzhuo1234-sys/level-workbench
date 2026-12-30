@@ -1,0 +1,181 @@
+'use strict';
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+
+const rootDir = path.resolve(__dirname, '..');
+const readPlugin = name => fs.readFileSync(path.join(rootDir, 'plugin', name), 'utf8');
+
+(async () => {
+  // Simulated Cindy host storage (explicitly distinguished from live Cindy host in reports)
+  const dataStore = new Map();
+  const workdirStore = new Map();
+  const libStore = new Map();
+  const messages = [];
+
+  const cindy = {
+    fs: async req => {
+      const store = req.root === 'workdir' ? workdirStore : dataStore;
+      if (req.op === 'read') {
+        if (!store.has(req.path)) return { ok: false, errorCode: 'ENOENT' };
+        return { ok: true, content: store.get(req.path) };
+      }
+      if (req.op === 'write') {
+        store.set(req.path, req.content);
+        if (req.root === 'workdir') {
+          const outPath = path.join(rootDir, req.path);
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.writeFileSync(outPath, req.encoding === 'base64' ? Buffer.from(req.content, 'base64') : req.content, req.encoding === 'base64' ? undefined : 'utf8');
+        }
+        return { ok: true, bytes: Buffer.byteLength(String(req.content || ''), 'utf8') };
+      }
+      if (req.op === 'delete') {
+        store.delete(req.path);
+        return { ok: true };
+      }
+      return { ok: true };
+    },
+    library: async req => {
+      if (req.op === 'open') return { ok: true };
+      if (req.op === 'write') { libStore.set(req.path, req.content); return { ok: true, path: req.path }; }
+      return { ok: true };
+    },
+    tasks: { create: async () => ({ taskId: 'sim-task', revision: 0 }), send: async () => {} },
+  };
+  class Channel { postMessage(m) { messages.push(m); } }
+  const brain = { cindy, BroadcastChannel: Channel, console, setTimeout, clearTimeout, TextEncoder, TextDecoder, Buffer };
+  brain.window = brain;
+  vm.runInNewContext(readPlugin('main.js').replace('    startBrain();', '    root.test={handleTool,handleUiRequest};'), brain);
+  const { handleTool } = brain.test;
+
+  // === 1. Knowledge Routing Regression (NextGen + Scope Isolation) ===
+  const rCave = await handleTool('plan_design_intent', { brief: '设计一个暗黑式斜俯视地下洞穴关卡，带曲折地形、高低差与首领预警战', stage: 'plan' });
+  const caveModIds = (rCave.result?.skillRoute?.recommendedManuals || []).map(m => m.id);
+  const caveUpIds = (rCave.result?.skillRoute?.recommendedUpstreamSkills || []).map(s => s.id);
+  assert(caveModIds.includes('isometric-arpg'), `Expected isometric-arpg in ${caveModIds}`);
+  assert(caveModIds.includes('natural-terrain'), `Expected natural-terrain in ${caveModIds}`);
+  assert(caveUpIds.includes('camera-systems') || caveUpIds.includes('procedural-gen'), `Expected camera/procedural upstream skills in ${caveUpIds}`);
+
+  const rVfx = await handleTool('plan_design_intent', { brief: '在当前关卡祭坛处生成弯曲的枯树、发光晶体、旋转魔法阵粒子特效和一段 5 秒镜头切换过场演出', stage: 'patch' });
+  const vfxModIds = (rVfx.result?.skillRoute?.recommendedManuals || []).map(m => m.id);
+  assert(vfxModIds.includes('procedural-3d-art'), `Expected procedural-3d-art in ${vfxModIds}`);
+  assert(vfxModIds.includes('realtime-vfx'), `Expected realtime-vfx in ${vfxModIds}`);
+  assert(vfxModIds.includes('interactive-cinematics'), `Expected interactive-cinematics in ${vfxModIds}`);
+
+  // Narrow property edit MUST NOT dump unrelated genre playbooks
+  const rNarrow = await handleTool('plan_design_intent', { brief: '把北窗的窗台高度改成 1.1m', stage: 'patch' });
+  assert(['property_edit', 'component_edit'].includes(rNarrow.result?.skillRoute?.taskScope));
+  assert.equal((rNarrow.result?.skillRoute?.recommendedManuals || []).length, 0, 'Narrow property edit must not load unrelated playbooks');
+
+  // Pure architecture MUST NOT fall back to ARPG
+  const rArch = await handleTool('plan_design_intent', { brief: '设计一座带中庭采光井的双层医院建筑', stage: 'plan' });
+  assert(!((rArch.result?.skillRoute?.recommendedManuals || []).some(m => m.id === 'arpg' || m.id === 'isometric-arpg')), 'Pure architecture must not fall back to ARPG');
+
+  // Search across the new modules verbatim
+  const qSearch = await handleTool('query_knowledge_skills', { mode: 'search', query: 'isometric_arpg', scope: 'workbench' });
+  const qHits = qSearch.result?.results || qSearch.result?.matches || qSearch.result?.hits || [];
+  assert(qSearch.ok && qHits.length >= 1, `Search should hit new manuals: ${JSON.stringify(qSearch.result).slice(0, 260)}`);
+  console.log('1. Knowledge routing, scope isolation & search passed');
+
+  // === 2. Full Cindy Tool Lifecycle: Create 3 Distinct Maps -> Patch Art/VFX/Cutscene -> Save/Reload -> Export HTML/Unity/UE/GLB/JSON ===
+  const { LevelPipeline: L } = brain;
+  const archetypes = [
+    ['forest-valley', '自然森林溪谷 斜俯视 ARPG 关卡', 101],
+    ['winding-cave', '包含曲折洞穴和高低差的地下关卡', 202],
+    ['narrative-courtyard', '带庭院及室内建筑的暗黑剧情关卡', 303],
+  ];
+
+  for (const [key, brief, seed] of archetypes) {
+    const built = L.buildOfflineDraftFromBrief(brief, { seed });
+    const created = await handleTool('create_or_update_map', { key, mapJson: built.data, openCanvas: false });
+    assert(created.ok, `create_or_update_map failed for ${key}: ${JSON.stringify(created)}`);
+    assert.equal(created.result.revision, 1);
+
+    // Patch: add a new procedural crystal prop, dynamic magic circle VFX, and a multi-track cutscene + mark a node approved
+    const patched = await handleTool('apply_patch', {
+      key,
+      expectedRevision: 1,
+      autoSnap: false,
+      patch: {
+        upsertArt: [{
+          id: `art_custom_obelisk_${seed}`,
+          name: '符文方尖碑',
+          kind: 'altar',
+          position: [8, 6, 0.5],
+          groundSnap: true,
+          collision: { solid: true, radius: 1.0, height: 2.8 },
+          material: { color: '#6b6f82', emissive: '#66f0ff', emissiveIntensity: 0.9 },
+          components: [{ shape: 'cylinder', radius: 1.1, height: 0.4, offset: [0, 0.2, 0] }, { shape: 'crystal_spire', radius: 0.45, height: 2.4, offset: [0, 1.4, 0] }],
+          animation: { type: 'rotate', speed: 0.7, amplitude: 0.1 },
+        }],
+        upsertVfx: [{
+          id: `vfx_custom_rune_${seed}`,
+          name: '自定义汇聚符阵',
+          kind: 'magic_circle',
+          position: [8, 6, 0.6],
+          radius: 3.4,
+          count: 42,
+          color: '#66f0ff',
+          speed: 1.4,
+          opacity: 0.88,
+          active: true,
+        }],
+        upsertCutscenes: [{
+          id: `cs_custom_reveal_${seed}`,
+          name: '方尖碑启示过场',
+          duration: 3.2,
+          skippable: true,
+          once: false,
+          returnControl: true,
+          tracks: [
+            { type: 'camera', keyframes: [{ t: 0, pos: [2, 2, 5], lookAt: [8, 6, 1.5], fov: 42 }, { t: 3.2, pos: [12, 10, 4.5], lookAt: [8, 6, 1.5], fov: 36, ease: 'easeInOut' }] },
+            { type: 'entity_transform', targetId: `art_custom_obelisk_${seed}`, keyframes: [{ t: 0, pos: [8, 6, 0.5], rotY: 0 }, { t: 3.2, pos: [8, 6, 1.1], rotY: 3.14 }] },
+            { type: 'vfx', targetId: `vfx_custom_rune_${seed}`, t: 0, endT: 3.2, action: 'start' },
+            { type: 'subtitle', t: 0.2, endT: 3.0, speaker: '铭文低语', text: '符文方尖碑共鸣亮起，新的路径已浮现。' },
+            { type: 'signal', t: 1.5, onceOnSkip: true, actions: [{ type: 'show_message', text: '方尖碑共鸣完成！' }] },
+          ],
+        }],
+      },
+    });
+    assert(patched.ok, `apply_patch failed for ${key}: ${JSON.stringify(patched)}`);
+    assert.equal(patched.result.revision, 2);
+
+    // Reload from persistent storage via get_map and verify edits survived intact
+    const reloaded = await handleTool('get_map', { key, includeJson: true });
+    assert(reloaded.ok);
+    assert(reloaded.result.mapJson.art.some(a => a.id === `art_custom_obelisk_${seed}`));
+    assert(reloaded.result.mapJson.vfx.some(v => v.id === `vfx_custom_rune_${seed}`));
+    assert(reloaded.result.mapJson.cutscenes.some(c => c.id === `cs_custom_reveal_${seed}`));
+
+    // Export standalone offline playable HTML to exports/<key>-playable.html!
+    const expHtml = await handleTool('export_whitebox', {
+      key,
+      format: 'html',
+      workdirPath: `exports/${key}-playable.html`,
+      includeDebugTools: true,
+      allowUnresolvedHardConstraints: true,
+    });
+    assert(expHtml.ok, `HTML export failed for ${key}: ${JSON.stringify(expHtml)}`);
+    assert.equal(expHtml.result.exportCapabilityBoundary.offlineSelfContained, true);
+    assert.equal(expHtml.result.exportCapabilityBoundary.playableRuntimeIncluded, true);
+    const htmlFile = path.join(rootDir, `exports/${key}-playable.html`);
+    const htmlContent = fs.readFileSync(htmlFile, 'utf8');
+    assert(htmlContent.length > 500000, `Exported HTML too small: ${htmlContent.length}`);
+    assert(!/<(script|link|img)[^>]+(src|href)=["']https?:\/\//i.test(htmlContent), 'Offline HTML must contain zero external script/link/img URLs');
+    assert(!/fetch\(["']https?:\/\//i.test(htmlContent), 'Offline HTML must contain zero external fetch URLs');
+
+    // Verify honest boundaries on unity, ue, glb, json exports
+    for (const fmt of ['unity', 'ue', 'glb', 'json']) {
+      const ex = await handleTool('export_whitebox', { key, format: fmt, allowUnresolvedHardConstraints: true });
+      assert(ex.ok, `${fmt} export failed for ${key}: ${JSON.stringify(ex)}`);
+      assert.equal(ex.result.exportCapabilityBoundary.playableRuntimeIncluded, false, `${fmt} must honestly report playableRuntimeIncluded=false`);
+    }
+    console.log(`2.${key}: create -> patch(art/vfx/cutscene) -> reload -> export(html=${(htmlContent.length / 1024).toFixed(0)}KB + unity/ue/glb/json) passed`);
+  }
+
+  console.log('ALL BRAIN, ROUTING & EXPORT TESTS PASSED!');
+})().catch(e => {
+  console.error(e.stack || e);
+  process.exitCode = 1;
+});

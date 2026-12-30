@@ -1,10 +1,23 @@
-# Level Workbench v1.6.0
+# Level Workbench v2.0.0
 
 Adapted for Cindy from [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) by **关卡形态要乐奈**. See the [original license](BlockoutBench/LICENSE.md) and [changes](CHANGELOG.md), including large-map rendering improvements in v1.5.10 and v1.5.11.
 
 Required Notice: Copyright 2026 关卡形态要乐奈 (lchm2th@foxmail.com)
 
-AI Level Designer, Playable 3D Gameplay Prototyping & Independent Review Workbench for **Cindy** (`minCindyVersion: 0.1.169`).
+AI-Driven 3D Level, Terrain, Gameplay, Procedural Art/VFX, Real-Time Cutscene & Standalone Playable HTML Prototyping Workbench for **Cindy** (`minCindyVersion: 0.1.169`).
+
+## v2.0.0 · Next-Gen 3D Terrain, Isometric ARPG, Procedural Art/VFX, Cutscenes & Standalone Offline HTML
+
+- **Freeform 3D Terrain & Multi-Layer Navigation**: Irregular concave polygons, organic noisy edges, Catmull-Rom road/river/cliff splines, continuous elevation profiles, heightfields, triangle meshes, and multi-layer bridges/caves/overhangs unified across 2D SVG, 3D WebGL, collision, entity regrounding, sculpting, and GLB export.
+- **Diablo-Style Isometric ARPG & Seamless Dual-Camera Runtime**: Switch live between First-Person and Isometric ARPG (perspective or orthographic) without losing player position, HP, or story progress. Includes an articulated 3D hero proxy, click-to-move/attack, visual-only roof cutaway, melee/dodge/telegraph combat, and 3 non-rectangular seed-parameterized archetypes (`forest_valley`, `winding_cave`, `narrative_courtyard`) alongside all 5 original built-in maps and 24 architectural plans.
+- **Declarative Procedural 3D Art & Real-Time VFX**: Composable geometry, instanced scatter, lights, particles, rotating magic circles, ring waves, trails, and combat telegraphs with strict no-eval safety validation, budget caps, explicit solid-vs-decorative collision flags, and a pure-whitebox view toggle.
+- **Multi-Track Real-Time Cutscenes & Planner Review**: Timeline sequencer (camera, entity, VFX, subtitle, signal tracks) with play/pause/scrub/skip (idempotent state commit, guaranteed control restoration), continuous vs single-node story testing, walked trajectory/distance/time telemetry, and persistent node review statuses (`pending` / `approved` / `needs_revision` / `needs_recheck` with automatic invalidation on edits).
+- **Standalone Offline Playable HTML Export**: Export any level as a single self-contained ~1.7 MB offline `.html` file bundling Three.js r128 + unified runtime + pure-playtest UI (`export_whitebox({ format: 'html' })` or UI Export menu). No Cindy, Unity, or internet connection required to playtest.
+- **Honest Export Capability Boundaries**:
+  - **Standalone HTML**: Full offline 3D terrain, FP/Isometric playtest, combat, triggers, procedural art, VFX, story nodes, and cutscenes.
+  - **GLB**: Static 3D whitebox geometry + compiled terrain meshes; excludes runtime logic, particles, and cutscenes.
+  - **Unity / UE Export & Legacy Importers**: Exports structured whitebox geometry/metadata only; the standalone v1.5.9 Unity/Unreal importer scripts do **not** implement v2.0.0 terrain profiles, procedural art/VFX, ARPG combat, or cutscene runtime playback.
+  - **Source JSON (`AI_MAP_SPEC`)**: Complete lossless roundtrip of all v1 and v2.0.0 fields (backward-compatible with legacy maps).
 
 ## v1.6.0 · Architecture and circulation
 

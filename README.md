@@ -1,10 +1,18 @@
 # 白盒图台 · Level Workbench
 
-**原作 [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) 的作者是关卡形态要乐奈。** 本仓库收录基于原作改编的 Cindy 插件 v1.6.0 和独立的引擎导入器源码。
+**原作 [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) 的作者是关卡形态要乐奈。** 本仓库收录基于原作改编的 Cindy 插件 v2.0.0 和独立的引擎导入器源码。
 
 Required Notice: Copyright 2026 关卡形态要乐奈 (lchm2th@foxmail.com)
 
-图台沿用原作的 AI_MAP_SPEC v1、地图校验和 2D/3D 编辑视图，增加了 Cindy 工具接口、设计手册检索、压板与箱子交互、动态可达性分析和关卡评审。v1.5.10 至 v1.5.11 对大型白盒的绘制、阴影和远景细节做了优化。详见[改动记录](plugin/CHANGELOG.md)。
+图台以原作的 AI_MAP_SPEC v1 为基底，升级为通用 AI 驱动三维关卡、自由地形、暗黑式斜俯视/第一人称双视角玩法、程序化美术与实时特效、多轨过场演出、策划审核及离线 HTML 试玩原型工作台，并保留全部原有建筑、潜行、解谜、压板/推箱、动态可达性分析和 79 项上游游戏开发技能。详见[改动记录](plugin/CHANGELOG.md)。
+
+## v2.0.0 · 下一代三维关卡与离线 HTML 试玩工作台
+
+- **自由三维地形与多层地貌**：支持凹多边形、自然噪点边界、道路/河流/崖壁样条、连续高程、高度场、三角网格与桥上/河床/洞窟等多层表面，新增森林溪谷、曲折洞窟、庭院圣殿三套种子参数化自然地形原型。
+- **暗黑式斜俯视与双视角无缝试玩**：第一人称与斜俯视 ARPG（透视/正交）共用同一玩家与事件运行时，切换不丢世界状态；支持角色代理、点击寻路、纯表现屋顶剖切与轻量战斗遭遇。
+- **程序化美术、实时特效与多轨过场演出**：声明式可校验 `art[]`、`vfx[]`、`storyNodes[]` 与 `cutscenes[]`，支持纯白盒视图切换、时间轴拖动/幂等跳过、连续/单点节点测试及改图自动复审标记。
+- **独立离线 HTML 试玩版导出**：一键打包统一运行时与当前地图为单个离线 `.html` 文件，无需安装 Cindy 或联网即可浏览器试玩。
+- **知识库扩充**：新增斜俯视 ARPG、自然地形、程序化三维美术、实时特效与互动演出 5 大知识模块（共 36 份本地手册 + 79 份原版上游技能），支持按需精准路由并保持窄任务隔离。
 
 ## v1.6.0 · 建筑空间与局部修改
 
@@ -16,22 +24,26 @@ Required Notice: Copyright 2026 关卡形态要乐奈 (lchm2th@foxmail.com)
 
 - [插件中文说明](plugin/README.zh-CN.md) · [English](plugin/README.md) · [设计手册](plugin/manual/level-design/MANUAL.md)
 - [插件入口](plugin/main.js) 处理 Cindy 工具调用。[界面](plugin/main-view.html) 和 [lib](plugin/lib/) 包含地图、共享逻辑及视图代码。
-- [Unity](engine-importers/Unity/Assets/LevelWorkbenchImporter/) 收录 v1.5.9 材质修复版的编辑器源码。[Unreal](engine-importers/Unreal/LevelWorkbenchImporter/) 收录 v1.5.9 的 UE 编辑器插件。两者独立于 Cindy 插件，尚未验证与 v1.6.0 的兼容性。
+- [Unity](engine-importers/Unity/Assets/LevelWorkbenchImporter/) 收录 v1.5.9 材质修复版的编辑器源码。[Unreal](engine-importers/Unreal/LevelWorkbenchImporter/) 收录 v1.5.9 的 UE 编辑器插件。两者独立于 Cindy 插件，仅面向基础房间/门窗/物件白盒，**尚未实现** v2.0.0 的自由地形剖面、程序化美术/特效、ARPG 战斗与过场运行时逻辑。
 
 ## 校验与打包
 
-需要 Node.js 22。进入插件目录即可检查内嵌地图、共享逻辑和手册是否与源文件一致。
+需要 Node.js 20+。进入插件目录即可检查内嵌地图、共享逻辑、手册及独立 HTML 运行时是否与源文件一致。
 
 ```sh
 cd plugin
 node sync_manual_bundle.cjs --check
 ```
 
-修改源文件后运行 `node sync_manual_bundle.cjs` 重建，再执行上述检查。打包时将 `plugin/` 中的内容压缩为 ZIP，让 `ghost.json` 位于压缩包根目录，保留署名和许可文件。安装需要 Cindy 0.1.169 或更高版本。
+修改源文件后运行 `node sync_manual_bundle.cjs` 重建，再执行上述检查。打包时将 `plugin/` 中的内容压缩为 ZIP（或使用 `ghost_forge_pack` 生成 `.cindy`），让 `ghost.json` 位于压缩包根目录，保留署名和许可文件。安装需要 Cindy 0.1.169 或更高版本。
 
 ## 回归测试
 
-在仓库根目录执行 `node tests/spatial.cjs` 检查 24 组底图、框选保护和模拟任务通信。浏览器测试 `node tests/editor.cjs` 需要本机已安装 Edge 且 Node 能解析 Playwright。测试使用模拟宿主和模拟 AI 回传，不向线上模型提交任务。
+在仓库根目录执行：
+- `node tests/spatial.cjs` — 检查 24 组原有建筑底图、框选保护和模拟任务通信。
+- `node tests/nextgen.cjs` — 检查 5 张内置图零退化、3 套自由地形原型与种子差异、多层桥面/河床与雕刻贴地、过场插值与幂等跳过、节点复审失效、安全与预算校验及 GLB 导出。
+- `node tests/brain-and-routing.cjs` — 检查知识路由、窄任务隔离、模拟宿主工具闭环（建图→局部加美术/特效/过场→重开→独立 HTML/Unity/UE/GLB/JSON 导出与能力边界）。
+- `node tests/editor.cjs` — 需要本机已安装 Edge 且 Node 能解析 Playwright；在无 Playwright 环境下请使用真实浏览器（如 Cindy Browser）执行 WebGL E2E 试玩验证。测试使用模拟宿主和模拟 AI 回传，不向线上模型提交任务。
 
 ## 署名与许可
 

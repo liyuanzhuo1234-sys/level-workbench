@@ -37,6 +37,8 @@ collect(manualDir);
 if (!files['level-design/MANUAL.md']) throw new Error('Missing manual entry');
 const start = '/* === Workbench manual archive (generated) === */';
 const end = '/* === End Workbench manual archive === */';
+const htmlStart = '/* === Workbench HTML runtime bundle (generated) === */';
+const htmlEnd = '/* === End Workbench HTML runtime bundle === */';
 const main = fs.readFileSync(mainPath, 'utf8');
 function uniqueLineMarker(text, marker) {
   const offset = text.indexOf(marker);
@@ -51,6 +53,8 @@ const coreAt = uniqueLineMarker(main, coreMarker);
 const upstreamAt = uniqueLineMarker(main, '/* Verbatim Awesome Gamedev Agent Skills archive');
 const beginAt = uniqueLineMarker(main, start);
 const endAt = uniqueLineMarker(main, end);
+const htmlBeginAt = main.indexOf(htmlStart);
+const htmlEndAt = main.indexOf(htmlEnd);
 const brainAt = uniqueLineMarker(main, '/* === brain-entry.js === */');
 if (!(mapsHeader < mapAt && mapAt < coreAt && coreAt < upstreamAt && upstreamAt < beginAt && beginAt < endAt && endAt < brainAt)) throw new Error('Bundle marker order invalid');
 const maps = fs.readFileSync(path.join(pluginDir, 'lib/maps.js'), 'utf8');
@@ -62,16 +66,36 @@ if (mapEnd < 0 || mapEnd >= coreAt) throw new Error('Map registry body is not a 
 const currentMapBody = main.slice(mapAt, mapEnd).replace(/\r$/, '');
 const core = fs.readFileSync(path.join(pluginDir, 'lib/core.js'), 'utf8');
 if (uniqueLineMarker(core, coreMarker) !== 0) throw new Error('Core source must start with map-geometry marker');
+const threeJs = fs.readFileSync(path.join(pluginDir, 'vendor/three.min.js'), 'utf8');
+const artVfxJs = fs.readFileSync(path.join(pluginDir, 'lib/procedural-art-vfx.js'), 'utf8');
+const view3dJs = fs.readFileSync(path.join(pluginDir, 'lib/workbench-3d.js'), 'utf8');
+const htmlExporterJs = fs.readFileSync(path.join(pluginDir, 'lib/html-exporter.js'), 'utf8');
 const archive = JSON.stringify({ files }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 const generated = [start, '(function (root) { root.WORKBENCH_MANUAL_ARCHIVE = ' + archive + '; })(typeof window !== "undefined" ? window : globalThis);', end].join('\r\n');
+const htmlPayload = JSON.stringify({ threeJs, coreJs: core, artVfxJs, view3dJs })
+  .replace(/\u2028/g, '\\u2028')
+  .replace(/\u2029/g, '\\u2029')
+  .replace(/\/\*/g, '\\u002f*');
+const generatedHtml = [
+  htmlStart,
+  htmlExporterJs.trimEnd(),
+  '(function (root) { root.WORKBENCH_HTML_RUNTIME = ' + htmlPayload + '; })(typeof window !== "undefined" ? window : globalThis);',
+  htmlEnd,
+].join('\r\n');
 const actual = main.slice(beginAt, endAt + end.length);
+const hasHtmlBlock = htmlBeginAt > endAt && htmlEndAt > htmlBeginAt && htmlEndAt < brainAt;
+const actualHtml = hasHtmlBlock ? main.slice(htmlBeginAt, htmlEndAt + htmlEnd.length) : '';
 const mapsOk = currentMapBody === mapBody;
 const coreOk = main.slice(coreAt, upstreamAt) === core.trimEnd() + '\n\n';
 const manualOk = actual === generated;
-const rebuilt = main.slice(0, mapAt) + mapBody + main.slice(mapAt + currentMapBody.length, coreAt) + core.trimEnd() + '\n\n' + main.slice(upstreamAt, beginAt) + generated + main.slice(endAt + end.length);
+const htmlRuntimeOk = hasHtmlBlock && actualHtml === generatedHtml;
+const betweenEndAndBrain = hasHtmlBlock
+  ? main.slice(endAt + end.length, htmlBeginAt) + generatedHtml + main.slice(htmlEndAt + htmlEnd.length)
+  : '\r\n\r\n' + generatedHtml + '\r\n\r\n' + main.slice(brainAt);
+const rebuilt = main.slice(0, mapAt) + mapBody + main.slice(mapAt + currentMapBody.length, coreAt) + core.trimEnd() + '\n\n' + main.slice(upstreamAt, beginAt) + generated + betweenEndAndBrain;
 if (args.includes('--check')) {
-  if (!mapsOk || !coreOk || !manualOk || rebuilt !== main) throw new Error('Embedded resources out of sync: ' + JSON.stringify({ mapsOk, coreOk, manualOk }));
+  if (!mapsOk || !coreOk || !manualOk || !htmlRuntimeOk || rebuilt !== main) throw new Error('Embedded resources out of sync: ' + JSON.stringify({ mapsOk, coreOk, manualOk, htmlRuntimeOk }));
 } else if (rebuilt !== main) {
   fs.writeFileSync(mainPath, rebuilt, 'utf8');
 }
-console.log(JSON.stringify({ files: Object.keys(files).length, characters: Object.values(files).reduce((total, file) => total + file.content.length, 0), mapsOk: rebuilt.includes(mapBody), coreOk: rebuilt.includes(core.trimEnd() + '\n\n'), manualOk: rebuilt.includes(generated), parity: true, changed: rebuilt !== main, checkOnly: args.includes('--check') }));
+console.log(JSON.stringify({ files: Object.keys(files).length, characters: Object.values(files).reduce((total, file) => total + file.content.length, 0), mapsOk: rebuilt.includes(mapBody), coreOk: rebuilt.includes(core.trimEnd() + '\n\n'), manualOk: rebuilt.includes(generated), htmlRuntimeOk: rebuilt.includes(generatedHtml), parity: true, changed: rebuilt !== main, checkOnly: args.includes('--check') }));

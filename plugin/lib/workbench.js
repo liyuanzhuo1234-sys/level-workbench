@@ -395,6 +395,25 @@
 
     const plan = state.style === 'plan';
     svg.classList.toggle('plan', plan);
+    // Render freeform 3D terrain surfaces & splines in 2D plan view
+    if (state.layers.rooms && data.terrain?.surfaces?.length) {
+      for (const s of data.terrain.surfaces) {
+        if (!s) continue;
+        const pts = Array.isArray(s.points) && s.points.length >= 3 ? s.points : null;
+        if (!pts) continue;
+        const fill = s.material?.color || s.color || '#7e9368';
+        const dash = s.borderStyle === 'cliff' ? '0.6 0.4' : (s.borderStyle === 'railing' ? '0.35 0.35' : '');
+        const op = s.kind === 'overhang' || s.kind === 'cave_ceiling' ? 0.25 : 0.72;
+        html += `<polygon class="wb-terrain wb-hit" data-id="${esc(s.id)}" points="${svgPoint(pts)}" fill="${esc(fill)}" fill-opacity="${op}" stroke="#3f4638" stroke-width="0.16" ${dash ? `stroke-dasharray="${dash}"` : ''}><title>${esc(s.name || s.id)} (${esc(s.kind || 'ground')})</title></polygon>`;
+      }
+      for (const sp of data.terrain.splines || []) {
+        if (!Array.isArray(sp.points) || sp.points.length < 2) continue;
+        const sampled = window.WorkbenchTerrain?.sampleCatmullRom ? window.WorkbenchTerrain.sampleCatmullRom(sp.points, 5, Boolean(sp.closed)) : sp.points;
+        const col = sp.kind === 'river' ? '#4f8ea3' : (sp.kind === 'road' ? '#c2ab82' : '#7b746d');
+        const w = Math.max(0.3, (Number(sp.width) || 3) * 0.45);
+        html += `<polyline points="${svgPoint(sampled)}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" opacity="0.55" pointer-events="none"/>`;
+      }
+    }
     if (state.layers.rooms) {
       for (const room of data.rooms || []) {
         if (!floorMatches(room) || !room.points?.length) continue;

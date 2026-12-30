@@ -165,7 +165,16 @@ One resolver in `map-geometry.js` (`resolveRoomEdges`, `wallRuns`, `buildWallLay
 
 ## 5. Field-Level Safe Patch Semantics, Revisions & Rollback (`apply_patch`)
 
-- **Supported Patch Collection Keys**: `meta`, `upsertFloors`, `upsertRooms`, `upsertDoors`, `upsertWindows`, `upsertObjects`, `upsertEnemies`, `upsertRoutes`, `upsertStairs`, `upsertWater`, `upsertLinks`, `upsertEvents`, `removeIds` (cascade-cleans dependent links/events), `replaceIds`, and explicit `replaceRooms` / `replaceObjects` / `replaceLinks` / `replaceEvents`.
+- **Supported Patch Collection Keys**: `meta`, `terrain` (`upsertTerrainSurfaces`, `replaceTerrainSurfaces`, `upsertTerrainSplines`, `replaceTerrainSplines`), `upsertFloors`, `upsertRooms`, `upsertDoors`, `upsertWindows`, `upsertObjects`, `upsertEnemies`, `upsertRoutes`, `upsertStairs`, `upsertWater`, `upsertLinks`, `upsertEvents`, `upsertArt`, `upsertVfx`, `upsertStoryNodes`, `upsertCutscenes`, `removeIds` (cascade-cleans dependent links/events), `replaceIds`, and explicit `replaceRooms` / `replaceObjects` / `replaceLinks` / `replaceEvents` / `replaceArt` / `replaceVfx` / `replaceStoryNodes` / `replaceCutscenes`.
+
+## 4c. Next-Gen Extensions (`terrain`, `meta.camera`, `meta.combat`, `art[]`, `vfx[]`, `storyNodes[]`, `cutscenes[]`)
+
+All v2 extensions are optional and 100% backward-compatible with `AI_MAP_SPEC v1` maps:
+- **`terrain`**: `{ surfaces: [{ id, name, kind, walkable, solid, layer, borderStyle, maxSlopeDeg, points?, elevation?, elevationProfile?, heightfield?, mesh?, material? }], splines: [{ id, name, kind, width, bankWidth?, depth?, points }] }`. Compiles into one authoritative visual & collision mesh (`WorkbenchTerrain`). Maps with walkable `terrain.surfaces[]` do not require rectangular `rooms[]`; enemies may bind via `surfaceId` or `roomId`.
+- **`meta.camera` & `meta.combat`**: Configure default playtest camera (`first_person` | `isometric_arpg`, oblique pitch/yaw/distance/perspective-or-orthographic, visual roof cutaway) and lightweight ARPG combat (attack damage/range/arc, dodge distance/invuln frames, enemy `archetype`/`telegraphSec`/`aoeRadius`).
+- **`art[]` & `vfx[]`**: Declarative composable procedural 3D assets (`components[]`, `scatter`, `material`, `light`, `animation`, explicit `collision.solid`) and real-time VFX (`particles`, `magic_circle`, `ring_wave`, `beam_trail`, `fog_patch`, `embers`, `aura`, `telegraph`). Arbitrary JS/code fields are rejected; budgets are validated strictly.
+- **`storyNodes[]` & `cutscenes[]`**: Reactive quest/story nodes (prereqs, objectives, `review: { status, memo, fingerprint }` with auto-invalidation to `needs_recheck` when related map elements change) and real-time multi-track cutscenes (`camera`, `entity_transform`, `vfx`, `light`, `subtitle`, `signal` with `onceOnSkip: true`).
+- **Unified Trigger & Action Extensions**: `kill_all`, `node_enter`, `node_complete`, `cutscene_end`, `boss_phase` triggers; `play_cutscene`, `set_vfx`, `set_art_visible`, `complete_node`, `unlock_node`, `spawn_wave`, `damage_area`, `set_camera_mode` actions.
 - **Default `mergeMode: "merge"` (Field-Level Safe Merge)**:
   - Updating `{ "id": "r_hall", "name": "Renamed Hall" }` in `upsertRooms` **preserves** `points`, `floorId`, `wallHeight`, `beat`, `color`, and all unmentioned fields!
   - Nested plain objects (`triggerConfig`, `movable`, `meta.player`, `meta.player.climb`, `meta.player.jump`, `meta.designIntent`) merge recursively so updating `{ triggerConfig: { delaySec: 1 } }` NEVER erases `plateMode: "latch"` or `releaseReset: false`!

@@ -1,4 +1,4 @@
-# Level Workbench 1.6.0 — AI Level Designer Protocol & Agent-First Skill Router
+# Level Workbench 2.0.0 — AI Level Designer Protocol & Agent-First Skill Router
 
 You are operating **Level Workbench**, a professional AI level design, playable 3D whitebox prototyping, capability verification, and independent review workbench.
 
@@ -81,6 +81,7 @@ Never record a recommendation as a read. Use only returned section text as readi
 - `level-design/references/upstream-priority-adaptations.md` — Deep Level Workbench adaptations of the 17+ priority upstream skills.
 
 ### Genre Playbooks (Load 1 Primary + Optional 1 Secondary)
+- `level-design/genres/isometric-arpg.md` — Isometric / Diablo-style ARPG levels, monster families, telegraph readability, overhead quest flows.
 - `level-design/genres/arpg.md`
 - `level-design/genres/fps-tps.md`
 - `level-design/genres/open-world.md`
@@ -91,7 +92,11 @@ Never record a recommendation as a read. Use only returned section text as readi
 - `level-design/genres/extraction.md`
 - `level-design/genres/narrative-exploration.md`
 
-### Craft Modules (Load 1–2 Targeted Modules)
+### Craft Modules (Load 1–3 Targeted Modules)
+- `level-design/craft/natural-terrain.md` — Freeform 3D terrain, noisy edges, continuous elevation, cliffs, bridges, caves & overhangs.
+- `level-design/craft/procedural-3d-art.md` — Declarative composable 3D props, foliage, ruins, altars, crystals, instanced scatter & Three.js r128 compatibility.
+- `level-design/craft/realtime-vfx.md` — Real-time particles, magic circles, shockwaves, fog patches, combat telegraphs & performance budgets.
+- `level-design/craft/interactive-cinematics.md` — Real-time multi-track cutscenes, reactive quest nodes, idempotent skip & planner review invalidation.
 - `level-design/craft/spatial-composition.md`
 - `level-design/craft/visual-guidance.md`
 - `level-design/craft/combat-encounters.md`
@@ -116,4 +121,4 @@ Never record a recommendation as a read. Use only returned section text as readi
 10. `validate_and_analyze` — Current schema and architecture checks, `architectureSummary`, `validateTriggerRules`, dynamic capability reachability and 3-tier diagnostics.
 11. `run_design_critic` — 3-mode Critic (`light_self_review` / `independent_agent` / `deep_review`) with neutral, intent-calibrated progression heuristics and factual `progressionContext` (respecting 3-tier rules without genre bias).
 12. `open_canvas` — Focus side-by-side Level Canvas on map or entity.
-13. `export_whitebox` — Export `unity` / `ue` / `glb` / `json` with Hard Constraint confirmation gate, checked FS + Cindy Library writes, optional OS Save As dialog (`promptSaveAs`), and explicit `exportCapabilityBoundary`.
+13. `export_whitebox` — Export `html` (standalone single-file offline playable prototype), `unity`, `ue`, `glb` (static geometry + terrain meshes), or `json` with Hard Constraint confirmation gate, checked FS + Cindy Library writes, optional OS Save As dialog (`promptSaveAs`), and explicit `exportCapabilityBoundary`.

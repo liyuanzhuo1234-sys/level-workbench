@@ -1,7 +1,7 @@
 {
   "name": "Level Workbench",
-  "description": "Design architecture and routes together, preview local edits, playtest in 3D, analyze reachability and export to Unity, UE or GLB.",
-  "whenToUse": "Use to plan Design Intent, route game-design skills, build/patch/validate/critique AI_MAP_SPEC v1 levels, prototype 3-mode pressure plates, push/carry crates, climbing & jumping in 3D, analyze dynamic reachability, or export Unity/UE/GLB whiteboxes.",
+  "description": "Design 3D levels, freeform terrain, isometric ARPG & first-person gameplay, procedural art/VFX, and real-time cutscenes; export standalone playable HTML, Unity, UE or GLB.",
+  "whenToUse": "Plan Design Intent, route gamedev/terrain/art/VFX/cutscene skills, author or patch AI_MAP_SPEC 3D levels, playtest First-Person or Isometric ARPG combat/triggers/cutscenes, review story nodes, or export standalone offline playable HTML, Unity, UE, or GLB.",
   "mainView": { "title": "Level Workbench" },
   "taskView": { "title": "Level Canvas" },
   "tools": {
@@ -150,13 +150,15 @@
       }
     },
     "export_whitebox": {
-      "description": "Export unity/ue/glb/json whitebox with Hard Constraint gate, checked FS + Library writes, optional Save As dialog & capability boundaries.",
+      "description": "Export standalone offline playable HTML, unity, ue, glb, or json with Hard Constraint gate, checked FS + Library writes, optional Save As dialog & capability boundaries.",
       "parameters": {
         "/properties/key": { "title": "Map Key", "description": "Map key." },
-        "/properties/format": { "title": "Export Format", "description": "unity, glb, ue, or json." },
+        "/properties/format": { "title": "Export Format", "description": "html, unity, glb, ue, or json." },
         "/properties/workdirPath": { "title": "Workspace Output Path", "description": "Safe relative path inside workspace." },
         "/properties/promptSaveAs": { "title": "Prompt OS Save As Dialog", "description": "Open native OS Save As dialog via Cindy Library." },
         "/properties/includeEnemies": { "title": "Include Enemy Placeholders", "description": "Include enemy capsules in GLB." },
+        "/properties/includeDebugTools": { "title": "Include HTML Debug Readout", "description": "Show debug telemetry in exported standalone HTML." },
+        "/properties/includeReviewMemos": { "title": "Include Internal Review Memos", "description": "Include internal planner review notes in exported HTML." },
         "/properties/allowUnresolvedHardConstraints": { "title": "User Confirmed Unresolved Export", "description": "Confirm export despite unresolved Hard Constraints." }
       }
     }

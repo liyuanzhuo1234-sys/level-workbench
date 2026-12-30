@@ -30,6 +30,7 @@
         <button id="exportMenuBtn" type="button" aria-haspopup="menu" aria-expanded="false" data-i18n="exportMenu">导出 ▾</button>
         <div class="wb-export-list" id="exportList" role="menu" hidden>
           <button id="exportBtn" type="button" role="menuitem" data-i18n="exportSvg">SVG 平面图</button>
+          <button id="exportHtmlBtn" type="button" role="menuitem" data-i18n="exportHtml">🎮 独立 HTML 试玩版 (.html)</button>
           <button id="exportUnityBtn" type="button" role="menuitem" data-i18n="exportUnity">Unity 白盒包 (.json)</button>
           <button id="exportGlbBtn" type="button" role="menuitem" data-i18n="exportGlb">3D 白盒模型 (.glb)</button>
           <button id="exportUeBtn" type="button" role="menuitem" data-i18n="exportUe">UE 白盒包 (.json)</button>
@@ -296,6 +297,12 @@
                   <button id="viewWalkBtn" type="button" aria-pressed="false" data-i18n="viewWalk">漫游</button>
                 </div>
                 <button id="walkAutoBtn" type="button" class="wb-toggle" aria-pressed="false" hidden data-i18n="walkAuto" title="沿主线自动跨层第一人称巡游（按 WASD 随时接管）">▶ 巡游</button>
+                <div id="ngPlayCamGroup" class="wb-mode" role="group" aria-label="Playtest Camera" hidden>
+                  <button id="ngCamFpBtn" type="button" title="第一人称试玩 (V 切换)">第一人称</button>
+                  <button id="ngCamIsoBtn" type="button" title="暗黑式斜俯视跟随试玩 (V 切换)">斜俯视</button>
+                  <button id="ngCamProjBtn" type="button" title="切换透视 / 正交投影" hidden>透视</button>
+                </div>
+                <button id="ngArtVfxBtn" type="button" class="wb-toggle active" aria-pressed="true" title="切换程序化美术/特效与纯白盒视图（不修改地图数据）">美术/特效</button>
                 <button id="walkResetBtn" type="button" hidden data-i18n="walkReset" title="重置试玩状态（还原门、闸门、敌人与警戒）">↺ 重置试玩</button>
                 <button id="rotLeftBtn" type="button" aria-label="Rotate left">⟲</button>
                 <button id="rotRightBtn" type="button" aria-label="Rotate right">⟳</button>
@@ -341,6 +348,23 @@
         <div class="wb-gl-banner" id="gl3dBanner" hidden role="status" aria-live="polite"></div>
         <button class="wb-gl-prompt" id="gl3dPrompt" type="button" hidden></button>
         <div class="wb-gl-speed" id="gl3dSpeed" hidden></div>
+        <div id="ngPlayHud" class="ng-play-hud" hidden>
+          <span>HP <strong id="ngHpVal">100/100</strong></span>
+          <button id="ngAtkBtn" type="button" title="近战攻击 (J)">⚔ 攻击</button>
+          <button id="ngDodgeBtn" type="button" title="闪避冲刺 (K / Space)">💨 闪避</button>
+          <span id="ngDistVal">0.0m · 0.0s</span>
+          <label class="ng-spd">移速<input id="ngSpeedInput" type="number" min="1.5" max="12" step="0.2" placeholder="默认">m/s</label>
+        </div>
+        <div id="ngCutsceneBar" class="ng-cutscene-bar" hidden>
+          <div class="ng-cs-head"><strong id="ngCsTitle"></strong><span id="ngCsTime"></span></div>
+          <div id="ngCsSubtitle" class="ng-cs-sub"></div>
+          <div class="ng-cs-ctrl">
+            <button id="ngCsPlayBtn" type="button">⏸ 暂停</button>
+            <input id="ngCsScrub" type="range" min="0" max="1" step="0.05" value="0">
+            <button id="ngCsSkipBtn" type="button" class="ng-btn-go">⏭ 跳过</button>
+            <button id="ngCsStopBtn" type="button">■ 停止</button>
+          </div>
+        </div>
         <canvas class="wb-gl-mini" id="gl3dMini" hidden aria-label="3D Minimap"></canvas>
         <div class="wb-view-float">
           <div class="wb-scale" id="scaleBar" hidden><i></i><span></span></div>
@@ -367,6 +391,7 @@
         </div>
         <div class="wb-empty" id="empty" hidden>Empty</div>
       </div>
+      <div id="ngStoryStrip" class="ng-story-strip" hidden></div>
       <div class="wb-stage-foot">
         <div id="legend" class="wb-legend"></div>
         <div id="mapMeta" class="wb-map-meta"></div>
@@ -391,6 +416,15 @@
           <div id="inspector" class="wb-inspector-body">
             <p class="wb-hint" data-i18n="inspectorHint">点击地图上的房间、物件、敌人、门或楼梯，即可在此修改属性、设置机关连线、3D 漫游至此或删除。</p>
           </div>
+        </div>
+      </details>
+      <details id="ngPlannerPanel" class="wb-panel">
+        <summary class="wb-panel-head"><h2>剧情演出 · 地形美术审核</h2><span id="ngPlannerCount"></span></summary>
+        <div class="wb-panel-body ng-planner-body">
+          <div id="ngStoryDetail"></div>
+          <div class="ng-subsec"><h3>🎬 实时过场演出</h3><div id="ngCutsceneList"></div></div>
+          <div class="ng-subsec"><h3>⛰ 自由地形雕刻</h3><div id="ngTerrainList"></div></div>
+          <div class="ng-subsec"><h3>✨ 程序化美术与特效</h3><div id="ngArtVfxList"></div></div>
         </div>
       </details>
       <details id="mapNotesPanel" class="wb-panel">
@@ -439,9 +473,12 @@
   <script src="/vendor/three.min.js"></script>
   <script src="/lib/maps.js"></script>
   <script src="/lib/core.js"></script>
+  <script src="/lib/procedural-art-vfx.js"></script>
   <script src="/lib/workbench-3d.js"></script>
   <script src="/lib/workbench.js"></script>
+  <script src="/lib/html-exporter.js"></script>
   <script src="/main-view.js"></script>
   <script src="/lib/region-editor.js"></script>
+  <script src="/lib/nextgen-ui.js"></script>
 </body>
 </html>

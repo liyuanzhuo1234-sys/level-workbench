@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.0.0] - 2026-12-30
+
+### Major Upgrade — Unified 3D Terrain, Isometric ARPG, Procedural Art/VFX, Real-Time Cutscenes & Standalone Offline Playable HTML Export
+
+- **Unified Freeform 3D Terrain Engine (`lib/core.js`, `lib/procedural-art-vfx.js`, `lib/workbench-3d.js`, `lib/workbench.js`)**:
+  - Added `WorkbenchTerrain` supporting irregular concave polygons, noisy organic edges, Catmull-Rom road/river/cliff splines, continuous FBM elevation profiles, explicit heightfields, free triangle meshes, and multi-layer walkable surfaces (bridges over creekbeds, cave overhangs, subterranean basins).
+  - Unified terrain compilation, ground height sampling (`sampleSurfaceAt`), steep-slope/cliff collision (`buildTerrainColliders`), automatic entity regrounding (`regroundEntitiesOnTerrain`), non-destructive elevation sculpting (`applyTerrainEdit`), 2D SVG terrain/spline preview, 3D vertex-colored meshes, and GLB triangle export (`MapGlbExporter`).
+  - Added 3 seed-parameterized non-rectangular offline archetypes (`forest_valley`, `winding_cave`, `narrative_courtyard`) while preserving all 24 existing architectural briefs and all 5 built-in maps with zero regression.
+- **Decoupled Player Runtime & Diablo-Style Oblique/Isometric ARPG Mode (`lib/workbench-3d.js`, `lib/core.js`)**:
+  - Decoupled player world state (`x`, `z`, `footY`, `yaw`, `hp`, trail, story progress) from active camera projection. Supports seamless live switching between First-Person and Isometric ARPG (`V` key or toolbar) plus Perspective/Orthographic toggle without resetting world or player state.
+  - Added articulated 3D hero proxy (idle/walk/attack slash/dodge roll/hit flash), screen-space WASD + ground/enemy click-to-move/attack, visual-only foreground roof/overhang cutaway (physics/enemy LOS unchanged), and configurable lightweight ARPG combat (melee arc, dodge i-frames, telegraphed enemy attacks, wave spawns, `kill_all`/`boss_phase` triggers).
+- **Declarative Procedural 3D Art & Real-Time VFX (`lib/procedural-art-vfx.js`, `lib/core.js`)**:
+  - Added schema-validated `art[]` (composable primitives, curves/extrusions, instanced route-avoiding scatter, point lights, safe declarative animations, explicit `collision.solid` vs pure decoration) and `vfx[]` (particles/embers/fog/aura, rotating magic circles, ring waves, beam trails, animated combat telegraphs).
+  - Enforced strict no-arbitrary-JS security validation and particle/instance budgets (`ART_BUDGET_LIMITS`) plus a non-destructive pure-whitebox view toggle (`美术/特效`).
+- **Real-Time Cutscene Sequencer, Story Nodes & Planner Review Workflow (`lib/core.js`, `lib/workbench-3d.js`, `lib/nextgen-ui.js`)**:
+  - Added unified multi-track `cutscenes[]` (`camera`, `entity`, `vfx`, `subtitle`, `signal` tracks) with play, pause, timeline scrub, replay, stop, and idempotent skip (`onceOnSkip` prevents duplicate rewards/spawns and guarantees player control restoration).
+  - Added `storyNodes[]` supporting continuous play from start/selected node, single-node preview, live walked trail/distance/time telemetry with configurable `m/s` speed override, and persistent planner review status (`pending` / `approved` / `needs_revision` / `needs_recheck`) + memos with automatic fingerprint-based invalidation (`approved` → `needs_recheck`) when related geometry/events change.
+- **Standalone Offline Playable HTML Exporter (`lib/html-exporter.js`, `main.js`, `sync_manual_bundle.cjs`)**:
+  - Added unified `export_whitebox({ format: 'html' })` and UI `🎮 独立 HTML 试玩版 (.html)` exporting a single self-contained offline HTML file (~1.7 MB, zero external CDN/network dependencies) bundling Three.js r128, `core.js`, `procedural-art-vfx.js`, `workbench-3d.js`, pure-playtest HUD/story drawer/cutscene overlay, and map JSON.
+  - Added explicit `exportCapabilityBoundary` across `html`, `glb`, `unity`, `ue`, and `json` exports so engine-side limits are always stated honestly.
+- **Expanded Knowledge Base & Semantic Routing (`manual/level-design/`, `lib/core.js`, `main.js`)**:
+  - Added 5 original next-gen modules (`genres/isometric-arpg.md`, `craft/natural-terrain.md`, `craft/procedural-3d-art.md`, `craft/realtime-vfx.md`, `craft/interactive-cinematics.md`) grounded in primary industry sources while preserving all 79 verbatim upstream skills and narrow-edit scope isolation.
+  - Retained Three.js r128 UMD vendor for full compatibility with `workbench-3d.js` and single-file offline HTML export; documented the r128 vs r187 reference boundary in `upstream-knowledge-matrix.md` and `craft/procedural-3d-art.md`.
+  - Extended `sync_manual_bundle.cjs` to sync and `--check` 36 manual files plus embedded `WORKBENCH_HTML_RUNTIME` into `main.js` from single source files.
+
 ## [1.6.0] - 2026-12-21
 
 - Adapt offline footprints, entrance courts, gallery connections, lock ordering and projecting balconies to a brief. Expose spatial planning and route samples in co-design.

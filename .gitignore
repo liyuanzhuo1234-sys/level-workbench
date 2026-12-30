@@ -7,5 +7,6 @@ __pycache__/
 *.cindy
 *.zip
 *.unitypackage
+exports/
 .DS_Store
 Thumbs.db

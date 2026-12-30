@@ -26,7 +26,27 @@
       cam: { x: 0, y: 20, z: 40, yaw: 1, pitch: .78, fov: 45 },
       pivot: [0, 0, 0], lastSelected: null,
       fly: { keys: new Set(), level: 3, shift: false, rmb: false, frame: 0, last: 0 },
-      view: 'persp', iso: { size: 60 }, persp: null,
+      view: 'persp', iso: { size: 60 }, persp: null, ortho: null,
+      playCamMode: 'first_person', // 'first_person' | 'isometric_arpg' (continuous state on switch!)
+      showArtVfx: true,            // toggleable procedural art & VFX display without touching map data
+      isoPlay: {
+        pitchDeg: 52, yawDeg: 45, distance: 18, minDistance: 10, maxDistance: 32,
+        projection: 'perspective', fov: 38, orthoSize: 13, followSmooth: 9,
+        occlusionFade: true, roofCutaway: true,
+        curLookX: 0, curLookY: 1, curLookZ: 0, initialized: false,
+      },
+      player: {
+        x: 0, z: 0, footY: 0, yaw: Math.PI, pitch: 0.04, vx: 0, vz: 0,
+        hp: 100, maxHp: 100, attackTimer: 0, attackCooldown: 0,
+        dodgeTimer: 0, dodgeDuration: 0.28, dodgeCooldown: 0, dodgeDirX: 0, dodgeDirZ: 0,
+        invulnTimer: 0, hitFlash: 0, walkedDist: 0, playTimeSec: 0,
+        trail: [], anomalies: [], speedOverride: null, clickTarget: null,
+      },
+      combat: { enabled: false, playerMaxHp: 100, attackDamage: 34, attackRange: 2.9, attackArcDeg: 115, attackCooldown: 0.42, dodgeDistance: 3.4, dodgeDuration: 0.28, dodgeCooldown: 0.85, dodgeInvulnSec: 0.24 },
+      story: { mode: 'continuous', activeNodeId: null, previewNodeId: null, entered: new Set(), completed: new Set() },
+      cutscene: { active: false, paused: false, id: null, data: null, t: 0, duration: 0, camPose: null, subtitle: null, firedSignals: new Set(), playedOnce: new Set(), previewOnly: false, savedPositions: new Map() },
+      playerProxy: null, terrainRuntime: null, artRuntime: null, vfxRuntime: null, roofMeshes: [], trailLine: null, storyMarkers: new Map(),
+      animClock: 0,
       walkState: {
         footY: 0, vy: 0, grounded: true, airborne: false, coyoteTimer: 0, jumpBufferTimer: 0,
         jumpHeld: false, jumpCutApplied: false, doubleJumpUsed: false, physAccum: 0,
@@ -365,7 +385,8 @@
 
     function updateDetailVisibility() {
       const eye = gl.camera.position;
-      const fovScale = Math.tan(DEFAULT_FOV * Math.PI / 360) / Math.tan(gl.camera.fov * Math.PI / 360);
+      const camFov = Number.isFinite(gl.camera?.fov) ? gl.camera.fov : DEFAULT_FOV;
+      const fovScale = Math.tan(DEFAULT_FOV * Math.PI / 360) / Math.tan(camFov * Math.PI / 360);
       for (const chunk of gl.lod.chunks) {
         const { mesh, bounds, distance, ids } = chunk;
         // Hysteresis prevents flashing while moving along a chunk boundary.
@@ -668,6 +689,13 @@
       scene.add(ground);
       gl.pickables = [];
       gl.labels = [];
+      gl.roofMeshes = [];
+      gl.storyMarkers = new Map();
+      gl.terrainRuntime = null;
+      gl.artRuntime = null;
+      if (gl.vfxRuntime) { try { gl.vfxRuntime.dispose(); } catch (_) {} gl.vfxRuntime = null; }
+      gl.playerProxy = null;
+      gl.trailLine = null;
       gl.walls = 0;
       gl.wallTop = 0;
       gl.ghosts = 0;
@@ -1139,7 +1167,12 @@
             mass.updateMatrix();
             objectEdges.push({ geometry: mass.geometry, matrix: mass.matrix });
             pick(mass, object.id, 'object');
-            if (opacity === 1) staticMeshes.push(mass);
+            if (roof) {
+              mass.userData.isRoof = true;
+              gl.roofMeshes.push(mass);
+            } else if (opacity === 1) {
+              staticMeshes.push(mass);
+            }
           }
         }
         addDetailOutlines(THREE, scene, objectEdges, new THREE.LineBasicMaterial({ color: 0x5f5140, transparent: true, opacity: .4 }));
@@ -1434,6 +1467,56 @@
           object.receiveShadow = true;
         });
       }
+      // Freeform 3D Terrain, Procedural Art, Real-Time VFX, Story Node Markers & Articulated Player Proxy
+      const PA = window.WorkbenchProceduralArt;
+      if (PA) {
+        if (data.terrain?.surfaces?.length) {
+          gl.terrainRuntime = PA.buildTerrainSceneObjects(THREE, data, { showArtVfx: gl.showArtVfx });
+          scene.add(gl.terrainRuntime.group);
+          for (const pm of gl.terrainRuntime.pickables) gl.pickables.push(pm);
+          for (const rm of gl.terrainRuntime.roofOrOverhangMeshes) gl.roofMeshes.push(rm);
+        }
+        if (Array.isArray(data.art) && data.art.length) {
+          gl.artRuntime = PA.buildProceduralArt(THREE, data, { showArtVfx: gl.showArtVfx });
+          scene.add(gl.artRuntime.group);
+          for (const pm of gl.artRuntime.pickables) gl.pickables.push(pm);
+        }
+        gl.vfxRuntime = PA.createVfxRuntime(THREE, scene, data, { showArtVfx: gl.showArtVfx });
+        gl.playerProxy = PA.createPlayerProxy(THREE);
+        gl.playerProxy.group.visible = isWalk() && gl.playCamMode === 'isometric_arpg';
+        scene.add(gl.playerProxy.group);
+      }
+
+      // Story / Quest node beacon markers
+      if (Array.isArray(data.storyNodes) && data.storyNodes.length) {
+        for (const node of data.storyNodes) {
+          if (!Array.isArray(node?.position)) continue;
+          const [nx, nz, ny = 0] = node.position;
+          const mGrp = new THREE.Group();
+          const col = node.kind === 'boss' ? 0xff5a5a : (node.kind === 'cutscene' ? 0xc07bff : (node.branch === 'side' ? 0x6cd4ff : 0xf4cf7b));
+          const disc = new THREE.Mesh(
+            new THREE.RingGeometry(0.55, 0.78, 20),
+            new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false })
+          );
+          disc.rotation.x = -Math.PI / 2;
+          disc.position.y = 0.08;
+          const pin = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), new THREE.MeshBasicMaterial({ color: col }));
+          pin.position.y = 2.1;
+          mGrp.add(disc, pin);
+          mGrp.position.set(nx, ny, -nz);
+          mGrp.userData = { id: node.id, type: 'storyNode' };
+          scene.add(mGrp);
+          gl.storyMarkers.set(node.id, mGrp);
+        }
+      }
+
+      // Real walked trajectory 3D ribbon line
+      const trailGeo = new THREE.BufferGeometry();
+      trailGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, -999, 0, 0, -999, 0], 3));
+      gl.trailLine = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xffe07a, transparent: true, opacity: 0.85 }));
+      gl.trailLine.frustumCulled = false;
+      scene.add(gl.trailLine);
+
       scene.updateMatrixWorld(true);
       batchStaticMeshes(THREE, scene, staticMeshes);
       gl.scene = scene;
@@ -1488,6 +1571,9 @@
     }
 
     function walkSpeed() {
+      if (Number.isFinite(gl.player.speedOverride) && gl.player.speedOverride > 0.5) {
+        return gl.fly.shift ? gl.player.speedOverride * 1.4 : gl.player.speedOverride;
+      }
       const pm = activePlayerMetrics();
       let carryMult = 1;
       if (gl.playtest.carriedCrateId) {
@@ -1865,7 +1951,14 @@
         }
       }
 
-      // 4) Room floor plates (respecting stair & ladder floor cutouts!)
+      // 4) Freeform 3D Terrain surfaces (multi-layer bridges, slopes, caves, hills — unified with WorkbenchTerrain!)
+      const T = window.WorkbenchTerrain;
+      let terrainHit = null;
+      if (T && data.terrain?.surfaces?.length) {
+        terrainHit = T.sampleSurfaceAt(data, planX, planZ, curFootY, { stepHeight: Math.max(stepUp, 0.45), allowDrop });
+      }
+
+      // 5) Room floor plates (respecting stair & ladder floor cutouts!)
       let bestClose = null, bestCloseDiff = Infinity;
       let bestBelow = null;
       for (const [fid, fRooms] of roomsByFloor.entries()) {
@@ -1882,11 +1975,21 @@
           bestBelow = y;
         }
       }
+      if (terrainHit && terrainHit.walkable) {
+        const tDiff = Math.abs(terrainHit.y - curFootY);
+        const preferTerrain = (bestClose === null && bestBelow === null) ||
+          (bestClose !== null && tDiff < bestCloseDiff && terrainHit.y >= bestClose - 0.1) ||
+          (bestClose === null && bestBelow !== null && terrainHit.y >= bestBelow - 0.1);
+        if (preferTerrain && (bestSurfY === null || terrainHit.y >= bestSurfY - 0.05)) {
+          return { y: terrainHit.y, stair: null, surfaceId: terrainHit.surfaceId, surfaceKind: terrainHit.surfaceKind, slopeDeg: terrainHit.slopeDeg };
+        }
+      }
       if (bestSurfY !== null && (bestBelow === null || bestSurfY >= bestBelow)) {
         return { y: bestSurfY, stair: null, surfaceId: bestSurfId };
       }
       if (bestClose !== null) return { y: bestClose, stair: null, surfaceId: 'floor' };
       if (allowDrop && bestBelow !== null) return { y: bestBelow, stair: null, surfaceId: 'floor' };
+      if (terrainHit && terrainHit.walkable) return { y: terrainHit.y, stair: null, surfaceId: terrainHit.surfaceId, surfaceKind: terrainHit.surfaceKind };
       return { y: curFootY, stair: null, surfaceId: null };
     }
 
@@ -1964,6 +2067,16 @@
       }
       for (const segment of floorBlockers.get(activeFloorId) || []) segs.push(segment);
 
+      // Terrain cliff / steep slope / cave wall colliders + solid procedural art colliders (unified!)
+      if (window.WorkbenchTerrain && data.terrain?.surfaces?.length) {
+        const tSegs = window.WorkbenchTerrain.buildTerrainColliders(data, footY, { stepHeight: Math.max(stepH, 0.45) });
+        for (const ts of tSegs) segs.push(ts);
+      }
+      if (window.WorkbenchProceduralArt && Array.isArray(data.art) && data.art.length) {
+        const aSegs = window.WorkbenchProceduralArt.collectArtColliders(data, footY);
+        for (const as of aSegs) segs.push(as);
+      }
+
       // Solid blocking static & stateful objects overlapping player's vertical span (using unified runtime state)
       for (const { obj, rt } of staticObjects) {
         if (opts.ignoreCrateId && obj.id === opts.ignoreCrateId) continue;
@@ -2018,7 +2131,7 @@
       const hintEl = $('gl3dHint');
       if (!hintEl || !isWalk() || !state.data) return;
       const pm = activePlayerMetrics();
-      const px = gl.cam.x, pz = -gl.cam.z, py = gl.walkState.footY;
+      const px = gl.cam.x, pz = -gl.cam.z, py = Number.isFinite(gl.walkState.footY) ? gl.walkState.footY : 0;
       const floors = state.data.floors || [];
       let curFloor = floors[0];
       let bestD = Infinity;
@@ -2374,12 +2487,26 @@
         const c = ctx.centerOf(data.rooms[0]);
         spawnX = c[0]; spawnZ = c[1];
         spawnY = elevMap.get(data.rooms[0].floorId) ?? spawnY;
+      } else if (data.terrain?.surfaces?.length) {
+        const s0 = data.terrain.surfaces.find(s => s.walkable !== false) || data.terrain.surfaces[0];
+        if (Array.isArray(s0?.points) && s0.points.length) {
+          const b = G.boxOf(s0.points);
+          spawnX = (b.minX + b.maxX) * 0.5;
+          spawnZ = (b.minZ + b.maxZ) * 0.5;
+        }
       }
       const grounded = groundHeightAt(spawnX, spawnZ, spawnY);
       gl.walkState.footY = grounded.y;
       gl.walkState.activeStairId = grounded.stair ? grounded.stair.id : null;
       Object.assign(gl.cam, { x: spawnX, y: grounded.y + walkEyeOffset(), z: -spawnZ, yaw, pitch: 0.04, fov: 62 });
       gl.pivot = [spawnX, grounded.y + 1.0, -spawnZ];
+      const N = window.WorkbenchNextGen;
+      if (N) {
+        const camCfg = N.normalizeCameraConfig(data.meta);
+        gl.playCamMode = camCfg.defaultPlayMode;
+        Object.assign(gl.isoPlay, camCfg.isometric, { curLookX: spawnX, curLookY: grounded.y + 1.0, curLookZ: -spawnZ, initialized: true });
+      }
+      syncPlayerFromCam();
       initPlaytest(false);
       startPlaytestLoop();
     }
@@ -2481,9 +2608,40 @@
         for (const a of r.actions) if (a.type === 'spawn_npc' && a.targetId) spawnTargets.add(a.targetId);
       }
 
+      const N = window.WorkbenchNextGen;
+      if (N) {
+        gl.combat = N.normalizeCombatConfig(data.meta);
+      }
+      gl.player.maxHp = gl.combat.playerMaxHp || 100;
+      gl.player.hp = gl.player.maxHp;
+      gl.player.attackTimer = 0;
+      gl.player.attackCooldown = 0;
+      gl.player.dodgeTimer = 0;
+      gl.player.dodgeCooldown = 0;
+      gl.player.invulnTimer = 0;
+      gl.player.hitFlash = 0;
+      gl.player.walkedDist = 0;
+      gl.player.playTimeSec = 0;
+      gl.player.trail = [];
+      gl.player.anomalies = [];
+      gl.player.clickTarget = null;
+      gl.story.entered = new Set();
+      gl.story.completed = new Set();
+      gl.story.activeNodeId = (data.storyNodes || [])[0]?.id || null;
+      gl.cutscene.active = false;
+      gl.cutscene.paused = false;
+      gl.cutscene.camPose = null;
+      gl.cutscene.subtitle = null;
+      gl.cutscene.firedSignals = new Set();
+      gl.cutscene.playedOnce = new Set();
+
       for (const enemy of data.enemies || []) {
         if (!Array.isArray(enemy.center)) continue;
-        const elev = elevationOf(enemy.floorId);
+        let elev = Number.isFinite(enemy.elevation) ? enemy.elevation : elevationOf(enemy.floorId);
+        if (window.WorkbenchTerrain && data.terrain?.surfaces?.length && (enemy.surfaceId || !(data.rooms || []).some(r => r.id === enemy.roomId))) {
+          const th = window.WorkbenchTerrain.sampleSurfaceAt(data, enemy.center[0], enemy.center[1], elev, { allowDrop: true });
+          if (th && th.walkable) elev = th.y;
+        }
         const sight = G.resolveEnemySight
           ? G.resolveEnemySight(enemy, stealthRules)
           : { range: Number(enemy.sightRange) || 8.0, angleDeg: Number(enemy.sightAngle) || 65, yaw: ((Number.isFinite(enemy.facing) ? enemy.facing : 0) * Math.PI) / 180, showSightRange: enemy.showSightRange === true };
@@ -2494,7 +2652,16 @@
           id: enemy.id,
           name: enemy.name || enemy.id,
           roomId: enemy.roomId,
+          surfaceId: enemy.surfaceId || null,
           floorId: enemy.floorId,
+          tier: enemy.tier || 'normal',
+          archetype: enemy.archetype || enemy.enemyType || (enemy.tier === 'boss' ? 'boss' : 'melee'),
+          attackDamage: Number(enemy.attackDamage) > 0 ? Number(enemy.attackDamage) : (enemy.tier === 'boss' ? 22 : (enemy.tier === 'elite' ? 16 : 10)),
+          attackRange: Number(enemy.attackRange) > 0 ? Number(enemy.attackRange) : (enemy.enemyType === 'ranged' ? 9.0 : (enemy.tier === 'boss' ? 3.2 : 2.1)),
+          telegraphSec: Number(enemy.telegraphSec) > 0 ? Number(enemy.telegraphSec) : (enemy.tier === 'boss' ? 1.0 : 0.65),
+          aoeRadius: Number(enemy.aoeRadius) > 0 ? Number(enemy.aoeRadius) : (enemy.tier === 'boss' ? 3.6 : 1.9),
+          attackCd: 0,
+          bossPhaseFired: false,
           x: enemy.center[0],
           z: enemy.center[1],
           y: elev,
@@ -3055,6 +3222,61 @@
             }
           } else if (act.type === 'show_message') {
             msgs.push(`📢 ${act.text || rule.name}`);
+          } else if (act.type === 'play_cutscene') {
+            const cid = act.cutsceneId || act.targetId;
+            if (cid) playCutscene(cid, { previewOnly: false });
+          } else if (act.type === 'set_vfx') {
+            if (gl.vfxRuntime && act.targetId) gl.vfxRuntime.setActive(act.targetId, act.active !== false);
+          } else if (act.type === 'set_art_visible') {
+            if (gl.artRuntime && act.targetId) gl.artRuntime.setVisible(act.targetId, act.visible !== false);
+          } else if (act.type === 'complete_node') {
+            const nid = act.nodeId || act.targetId;
+            if (nid) {
+              gl.story.completed.add(nid);
+              window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
+            }
+          } else if (act.type === 'unlock_node') {
+            const nid = act.nodeId || act.targetId;
+            if (nid) {
+              gl.story.activeNodeId = nid;
+              window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
+            }
+          } else if (act.type === 'spawn_wave') {
+            isAlert = true;
+            for (const eid of act.enemyIds || []) {
+              const npc = gl.playtest.npcs.get(eid);
+              if (npc) {
+                npc.hidden = false;
+                npc.alive = true;
+                npc.alerted = true;
+                updateDynamicNpcVisual(npc);
+              }
+            }
+            msgs.push(`⚔ 新波次增援已刷新！`);
+          } else if (act.type === 'damage_area') {
+            if (gl.vfxRuntime && Array.isArray(act.at)) {
+              const [ax, az, ay = gl.walkState.footY] = act.at;
+              gl.vfxRuntime.spawnTelegraph({
+                x: ax, z: az, y: ay, radius: Number(act.radius) || 3.0, duration: Number(act.telegraphSec) || 0.9,
+                onImpact: () => applyDamageToPlayerIfInRange(ax, az, Number(act.radius) || 3.0, Number(act.damage) || 18),
+              });
+            }
+          } else if (act.type === 'set_camera_mode') {
+            if (act.mode === 'first_person' || act.mode === 'isometric_arpg') setPlayCamMode(act.mode);
+          } else if (act.type === 'set_door') {
+            const overrides = ctx.overrides?.() || {};
+            const d = (data.doors || []).find(item => item.id === act.targetId);
+            if (d) {
+              const cur = overrides[d.id] ?? d.initial ?? 'open';
+              const nextSt = act.state === 'toggle' ? (cur === 'open' ? 'closed' : 'open') : (act.state || 'open');
+              ctx.setOverride?.(d.id, nextSt);
+              sync();
+            }
+          } else if (act.type === 'set_object_state') {
+            if (act.targetId && act.state) {
+              ctx.setOverride?.(act.targetId, act.state);
+              sync();
+            }
           }
         }
       }
@@ -4378,13 +4600,631 @@
         }
       }
 
+      // 5. Next-Gen Systems Tick: Cutscene Sequencer, ARPG Combat, Story Nodes, Procedural Art/VFX & Player Proxy
+      gl.animClock += dt;
+      if (gl.artRuntime) {
+        gl.artRuntime.update(dt, gl.animClock);
+        needsDraw = true;
+      }
+      if (gl.vfxRuntime) {
+        gl.vfxRuntime.update(dt);
+        needsDraw = true;
+      }
+      if (gl.cutscene.active) {
+        stepCutscene(dt);
+        needsDraw = true;
+      } else {
+        gl.player.playTimeSec += dt;
+        // Click-to-move steering in Isometric ARPG mode
+        if (gl.playCamMode === 'isometric_arpg' && gl.player.clickTarget && !moveDirWorld && !gl.walkState.climbing && !gl.walkState.ladder) {
+          const ct = gl.player.clickTarget;
+          const dx = ct[0] - gl.cam.x, dz = ct[1] - (-gl.cam.z);
+          const dist = Math.hypot(dx, dz);
+          if (dist < 0.35) {
+            gl.player.clickTarget = null;
+          } else {
+            const spd = walkSpeed() * dt;
+            const step = Math.min(dist, spd);
+            const wx = (dx / dist) * step, wz = -(dz / dist) * step;
+            const preX = gl.cam.x, preZ = -gl.cam.z;
+            stepWalkCapsule(wx, wz);
+            if (Math.hypot(gl.cam.x - preX, (-gl.cam.z) - preZ) < step * 0.15) {
+              gl.player.clickTarget = null; // Blocked by cliff/wall -> stop cleanly
+            } else {
+              gl.cam.yaw = Math.atan2(dz, -dx);
+            }
+            needsDraw = true;
+          }
+        }
+        // Dodge roll dash impulse
+        if (gl.player.dodgeTimer > 0) {
+          const prevT = gl.player.dodgeTimer;
+          gl.player.dodgeTimer = Math.max(0, gl.player.dodgeTimer - dt);
+          const dur = Math.max(0.08, gl.player.dodgeDuration || 0.28);
+          const dashSpd = (gl.combat.dodgeDistance || 3.4) / dur;
+          stepWalkCapsule(gl.player.dodgeDirX * dashSpd * Math.min(dt, prevT), gl.player.dodgeDirZ * dashSpd * Math.min(dt, prevT));
+          needsDraw = true;
+        }
+        if (gl.player.dodgeCooldown > 0) gl.player.dodgeCooldown = Math.max(0, gl.player.dodgeCooldown - dt);
+        if (gl.player.attackTimer > 0) { gl.player.attackTimer = Math.max(0, gl.player.attackTimer - dt); needsDraw = true; }
+        if (gl.player.attackCooldown > 0) gl.player.attackCooldown = Math.max(0, gl.player.attackCooldown - dt);
+        if (gl.player.invulnTimer > 0) gl.player.invulnTimer = Math.max(0, gl.player.invulnTimer - dt);
+        if (gl.player.hitFlash > 0) { gl.player.hitFlash = Math.max(0, gl.player.hitFlash - dt); needsDraw = true; }
+
+        if (moveDirWorld && gl.playCamMode === 'isometric_arpg') {
+          gl.player.clickTarget = null;
+          // Smoothly rotate character facing toward movement direction without rotating the camera!
+          const targetYaw = Math.atan2(-moveDirWorld[1], -moveDirWorld[0]);
+          let diff = targetYaw - gl.cam.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          gl.cam.yaw += diff * Math.min(1, dt * 14);
+        }
+
+        // Record walked distance & trajectory sample
+        const prevPx = gl.player.x, prevPz = gl.player.z;
+        syncPlayerFromCam();
+        const stepDist = Math.hypot(gl.player.x - prevPx, gl.player.z - prevPz);
+        gl.player.vx = dt > 1e-4 ? (gl.player.x - prevPx) / dt : 0;
+        gl.player.vz = dt > 1e-4 ? (gl.player.z - prevPz) / dt : 0;
+        if (stepDist > 0.002 && stepDist < 6) {
+          gl.player.walkedDist += stepDist;
+          const lastPt = gl.player.trail[gl.player.trail.length - 1];
+          if (!lastPt || Math.hypot(gl.player.x - lastPt.x, gl.player.z - lastPt.z) >= 0.45) {
+            gl.player.trail.push({ x: Number(gl.player.x.toFixed(2)), z: Number(gl.player.z.toFixed(2)), y: Number(gl.player.footY.toFixed(2)), t: Number(gl.player.playTimeSec.toFixed(2)) });
+            if (gl.player.trail.length > 600) gl.player.trail.shift();
+            updateTrailMesh();
+          }
+        }
+
+        if (gl.combat.enabled) stepArpgCombat(dt, rules);
+        stepStoryNodes(dt);
+      }
+
+      if (gl.playerProxy) {
+        gl.playerProxy.group.visible = isWalk() && (gl.playCamMode === 'isometric_arpg' || gl.cutscene.active);
+        gl.playerProxy.update(dt, gl.player);
+      }
+
       if (needsDraw) request();
     }
 
+    // === Next-Gen Unified Player / Isometric ARPG / Combat / Story / Cutscene Runtime ===
+    function syncPlayerFromCam() {
+      gl.player.x = gl.cam.x;
+      gl.player.z = -gl.cam.z;
+      gl.player.footY = gl.walkState.footY;
+      gl.player.yaw = gl.cam.yaw;
+      gl.player.pitch = gl.cam.pitch;
+    }
+
+    function updateTrailMesh() {
+      if (!gl.trailLine || gl.player.trail.length < 2) return;
+      const arr = new Float32Array(gl.player.trail.length * 3);
+      for (let i = 0; i < gl.player.trail.length; i++) {
+        const pt = gl.player.trail[i];
+        arr[i * 3] = pt.x;
+        arr[i * 3 + 1] = pt.y + 0.12;
+        arr[i * 3 + 2] = -pt.z;
+      }
+      gl.trailLine.geometry.setAttribute('position', new gl.THREE.Float32BufferAttribute(arr, 3));
+      gl.trailLine.geometry.computeBoundingSphere();
+    }
+
+    function setPlayCamMode(mode) {
+      if (mode !== 'first_person' && mode !== 'isometric_arpg') return;
+      if (gl.playCamMode === mode) return;
+      // Continuous switch: NEVER resets player position, HP, enemies, crates, doors, or story progress!
+      gl.playCamMode = mode;
+      gl.player.clickTarget = null;
+      syncPlayerFromCam();
+      if (mode === 'isometric_arpg') {
+        gl.isoPlay.curLookX = gl.player.x;
+        gl.isoPlay.curLookY = gl.player.footY + 1.0;
+        gl.isoPlay.curLookZ = -gl.player.z;
+        gl.isoPlay.initialized = true;
+      }
+      if (gl.playerProxy) gl.playerProxy.group.visible = isWalk() && (mode === 'isometric_arpg' || gl.cutscene.active);
+      applyIsometricVisualOcclusion();
+      updateWalkHud();
+      request();
+      window.dispatchEvent(new CustomEvent('workbench:playcam-changed', { detail: { playCamMode: mode, projection: gl.isoPlay.projection } }));
+    }
+
+    function setIsoProjection(proj) {
+      if (proj !== 'perspective' && proj !== 'orthographic') return;
+      gl.isoPlay.projection = proj;
+      request();
+      window.dispatchEvent(new CustomEvent('workbench:playcam-changed', { detail: { playCamMode: gl.playCamMode, projection: proj } }));
+    }
+
+    function setShowArtVfx(on) {
+      gl.showArtVfx = Boolean(on);
+      if (gl.scene) {
+        build();
+        request();
+      }
+      window.dispatchEvent(new CustomEvent('workbench:artvfx-changed', { detail: { showArtVfx: gl.showArtVfx } }));
+    }
+
+    // Visual-only roof cutaway & overhang hiding in Isometric ARPG mode (NEVER alters physics or AI!)
+    function applyIsometricVisualOcclusion() {
+      const cutRoofs = isWalk() && gl.playCamMode === 'isometric_arpg' && gl.isoPlay.roofCutaway && !gl.cutscene.active;
+      for (const m of gl.roofMeshes || []) {
+        if (m.userData?.isRoof || m.userData?.isOverhang) {
+          m.visible = !cutRoofs;
+        } else if (m.userData?.isBorderWall) {
+          if (m.material) {
+            m.material.transparent = cutRoofs;
+            m.material.opacity = cutRoofs ? 0.55 : 1.0;
+          }
+        }
+      }
+    }
+
+    function applyDamageToPlayerIfInRange(ax, az, radius, dmg) {
+      if (!isWalk() || gl.cutscene.active) return false;
+      const dist = Math.hypot(gl.player.x - ax, gl.player.z - az);
+      if (dist > radius) return false;
+      if (gl.player.invulnTimer > 0) {
+        showPlaytestBanner('💨 闪避无敌帧成功躲开攻击！', false);
+        return false;
+      }
+      gl.player.hp = Math.max(0, gl.player.hp - dmg);
+      gl.player.hitFlash = 0.25;
+      gl.vfxRuntime?.spawnHitBurst(gl.player.x, gl.player.z, gl.player.footY + 1.0, 0xff453a);
+      if (gl.player.hp <= 0) {
+        gl.player.hp = gl.player.maxHp;
+        gl.player.anomalies.push({ t: Number(gl.player.playTimeSec.toFixed(1)), msg: '玩家生命值归零，已自动回满以便继续验证关卡' });
+        showPlaytestBanner('💀 生命归零（原型模式已自动恢复满血继续试玩）', true);
+      } else {
+        showPlaytestBanner(`🩸 受到 ${dmg} 点伤害 (HP ${gl.player.hp}/${gl.player.maxHp})`, true);
+      }
+      updateWalkHud();
+      return true;
+    }
+
+    function performPlayerAttack() {
+      if (!isWalk() || gl.cutscene.active || gl.player.attackCooldown > 0) return false;
+      gl.player.attackTimer = 0.26;
+      gl.player.attackCooldown = gl.combat.attackCooldown || 0.42;
+      const range = gl.combat.attackRange || 3.0;
+      const dmg = gl.combat.attackDamage || 36;
+      const halfArcRad = ((gl.combat.attackArcDeg || 120) * 0.5) * Math.PI / 180;
+      if (gl.playCamMode === 'isometric_arpg') {
+        let bestNpc = null, bestDist = range + 0.55;
+        for (const npc of gl.playtest.npcs.values()) {
+          if (!npc.alive || npc.hidden) continue;
+          const d = Math.hypot(npc.x - gl.player.x, npc.z - gl.player.z);
+          if (d <= bestDist && Math.abs(npc.y - gl.player.footY) <= 2.2) { bestDist = d; bestNpc = npc; }
+        }
+        if (bestNpc && bestDist > 0.1) {
+          gl.player.yaw = Math.atan2(bestNpc.z - gl.player.z, -(bestNpc.x - gl.player.x));
+          gl.cam.yaw = gl.player.yaw;
+        }
+      }
+      const aimYaw = gl.playCamMode === 'isometric_arpg' ? gl.player.yaw : gl.cam.yaw;
+      const fwdX = -Math.cos(aimYaw), fwdZ = Math.sin(aimYaw);
+      let hits = 0;
+      const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
+      for (const npc of gl.playtest.npcs.values()) {
+        if (!npc.alive || npc.hidden) continue;
+        const dx = npc.x - gl.player.x, dz = npc.z - gl.player.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > range + 0.55 || Math.abs(npc.y - gl.player.footY) > 2.2) continue;
+        if (dist > 0.35) {
+          const dot = (dx * fwdX + dz * fwdZ) / dist;
+          if (Math.acos(Math.max(-1, Math.min(1, dot))) > halfArcRad) continue;
+        }
+        hits += 1;
+        npc.alerted = true;
+        npc.hp = Math.max(0, npc.hp - dmg);
+        gl.vfxRuntime?.spawnHitBurst(npc.x, npc.z, npc.y + 1.0, 0xffe08a);
+        if (npc.hp <= 0) {
+          npc.alive = false;
+          npc.movePath = null;
+          updateDynamicNpcVisual(npc);
+          gl.playtest.activated.add(npc.id);
+          showPlaytestBanner(`⚔ 击败 ${npc.name}！`, false);
+          for (const r of rules) {
+            if (r.triggerType === 'kill' && (r.from || []).includes(npc.id)) checkRuleConditionAndFire(r);
+            if (r.triggerType === 'clear_room' && ((r.from || []).includes(npc.roomId) || (r.from || []).includes(npc.surfaceId))) checkRuleConditionAndFire(r);
+            if (r.triggerType === 'kill_all' && (r.from || []).includes(npc.id)) {
+              const allDead = (r.from || []).every(id => { const n = gl.playtest.npcs.get(id); return !n || !n.alive; });
+              if (allDead) executeRuleNow(r);
+            }
+          }
+        } else {
+          // Check boss_phase trigger
+          const hpPct = (npc.hp / Math.max(1, npc.maxHp)) * 100;
+          for (const r of rules) {
+            if (r.triggerType === 'boss_phase' && (r.from || []).includes(npc.id) && !gl.playtest.firedRules.has(r.id)) {
+              const thresh = Number(r.triggerConfig?.hpPercent) || 50;
+              if (hpPct <= thresh) {
+                gl.playtest.firedRules.add(r.id);
+                executeRuleNow(r);
+              }
+            }
+          }
+        }
+      }
+      if (hits > 0) updateWalkHud();
+      request();
+      return hits > 0;
+    }
+
+    function performPlayerDodge() {
+      if (!isWalk() || gl.cutscene.active || gl.player.dodgeCooldown > 0 || gl.player.dodgeTimer > 0) return false;
+      const moveDir = walkKeyboardMoveDirWorld();
+      const dx = moveDir ? moveDir[0] : -Math.cos(gl.cam.yaw);
+      const dz = moveDir ? moveDir[1] : -Math.sin(gl.cam.yaw);
+      const len = Math.hypot(dx, dz) || 1;
+      gl.player.dodgeDirX = dx / len;
+      gl.player.dodgeDirZ = dz / len;
+      gl.player.dodgeDuration = gl.combat.dodgeDuration || 0.28;
+      gl.player.dodgeTimer = gl.player.dodgeDuration;
+      gl.player.dodgeCooldown = gl.combat.dodgeCooldown || 0.85;
+      gl.player.invulnTimer = gl.combat.dodgeInvulnSec || 0.24;
+      gl.player.clickTarget = null;
+      request();
+      return true;
+    }
+
+    function stepArpgCombat(dt, rules) {
+      const px = gl.player.x, pz = gl.player.z, py = gl.player.footY;
+      for (const npc of gl.playtest.npcs.values()) {
+        if (!npc.alive || npc.hidden) continue;
+        if (npc.attackCd > 0) npc.attackCd = Math.max(0, npc.attackCd - dt);
+        const dx = px - npc.x, dz = pz - npc.z;
+        const dist = Math.hypot(dx, dz);
+        if (!npc.alerted && dist <= Math.max(8.5, npc.sightRange || 8.5) && Math.abs(npc.y - py) <= 3.5) {
+          npc.alerted = true;
+        }
+        if (!npc.alerted) continue;
+        npc.yaw = Math.atan2(dz, dx);
+        const atkRange = npc.attackRange || 2.1;
+        if (dist > atkRange * 0.92 && dist < 24) {
+          // Move toward player along terrain / floor surface
+          const step = Math.min(dist - atkRange * 0.85, (npc.speed || 3.0) * dt);
+          if (step > 0.01) {
+            const nx = npc.x + (dx / dist) * step;
+            const nz = npc.z + (dz / dist) * step;
+            const g = groundHeightAt(nx, nz, npc.y);
+            if (g.surfaceId) {
+              npc.x = nx; npc.z = nz; npc.y = g.y;
+              updateDynamicNpcVisual(npc);
+            }
+          }
+        } else if (dist <= atkRange + 0.5 && npc.attackCd <= 0) {
+          npc.attackCd = npc.tier === 'boss' ? 2.4 : (npc.archetype === 'ranged' ? 2.1 : 1.7);
+          const tx = npc.archetype === 'ranged' ? px : (npc.x + (dx / (dist || 1)) * Math.min(dist, atkRange));
+          const tz = npc.archetype === 'ranged' ? pz : (npc.z + (dz / (dist || 1)) * Math.min(dist, atkRange));
+          const rad = npc.aoeRadius || (npc.archetype === 'ranged' ? 1.5 : 1.8);
+          const dmg = npc.attackDamage || 12;
+          if (gl.vfxRuntime) {
+            gl.vfxRuntime.spawnTelegraph({
+              x: tx, z: tz, y: py, radius: rad, duration: npc.telegraphSec || 0.7,
+              color: npc.tier === 'boss' ? 0xff2d55 : 0xff5e3a,
+              onImpact: () => {
+                if (npc.alive) applyDamageToPlayerIfInRange(tx, tz, rad, dmg);
+              },
+            });
+          } else {
+            applyDamageToPlayerIfInRange(tx, tz, rad, dmg);
+          }
+        }
+      }
+      void rules;
+    }
+
+    // === Procedural Real-Time Cutscene Sequencer ===
+    function executeCutsceneActions(actions) {
+      if (!Array.isArray(actions) || !actions.length) return;
+      executeRuleNow({ id: `cs_sig_${gl.cutscene.id}`, name: gl.cutscene.data?.name || '演出事件', triggerType: 'cutscene', actions }, { revert: false });
+    }
+
+    function playCutscene(cutsceneId, { previewOnly = false, force = false } = {}) {
+      const cs = (state.data?.cutscenes || []).find(c => c.id === cutsceneId);
+      if (!cs) return false;
+      if (!previewOnly && !force && cs.once !== false && gl.cutscene.playedOnce.has(cutsceneId)) return false;
+      stopAutoWalk();
+      gl.player.clickTarget = null;
+      gl.cutscene.active = true;
+      gl.cutscene.paused = false;
+      gl.cutscene.id = cutsceneId;
+      gl.cutscene.data = cs;
+      gl.cutscene.t = 0;
+      gl.cutscene.duration = Number(cs.duration) || 4.0;
+      gl.cutscene.firedSignals = new Set();
+      gl.cutscene.previewOnly = Boolean(previewOnly);
+      if (!previewOnly && cs.once !== false) gl.cutscene.playedOnce.add(cutsceneId);
+      if (!isWalk()) {
+        // Allow previewing cutscene directly inside 3D view!
+        gl.cutscene.prevView = gl.view;
+      }
+      applyCutsceneFrame(0, 0, true);
+      window.dispatchEvent(new CustomEvent('workbench:cutscene-state', { detail: getCutsceneState() }));
+      request();
+      return true;
+    }
+
+    function applyCutsceneFrame(prevT, nextT, includeZero = false) {
+      const N = window.WorkbenchNextGen;
+      const cs = gl.cutscene.data;
+      if (!N || !cs) return;
+      const ev = N.evaluateCutsceneAt(cs, nextT);
+      gl.cutscene.camPose = ev.camera || null;
+      gl.cutscene.subtitle = ev.subtitle || null;
+      for (const tr of ev.transforms || []) {
+        if (tr.targetId === 'player' && Array.isArray(tr.pos)) {
+          gl.player.x = tr.pos[0]; gl.player.z = tr.pos[1];
+          if (Number.isFinite(tr.pos[2])) gl.player.footY = tr.pos[2];
+          if (Number.isFinite(tr.rotY)) gl.player.yaw = tr.rotY;
+        } else if (gl.artRuntime?.itemsById?.has(tr.targetId) && Array.isArray(tr.pos)) {
+          const obj = gl.artRuntime.itemsById.get(tr.targetId);
+          obj.position.set(tr.pos[0], tr.pos[2] ?? obj.position.y, -tr.pos[1]);
+          if (Number.isFinite(tr.rotY)) obj.rotation.y = tr.rotY;
+          if (Array.isArray(tr.scale)) obj.scale.set(tr.scale[0] || 1, tr.scale[1] || 1, tr.scale[2] || 1);
+        } else if (gl.playtest.npcs.has(tr.targetId) && Array.isArray(tr.pos)) {
+          const npc = gl.playtest.npcs.get(tr.targetId);
+          npc.x = tr.pos[0]; npc.z = tr.pos[1];
+          if (Number.isFinite(tr.pos[2])) npc.y = tr.pos[2];
+          if (Number.isFinite(tr.rotY)) npc.yaw = tr.rotY;
+          updateDynamicNpcVisual(npc);
+        }
+      }
+      for (const vs of ev.vfxStates || []) {
+        gl.vfxRuntime?.setActive(vs.targetId, vs.active);
+      }
+      for (const lt of ev.lights || []) {
+        const lEntry = gl.artRuntime?.lights?.find(x => x.id === lt.targetId);
+        if (lEntry && Number.isFinite(lt.intensity)) lEntry.baseIntensity = lt.intensity;
+      }
+      if (!gl.cutscene.previewOnly) {
+        const sigs = N.collectCutsceneSignals(cs, prevT, nextT, gl.cutscene.firedSignals, { includeZero });
+        for (const s of sigs) {
+          gl.cutscene.firedSignals.add(s.trackIndex);
+          executeCutsceneActions(s.actions);
+        }
+      }
+    }
+
+    function finishCutscene({ skipped = false } = {}) {
+      if (!gl.cutscene.active) return;
+      const N = window.WorkbenchNextGen;
+      const cs = gl.cutscene.data;
+      const cid = gl.cutscene.id;
+      const previewOnly = gl.cutscene.previewOnly;
+      if (skipped && !previewOnly && N && cs) {
+        const pending = N.collectCutsceneSignals(cs, gl.cutscene.t, cs.duration, gl.cutscene.firedSignals, { isSkip: true });
+        for (const s of pending) {
+          gl.cutscene.firedSignals.add(s.trackIndex);
+          executeCutsceneActions(s.actions);
+        }
+      }
+      gl.cutscene.active = false;
+      gl.cutscene.paused = false;
+      gl.cutscene.camPose = null;
+      gl.cutscene.subtitle = null;
+      applyIsometricVisualOcclusion();
+      if (!previewOnly && cid) {
+        const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
+        for (const r of rules) {
+          if (r.triggerType === 'cutscene_end' && (r.from || []).includes(cid)) executeRuleNow(r);
+        }
+      }
+      window.dispatchEvent(new CustomEvent('workbench:cutscene-state', { detail: getCutsceneState() }));
+      request();
+    }
+
+    function stepCutscene(dt) {
+      if (!gl.cutscene.active || gl.cutscene.paused) return;
+      const prevT = gl.cutscene.t;
+      const nextT = Math.min(gl.cutscene.duration, prevT + dt);
+      gl.cutscene.t = nextT;
+      applyCutsceneFrame(prevT, nextT, false);
+      window.dispatchEvent(new CustomEvent('workbench:cutscene-tick', { detail: getCutsceneState() }));
+      if (nextT >= gl.cutscene.duration) finishCutscene({ skipped: false });
+    }
+
+    function pauseCutscene() { if (gl.cutscene.active) { gl.cutscene.paused = true; window.dispatchEvent(new CustomEvent('workbench:cutscene-state', { detail: getCutsceneState() })); } }
+    function resumeCutscene() { if (gl.cutscene.active) { gl.cutscene.paused = false; window.dispatchEvent(new CustomEvent('workbench:cutscene-state', { detail: getCutsceneState() })); } }
+    function seekCutscene(t) {
+      if (!gl.cutscene.active) return;
+      const clamped = Math.max(0, Math.min(gl.cutscene.duration, Number(t) || 0));
+      gl.cutscene.t = clamped;
+      applyCutsceneFrame(clamped, clamped, false);
+      request();
+      window.dispatchEvent(new CustomEvent('workbench:cutscene-tick', { detail: getCutsceneState() }));
+    }
+    function skipCutscene() {
+      if (!gl.cutscene.active) return false;
+      if (gl.cutscene.data?.skippable === false && !gl.cutscene.previewOnly) return false;
+      finishCutscene({ skipped: true });
+      return true;
+    }
+    function stopCutscene() {
+      if (!gl.cutscene.active) return;
+      gl.cutscene.active = false;
+      gl.cutscene.paused = false;
+      gl.cutscene.camPose = null;
+      gl.cutscene.subtitle = null;
+      applyIsometricVisualOcclusion();
+      window.dispatchEvent(new CustomEvent('workbench:cutscene-state', { detail: getCutsceneState() }));
+      request();
+    }
+    function getCutsceneState() {
+      return {
+        active: gl.cutscene.active,
+        paused: gl.cutscene.paused,
+        id: gl.cutscene.id,
+        name: gl.cutscene.data?.name || '',
+        t: Number((gl.cutscene.t || 0).toFixed(2)),
+        duration: Number((gl.cutscene.duration || 0).toFixed(2)),
+        skippable: gl.cutscene.data?.skippable !== false,
+        previewOnly: gl.cutscene.previewOnly,
+        subtitle: gl.cutscene.subtitle,
+      };
+    }
+
+    // === Story / Quest Flow Runtime (Continuous vs Single-Node Preview) ===
+    function getStorySnapshot() {
+      return {
+        mode: gl.story.mode,
+        activeNodeId: gl.story.activeNodeId,
+        previewNodeId: gl.story.previewNodeId,
+        entered: [...gl.story.entered],
+        completed: [...gl.story.completed],
+        walkedDist: Number(gl.player.walkedDist.toFixed(1)),
+        playTimeSec: Number(gl.player.playTimeSec.toFixed(1)),
+        hp: gl.player.hp,
+        maxHp: gl.player.maxHp,
+        anomalies: gl.player.anomalies.slice(-10),
+        trailCount: gl.player.trail.length,
+      };
+    }
+
+    function teleportToStoryNode(nodeId, mode = 'continuous') {
+      const nodes = state.data?.storyNodes || [];
+      const node = nodes.find(n => n.id === nodeId) || nodes[0];
+      if (!node || !Array.isArray(node.position)) return false;
+      if (state.mode !== '3d') ctx.setMode?.('3d');
+      if (!isWalk()) setView('walk');
+      resetPlaytest(true);
+      gl.story.mode = mode;
+      gl.story.activeNodeId = node.id;
+      gl.story.previewNodeId = mode === 'single' ? node.id : null;
+      // Mark prerequisite nodes completed so starting mid-story stays valid and never deadlocks!
+      const idx = nodes.findIndex(n => n.id === node.id);
+      for (let i = 0; i < idx; i++) {
+        gl.story.entered.add(nodes[i].id);
+        gl.story.completed.add(nodes[i].id);
+      }
+      const [nx, nz, ny = 0] = node.position;
+      const g = groundHeightAt(nx, nz, ny);
+      gl.walkState.footY = g.y;
+      gl.cam.x = nx; gl.cam.z = -nz; gl.cam.y = g.y + walkEyeOffset();
+      gl.pivot = [nx, g.y + 1.0, -nz];
+      gl.isoPlay.curLookX = nx; gl.isoPlay.curLookY = g.y + 1.0; gl.isoPlay.curLookZ = -nz;
+      syncPlayerFromCam();
+      showPlaytestBanner(`${mode === 'single' ? '🎯 单节点预览' : '▶ 连续体验'}：${node.title || node.id}`, false);
+      window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
+      request();
+      return true;
+    }
+
+    function startStoryFromStart() {
+      const first = (state.data?.storyNodes || [])[0];
+      if (first) return teleportToStoryNode(first.id, 'continuous');
+      if (!isWalk()) setView('walk');
+      resetPlaytest(false);
+      return true;
+    }
+    function startStoryFromNode(nodeId) { return teleportToStoryNode(nodeId, 'continuous'); }
+    function previewStoryNode(nodeId) { return teleportToStoryNode(nodeId, 'single'); }
+
+    function stepStoryNodes(dt) {
+      const nodes = state.data?.storyNodes || [];
+      if (!nodes.length) return;
+      let changed = false;
+      for (const node of nodes) {
+        if (!Array.isArray(node.position)) continue;
+        if (gl.story.mode === 'single' && node.id !== gl.story.previewNodeId) continue;
+        const prereqsOk = (node.prereqs || []).every(p => gl.story.completed.has(p));
+        if (!prereqsOk && node.linearLock) continue;
+        const dist = Math.hypot(gl.player.x - node.position[0], gl.player.z - node.position[1]);
+        const rad = Number(node.triggerRadius) || 4.5;
+        if (!gl.story.entered.has(node.id) && dist <= rad) {
+          gl.story.entered.add(node.id);
+          gl.story.activeNodeId = node.id;
+          changed = true;
+          showPlaytestBanner(`📍 任务节点 ${node.step || ''}: ${node.title || node.id}`, false);
+          if (Array.isArray(node.onEnterActions) && node.onEnterActions.length) executeCutsceneActions(node.onEnterActions);
+          const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
+          for (const r of rules) if (r.triggerType === 'node_enter' && (r.from || []).includes(node.id)) executeRuleNow(r);
+        }
+        if (gl.story.entered.has(node.id) && !gl.story.completed.has(node.id)) {
+          const objs = Array.isArray(node.objectives) && node.objectives.length ? node.objectives : [{ type: 'enter_zone' }];
+          const allDone = objs.every(o => {
+            if (o.type === 'enter_zone') return gl.story.entered.has(node.id);
+            if (o.type === 'kill_enemies') return (o.targetIds || []).every(eid => { const n = gl.playtest.npcs.get(eid); return !n || !n.alive; });
+            if (o.type === 'activate_trigger') return gl.playtest.activated.has(o.targetId);
+            if (o.type === 'complete_cutscene') return gl.cutscene.playedOnce.has(o.cutsceneId || node.cutsceneId) && !gl.cutscene.active;
+            return true;
+          });
+          if (allDone) {
+            gl.story.completed.add(node.id);
+            changed = true;
+            showPlaytestBanner(`✓ 完成节点：${node.title || node.id}`, false);
+            if (Array.isArray(node.onCompleteActions) && node.onCompleteActions.length) executeCutsceneActions(node.onCompleteActions);
+            const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
+            for (const r of rules) if (r.triggerType === 'node_complete' && (r.from || []).includes(node.id)) executeRuleNow(r);
+          }
+        }
+        const mk = gl.storyMarkers.get(node.id);
+        if (mk) {
+          mk.children[1].rotation.y += dt * 1.6;
+          mk.visible = !gl.story.completed.has(node.id);
+        }
+      }
+      if (changed) window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
+    }
+
+    function handleIsometricGroundClick(clientX, clientY) {
+      if (!isWalk() || gl.playCamMode !== 'isometric_arpg' || gl.cutscene.active || !gl.camera) return false;
+      const rc = makeRaycaster(clientX, clientY);
+      if (!rc) return false;
+      // 1. Check enemy click -> face & attack if in range, or walk into range
+      const enemyMeshes = [...gl.dyn.enemies.values()].filter(m => m.visible);
+      if (enemyMeshes.length) {
+        const eHits = rc.intersectObjects(enemyMeshes, true);
+        if (eHits.length) {
+          const eid = eHits[0].object.userData?.id || eHits[0].object.parent?.userData?.id;
+          const npc = gl.playtest.npcs.get(eid);
+          if (npc && npc.alive && !npc.hidden) {
+            const dx = npc.x - gl.player.x, dz = npc.z - gl.player.z;
+            gl.cam.yaw = Math.atan2(dz, -dx);
+            if (Math.hypot(dx, dz) <= (gl.combat.attackRange || 3.0) + 0.6) {
+              performPlayerAttack();
+            } else {
+              gl.player.clickTarget = [npc.x, npc.z];
+            }
+            return true;
+          }
+        }
+      }
+      // 2. Raycast against terrain + floor pickables to select actual reachable 3D surface!
+      const hits = rc.intersectObjects(gl.pickables, true);
+      for (const h of hits) {
+        const ud = h.object.userData || {};
+        if (ud.isRoof || ud.isOverhang || ud.inspectionOverlay) continue;
+        const tx = h.point.x, tz = -h.point.z;
+        const g = groundHeightAt(tx, tz, h.point.y);
+        if (g.surfaceId) {
+          gl.player.clickTarget = [tx, tz];
+          gl.vfxRuntime?.spawnHitBurst(tx, tz, g.y + 0.08, 0x6ce8ff);
+          return true;
+        }
+      }
+      // Fallback: intersect current player horizontal plane
+      const fallback = raycastFloorPlane(clientX, clientY, gl.walkState.footY);
+      if (fallback) {
+        const g = groundHeightAt(fallback[0], fallback[1], gl.walkState.footY);
+        if (g.surfaceId) {
+          gl.player.clickTarget = [fallback[0], fallback[1]];
+          return true;
+        }
+      }
+      return false;
+    }
+
     function walkKeyboardMoveDirWorld() {
-      if (!isWalk() || !gl.fly.keys.size) return null;
-      const horizFwd = [-Math.cos(gl.cam.yaw), 0, -Math.sin(gl.cam.yaw)];
-      const right = rightOf(gl.cam.yaw);
+      if (!isWalk() || !gl.fly.keys.size || gl.cutscene.active) return null;
+      const moveYaw = gl.playCamMode === 'isometric_arpg'
+        ? ((gl.isoPlay.yawDeg || 45) * Math.PI / 180)
+        : gl.cam.yaw;
+      const horizFwd = [-Math.cos(moveYaw), 0, -Math.sin(moveYaw)];
+      const right = rightOf(moveYaw);
       let mx = 0, mz = 0;
       if (gl.fly.keys.has('forward')) { mx += horizFwd[0]; mz += horizFwd[2]; }
       if (gl.fly.keys.has('back')) { mx -= horizFwd[0]; mz -= horizFwd[2]; }
@@ -4440,6 +5280,72 @@
     }
 
     function applyCamera() {
+      if (gl.cutscene.active && gl.cutscene.camPose && Array.isArray(gl.cutscene.camPose.pos)) {
+        const cp = gl.cutscene.camPose;
+        const p = cp.pos;
+        const la = Array.isArray(cp.lookAt) ? cp.lookAt : [gl.player.x, gl.player.z, gl.player.footY + 1.2];
+        gl.camera = gl.persp;
+        gl.persp.position.set(p[0], p[2] ?? 4, -p[1]);
+        gl.persp.lookAt(la[0], la[2] ?? 1.2, -la[1]);
+        const targetFov = Number.isFinite(cp.fov) ? cp.fov : 40;
+        if (gl.persp.fov !== targetFov) {
+          gl.persp.fov = targetFov;
+          gl.persp.updateProjectionMatrix();
+        }
+        gl.camera.updateMatrixWorld();
+        return;
+      }
+
+      if (isWalk() && gl.playCamMode === 'isometric_arpg') {
+        const iso = gl.isoPlay;
+        const tx = gl.cam.x, ty = gl.walkState.footY + 1.0, tz = gl.cam.z;
+        if (!iso.initialized) {
+          iso.curLookX = tx; iso.curLookY = ty; iso.curLookZ = tz; iso.initialized = true;
+        } else {
+          const alpha = Math.min(1, 0.16 * (iso.followSmooth || 9) / 9);
+          iso.curLookX += (tx - iso.curLookX) * alpha;
+          iso.curLookY += (ty - iso.curLookY) * alpha;
+          iso.curLookZ += (tz - iso.curLookZ) * alpha;
+        }
+        const pitchRad = ((iso.pitchDeg || 52) * Math.PI) / 180;
+        const yawRad = ((iso.yawDeg || 45) * Math.PI) / 180;
+        const dist = Math.max(iso.minDistance || 8, Math.min(iso.maxDistance || 40, iso.distance || 18));
+        const fwd = forwardOf(yawRad, pitchRad);
+        const cx = iso.curLookX - fwd[0] * dist;
+        const cy = iso.curLookY - fwd[1] * dist;
+        const cz = iso.curLookZ - fwd[2] * dist;
+
+        if (iso.projection === 'orthographic' && gl.THREE) {
+          const host = $('gl3d');
+          const aspect = (host?.clientWidth || 1) / Math.max(1, host?.clientHeight || 1);
+          const halfH = iso.orthoSize || 13;
+          const halfW = halfH * aspect;
+          if (!gl.ortho) {
+            gl.ortho = new gl.THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, -80, 260);
+          } else {
+            gl.ortho.left = -halfW; gl.ortho.right = halfW;
+            gl.ortho.top = halfH; gl.ortho.bottom = -halfH;
+            gl.ortho.updateProjectionMatrix();
+          }
+          gl.camera = gl.ortho;
+          gl.ortho.position.set(cx, cy, cz);
+          gl.ortho.lookAt(iso.curLookX, iso.curLookY, iso.curLookZ);
+        } else {
+          gl.camera = gl.persp;
+          gl.persp.position.set(cx, cy, cz);
+          gl.persp.lookAt(iso.curLookX, iso.curLookY, iso.curLookZ);
+          const isoFov = iso.fov || 38;
+          if (gl.persp.fov !== isoFov) {
+            gl.persp.fov = isoFov;
+            gl.persp.updateProjectionMatrix();
+          }
+        }
+        applyIsometricVisualOcclusion();
+        gl.camera.updateMatrixWorld();
+        return;
+      }
+
+      applyIsometricVisualOcclusion();
       const forward = forwardOf(gl.cam.yaw, gl.cam.pitch);
       gl.camera = gl.persp;
       gl.persp.position.set(gl.cam.x, gl.cam.y, gl.cam.z);
@@ -4544,7 +5450,8 @@
         // Reject labels behind the camera before they can block labels in view.
         if (screen.z < -1 || screen.z >= 1) return null;
         const distance = Math.max(.1, gl.camera.position.distanceTo(sprite.position));
-        const scale = distance * .03 * gl.camera.fov / DEFAULT_FOV;
+        const camFov = Number.isFinite(gl.camera?.fov) ? gl.camera.fov : DEFAULT_FOV;
+        const scale = distance * .03 * camFov / DEFAULT_FOV;
         const h = scale * pixelsPerUnit / distance;
         const box = { x: (screen.x + 1) / 2 * width, y: (1 - screen.y) / 2 * height, w: h * sprite.userData.aspect / 2, h: h / 2 };
         if (box.x + box.w < 0 || box.x - box.w > width || box.y + box.h < 0 || box.y - box.h > height) return null;
@@ -5106,11 +6013,13 @@
       syncTools();
       if (view === 'walk' || leavingWalk || isoChange) sync();
       if (view === 'walk') startPlaytestLoop();
-      const params = new URLSearchParams(location.hash.replace(/^#/, ''));
-      if (view === 'iso') params.set('cam', 'iso');
-      else if (view === 'walk') params.set('cam', 'walk');
-      else params.delete('cam');
-      history.replaceState(null, '', `${location.pathname}${location.search}#${params}`);
+      try {
+        const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+        if (view === 'iso') params.set('cam', 'iso');
+        else if (view === 'walk') params.set('cam', 'walk');
+        else params.delete('cam');
+        history.replaceState(null, '', `${location.pathname}${location.search}#${params}`);
+      } catch (_) {}
       request();
       window.dispatchEvent(new CustomEvent('workbench:mode-changed', { detail: { mode: state.mode, view: gl.view } }));
     }
@@ -5440,7 +6349,12 @@
         }
         setRightButton(!!(event.buttons & 2));
         gl.drag.mode = dragMode(event) || gl.drag.mode;
-        if (gl.drag.mode === 'walk') { if (isWalk()) look(dx, dy); else walk(dx, dy); }
+        if (isWalk() && gl.playCamMode === 'isometric_arpg') {
+          if (gl.drag.mode === 'look' || gl.drag.mode === 'orbit') {
+            gl.isoPlay.yawDeg = (gl.isoPlay.yawDeg + dx * 0.25) % 360;
+            gl.isoPlay.pitchDeg = Math.max(28, Math.min(76, gl.isoPlay.pitchDeg + dy * 0.2));
+          }
+        } else if (gl.drag.mode === 'walk') { if (isWalk()) look(dx, dy); else walk(dx, dy); }
         else if (gl.drag.mode === 'look') look(dx, dy);
         else if (gl.drag.mode === 'pan') pan(dx, dy);
         else if (gl.drag.mode === 'orbit') orbit(dx, dy);
@@ -5463,7 +6377,9 @@
           return;
         }
         if (click) {
-          if (!isWalk() && state.tool === 'place' && state.placeKind) {
+          if (isWalk() && gl.playCamMode === 'isometric_arpg') {
+            handleIsometricGroundClick(event.clientX, event.clientY);
+          } else if (!isWalk() && state.tool === 'place' && state.placeKind) {
             const hit = raycastEditPoint(event.clientX, event.clientY);
             if (hit) {
               const created = ctx.placeEntityAt?.(state.placeKind, hit.pt, { floorId: hit.floorId });
@@ -5509,6 +6425,13 @@
           showFlySpeed();
           return;
         }
+        if (isWalk() && gl.playCamMode === 'isometric_arpg') {
+          const dir = event.deltaY > 0 ? 1 : -1;
+          gl.isoPlay.distance = Math.max(gl.isoPlay.minDistance || 8, Math.min(gl.isoPlay.maxDistance || 40, (gl.isoPlay.distance || 18) + dir * 1.6));
+          gl.isoPlay.orthoSize = Math.max(6, Math.min(30, (gl.isoPlay.orthoSize || 13) + dir * 1.1));
+          request();
+          return;
+        }
         // Otherwise move straight along the view, bigger steps when far from the pivot.
         const step = Math.max(.5, Math.min(40, pivotDistance() * .12)) * (event.deltaY < 0 ? 1 : -1);
         moveEye(forwardOf(gl.cam.yaw, gl.cam.pitch), step);
@@ -5533,7 +6456,27 @@
             tryWalkClimb();
             return;
           }
+          if (event.code === 'KeyV') {
+            event.preventDefault();
+            setPlayCamMode(gl.playCamMode === 'isometric_arpg' ? 'first_person' : 'isometric_arpg');
+            return;
+          }
+          if (event.code === 'KeyJ') {
+            event.preventDefault();
+            performPlayerAttack();
+            return;
+          }
+          if (event.code === 'KeyK') {
+            event.preventDefault();
+            performPlayerDodge();
+            return;
+          }
           if (event.code === 'Space') {
+            if (gl.cutscene.active) {
+              event.preventDefault();
+              skipCutscene();
+              return;
+            }
             if (gl.walkState.ladder) {
               event.preventDefault();
               dismountLadder();
@@ -5544,7 +6487,15 @@
             if (pm.jump.enabled) {
               event.preventDefault();
               if (!event.repeat) triggerWalkJump();
+            } else if (gl.combat.enabled) {
+              event.preventDefault();
+              if (!event.repeat) performPlayerDodge();
             }
+            return;
+          }
+          if (event.key === 'Escape' && gl.cutscene.active) {
+            event.preventDefault();
+            skipCutscene();
             return;
           }
           if (event.key === 'Escape' && gl.walkState.ladder) {
@@ -5609,27 +6560,32 @@
       if (tray2d) tray2d.inert = want3d;
       if (tray3d) tray3d.inert = !want3d;
       for (const [id, active] of [['view2dBtn', !want3d], ['view3dBtn', want3d]]) {
-        $(id).classList.toggle('active', active);
-        $(id).setAttribute('aria-pressed', String(active));
+        const el = $(id);
+        if (el) {
+          el.classList.toggle('active', active);
+          el.setAttribute('aria-pressed', String(active));
+        }
       }
-      const params = new URLSearchParams(location.hash.replace(/^#/, ''));
-      if (want3d) params.set('view', '3d'); else params.delete('view');
-      history.replaceState(null, '', `${location.pathname}${location.search}#${params}`);
+      try {
+        const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+        if (want3d) params.set('view', '3d'); else params.delete('view');
+        history.replaceState(null, '', `${location.pathname}${location.search}#${params}`);
+      } catch (_) {}
       if (!want3d) {
         resetResolution();
         stopFlying();
         stopPlaytestLoop();
         hidePlaytestHud();
-        $('gl3dMini').hidden = true;
-        $('gl3dHint').hidden = true;
-        $('gl3d').hidden = true;
-        $('map').hidden = false;
-        ctx.applyView();
-        $('live').textContent = '已切换到 2D 平面';
+        if ($('gl3dMini')) $('gl3dMini').hidden = true;
+        if ($('gl3dHint')) $('gl3dHint').hidden = true;
+        if ($('gl3d')) $('gl3d').hidden = true;
+        if ($('map')) $('map').hidden = false;
+        ctx.applyView?.();
+        if ($('live')) $('live').textContent = '已切换到 2D 平面';
         window.dispatchEvent(new CustomEvent('workbench:mode-changed', { detail: { mode: '2d', view: gl.view } }));
         return;
       }
-      $('zoomLabel').textContent = '';
+      if ($('zoomLabel')) $('zoomLabel').textContent = '';
       try {
         if (!gl.renderer) {
           gl.THREE = await loadThree();
@@ -5664,7 +6620,7 @@
         if (state.mode !== '3d') return;
         $('gl3d').hidden = false;
         gl.error = '';
-        ctx.renderMapMeta();
+        ctx.renderMapMeta?.();
         sync();
         syncTools();
         if (gl.frame) {
@@ -5672,17 +6628,17 @@
           gl.frame = 0;
         }
         draw();
-        $('map').hidden = true;
-        $('gl3dHint').hidden = !state.data;
-        $('live').textContent = '已切换到 3D 块面';
+        if ($('map')) $('map').hidden = true;
+        if ($('gl3dHint')) $('gl3dHint').hidden = !state.data;
+        if ($('live')) $('live').textContent = '已切换到 3D 块面';
         if (isWalk()) startPlaytestLoop();
         window.dispatchEvent(new CustomEvent('workbench:mode-changed', { detail: { mode: '3d', view: gl.view } }));
       } catch (error) {
         gl.error = String(error?.message || error);
         console.warn('[workbench 3D]', error);
         $('gl3d').innerHTML = '';
-        ctx.toast(`3D 不可用：${gl.error}；已回到 2D`);
-        setMode('2d');
+        ctx.toast?.(`3D 不可用：${gl.error}；已回到 2D`);
+        if ($('map')) setMode('2d');
       }
     }
 
@@ -5861,7 +6817,10 @@
           };
         },
         teleportWalk(x, z, footY) {
-          gl.walkState.footY = footY;
+          const hintY = Number.isFinite(footY) ? footY : (Number.isFinite(gl.walkState.footY) ? gl.walkState.footY : 0);
+          const g = groundHeightAt(x, z, hintY, null, { allowDrop: true });
+          const resolvedY = Number.isFinite(g?.y) ? g.y : hintY;
+          gl.walkState.footY = resolvedY;
           gl.walkState.vy = 0;
           gl.walkState.grounded = true;
           gl.walkState.airborne = false;
@@ -5873,8 +6832,11 @@
           gl.walkState.lastJump = null;
           gl.cam.x = x;
           gl.cam.z = -z;
-          gl.cam.y = footY + walkEyeOffset();
-          gl.pivot = [x, footY + 1.0, -z];
+          gl.cam.y = resolvedY + walkEyeOffset();
+          gl.player.x = x;
+          gl.player.z = z;
+          gl.player.footY = resolvedY;
+          gl.pivot = [x, resolvedY + 1.0, -z];
           updateWalkHud();
           request();
         },
@@ -5885,7 +6847,32 @@
           request();
         },
         get walkFootY() { return gl.walkState.footY; },
+        get view() { return gl.view; },
+        setView,
+        resetPlaytest,
         get walkNavActive() { return Boolean(gl.walkState.navPath); },
+        get playCamMode() { return gl.playCamMode; },
+        get showArtVfx() { return gl.showArtVfx; },
+        get isoPlay() { return { ...gl.isoPlay }; },
+        get playerState() { return { ...gl.player, trail: gl.player.trail.slice() }; },
+        setPlayCamMode,
+        setIsoProjection,
+        setShowArtVfx,
+        setSpeedOverride(v) { gl.player.speedOverride = (Number.isFinite(Number(v)) && Number(v) > 0.5) ? Number(v) : null; },
+        performPlayerAttack,
+        performPlayerDodge,
+        playCutscene,
+        pauseCutscene,
+        resumeCutscene,
+        seekCutscene,
+        skipCutscene,
+        stopCutscene,
+        getCutsceneState,
+        startStoryFromStart,
+        startStoryFromNode,
+        previewStoryNode,
+        getStorySnapshot,
+        handleIsometricGroundClick,
         get sightCones() {
           return [...gl.dyn.cones.entries()].map(([id, c]) => ({
             id,

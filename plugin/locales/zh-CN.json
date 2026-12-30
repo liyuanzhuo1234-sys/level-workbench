@@ -1,7 +1,7 @@
 {
   "name": "白盒图台",
-  "description": "结合建筑空间与动线生成白盒，框选局部预览修改，支持 3D 试玩、可达性分析和 Unity、UE、GLB 导出。",
-  "whenToUse": "需要规划 Design Intent、按需调用 79 项游戏开发知识、共创/局部修补/校验/评审 AI_MAP_SPEC v1 关卡、在 3D 中试玩压板/推搬箱子/攀爬/跳跃、分析动态可达性或导出 Unity/UE/GLB 白盒时找我。",
+  "description": "AI 驱动的三维关卡、自由地形、第一人称与斜俯视 ARPG 玩法、程序化美术特效与实时过场演出原型工作台，支持导出独立离线 HTML 试玩版及 Unity/UE/GLB。",
+  "whenToUse": "需要规划 Design Intent、调用游戏开发与自然地形/斜俯视 ARPG/程序化美术/特效/过场演出知识、共创与局部修补关卡、在 3D 第一人称或斜俯视角中试玩战斗/机关/演出、审核任务节点，或导出独立离线 HTML 试玩版及 Unity/UE/GLB 时找我。",
   "mainView": { "title": "白盒图台" },
   "taskView": { "title": "关卡画布" },
   "tools": {
@@ -151,13 +151,15 @@
       }
     },
     "export_whitebox": {
-      "description": "导出 unity/ue/glb（仅静态几何）/json，支持写入工作区与插件作品库、可选弹出系统另存为对话框（promptSaveAs）并强制硬约束门禁。",
+      "description": "导出独立离线 HTML 试玩版（html）或 unity/ue/glb（静态几何与地形网格）/json，支持写入工作区与作品库、系统另存为对话框并强制硬约束门禁。",
       "parameters": {
         "/properties/key": { "title": "地图标识", "description": "待导出地图 key。" },
-        "/properties/format": { "title": "导出格式", "description": "unity / glb / ue / json。" },
+        "/properties/format": { "title": "导出格式", "description": "html（独立离线试玩版）/ unity / glb / ue / json。" },
         "/properties/workdirPath": { "title": "工作区相对路径", "description": "可选：直接写入当前工作目录的安全相对路径。" },
         "/properties/promptSaveAs": { "title": "弹出系统另存为对话框", "description": "通过 Cindy 作品库弹出原生系统保存对话框由用户自选保存目录（默认 false）。" },
         "/properties/includeEnemies": { "title": "包含敌人占位", "description": "GLB 导出是否含敌人胶囊体（默认 true）。" },
+        "/properties/includeDebugTools": { "title": "附加调试面板", "description": "独立 HTML 试玩版默认展开调试遥测（默认 false）。" },
+        "/properties/includeReviewMemos": { "title": "包含内部审核备注", "description": "独立 HTML 试玩版是否保留内部审核备注（默认 false）。" },
         "/properties/allowUnresolvedHardConstraints": { "title": "用户确认强制导出", "description": "仅在向用户展示未解决硬约束并获明确同意后传 true。" }
       }
     }

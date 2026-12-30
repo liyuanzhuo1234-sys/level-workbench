@@ -124,3 +124,20 @@
 | 77 | `itch-publish` | `workflows` | 1 | 0 | `design_guidance_verbatim` | `b99896e6da57e110` |
 | 78 | `prototype-fast` | `workflows` | 0 | 0 | `design_guidance_verbatim` | `7ec735cb0d87631e` |
 | 79 | `steam-publish` | `workflows` | 1 | 1 | `design_guidance_verbatim` | `f66aa9261d5e152b` |
+
+## 3. Level Workbench v2.0.0 Next-Gen Local Modules & Three.js r128 Compatibility Boundary
+
+In v2.0.0, five original local knowledge modules were added under `manual/level-design/` (distinct from the 79 verbatim upstream skills above, which remain untouched):
+
+| Local Module | Domain | Primary Runtime / Spec Integration | Cross-Routed Upstream Skills |
+| --- | --- | --- | --- |
+| `genres/isometric-arpg.md` | Diablo-style oblique/isometric ARPG level & encounter design | `meta.camera`, `meta.combat`, `enemies[]`, `events[]`, `workbench-3d.js` isometric follow/cutaway/click-to-move | `camera-systems`, `game-feel`, `game-ai`, `level-design` |
+| `craft/natural-terrain.md` | Freeform 3D terrain, continuous elevation, multi-layer bridges/caves | `terrain.surfaces[]`, `terrain.splines[]`, `WorkbenchTerrain` in `core.js` | `procedural-gen`, `level-design` |
+| `craft/procedural-3d-art.md` | Declarative procedural 3D props, instanced scatter, lights & pure-whitebox toggle | `art[]`, `WorkbenchProceduralArt` in `procedural-art-vfx.js`, `ART_BUDGET_LIMITS` | `create-game-assets`, `threejs-scene-setup`, `threejs-materials-lighting`, `performance-optimization` |
+| `craft/realtime-vfx.md` | Declarative particles, magic circles, telegraphs, trails, fog & auras | `vfx[]`, `createVfxRuntime` in `procedural-art-vfx.js`, `set_vfx` event action | `shader-programming`, `game-feel`, `threejs-materials-lighting`, `performance-optimization` |
+| `craft/interactive-cinematics.md` | Multi-track real-time cutscenes, story flow nodes & planner review | `cutscenes[]`, `storyNodes[]`, `WorkbenchNextGen` sequencer & idempotent skip | `camera-systems`, `game-feel`, `narrative-design` |
+
+### Three.js r128 vs Upstream r187 Reference Boundary
+- **Runtime Vendor**: Level Workbench bundles `vendor/three.min.js` (**Three.js r128**, UMD global `THREE`).
+- **Why r128 Is Retained**: r128 natively supports every v2.0.0 feature (`BufferGeometry`, `InstancedMesh`, `ExtrudeGeometry`, `TubeGeometry`, `LatheGeometry`, `CatmullRomCurve3`, `OrthographicCamera`, `CanvasTexture`, `PointsMaterial`, `ShaderMaterial`, `PointLight`) while allowing zero-bundler, single-file offline standalone HTML export (`export_whitebox({ format: 'html' })`).
+- **Compatibility Rule**: Upstream `threejs-*` skills reference newer ESM-only r187 APIs (such as `outputColorSpace = SRGBColorSpace`, `WebGPURenderer`, `CapsuleGeometry`, `three/addons/...`). Never paste r187-only imports or classes into runtime code; translate to r128 equivalents (`BufferGeometry`, `CylinderGeometry` + `SphereGeometry`, `outputEncoding`, UMD `THREE.*`).
