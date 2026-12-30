@@ -3535,16 +3535,17 @@
     const modeBtn = $('paceModeBtn');
     const zh = (document.documentElement.lang || 'zh-CN').startsWith('zh');
     if (modeBtn) {
-      modeBtn.textContent = isStage ? (zh ? '查看：空间曲线' : 'View: Spatial') : (zh ? '查看：波次节奏' : 'View: Waves');
+      modeBtn.textContent = isStage ? (zh ? '当前：波次节奏' : 'View: Stages') : (zh ? '当前：空间曲线' : 'View: Spatial');
+      modeBtn.title = isStage ? (zh ? '点击切换为空间压力曲线（仅开局敌人）' : 'Switch to spatial pressure (initial enemies)') : (zh ? '点击切换为波次/阶段节奏（含 Boss 阶段）' : 'Switch to stage/wave rhythm (incl. boss phases)');
       modeBtn.classList.toggle('active', isStage);
       modeBtn.setAttribute('aria-pressed', String(isStage));
     }
     $('pacingSummary').textContent = isStage
       ? (zh ? `阶段 ${m.stages.length} · 新增刷怪段 ${m.stagePacing.waveCount} · 峰值 ${peakV.toFixed(2)}（${m.stages[sp.i]?.label || ''}）· 预测` : `Stages ${m.stages.length} · Spawn waves ${m.stagePacing.waveCount} · Peak ${peakV.toFixed(2)} (predicted)`)
-      : (zh ? `主线 ${m.L.toFixed(0)} m · 初始敌 ${m.mainCount}+${m.optionalCount}${m.waveEnemyCount ? `（待刷 ${m.waveEnemyCount}）` : ''} · 峰值 ${peakV.toFixed(2)}@${sp.s.toFixed(0)}m${state.pacingOcclusion ? ' · 遮挡修正' : ' · 直距'}` : `Main ${m.L.toFixed(0)} m · Initial ${m.mainCount}+${m.optionalCount} · Peak ${peakV.toFixed(2)} @ ${sp.s.toFixed(0)}m (predicted)`);
+      : (zh ? `主线 ${m.L.toFixed(0)} m · 初始敌 ${m.mainCount}+${m.optionalCount}${m.waveEnemyCount ? ` · 未含剧情刷出 ${m.waveEnemyCount} 个` : ''} · 峰值 ${peakV.toFixed(2)}@${sp.s.toFixed(0)}m${state.pacingOcclusion ? ' · 遮挡修正' : ' · 直距'}` : `Main ${m.L.toFixed(0)} m · Initial ${m.mainCount}+${m.optionalCount}${m.waveEnemyCount ? ` (excl. ${m.waveEnemyCount} unspawned)` : ''} · Peak ${peakV.toFixed(2)} @ ${sp.s.toFixed(0)}m`);
     $('pacingNote').textContent = isStage
       ? (zh ? '预测分析（非试玩日志）：按刷怪/增援/Boss 阶段触发器、过场动作与剧情节点的因果关系排序；未刷出的敌人不计入开局，同点连刷多波在横轴依次展开。悬停查看该阶段，点击定位到地图。' : 'Predicted analysis (not playtest telemetry): stages ordered by causal spawn/kill/boss-phase triggers and story nodes; unspawned enemies are excluded from opening pressure. Hover to inspect, click to locate.')
-      : (zh ? `预测分析（非试玩日志）：沿主线真实地面与层级（含坡面、桥面、室内地面）计算开局已部署敌人的三维压力${state.pacingOcclusion ? '，统一遮挡（房间墙、地形岩壁、独立墙体、实心物件）' : ''}。未刷新波次不叠加进开局。悬停定位，点击查看位置。` : `Predicted analysis (not playtest telemetry): opening pressure along real route ground/layers with unified occlusion. Unspawned waves are excluded from opening.`);
+      : (zh ? `预测分析（非试玩日志）：仅含开局已部署敌人（${m.waveEnemyCount ? `未计剧情刷出的 Boss/增援 ${m.waveEnemyCount} 个，想看 Boss 起伏请点上方「当前：空间曲线」切到波次节奏` : '无隐藏待刷增援'}）。悬停定位，点击查看位置。` : `Predicted (not playtest log): opening enemies only${m.waveEnemyCount ? ` — ${m.waveEnemyCount} hidden spawns excluded; click above for stage/wave curve` : ''}.`);
     const W = 1000, H = 150, padL = 42, padR = 12, padT = 18, padB = 22;
     const pw = W - padL - padR, ph = H - padT - padB;
     const pmax = peakV * 1.16 || 1;
@@ -3568,7 +3569,22 @@
     svg += `<circle cx="${peakX.toFixed(1)}" cy="${peakY.toFixed(1)}" r="3.2" fill="#a34f40"/>`;
     svg += `<text class="wb-pace-peak" x="${Math.min(W - 120, peakX + 7).toFixed(1)}" y="${Math.max(12, peakY - 6).toFixed(1)}" font-size="10" fill="#a34f40">峰值 ${peakV.toFixed(2)}${isStage ? '' : ` @ ${(sp.s || 0).toFixed(0)}m`}</text>`;
     svg += `<line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" class="wb-pace-axis"/>`;
-    svg += `<text x="${padL}" y="${H - 6}" font-size="10" class="wb-pace-tick">${isStage ? '开局' : '0'}</text><text x="${W - padR}" y="${H - 6}" text-anchor="end" font-size="10" class="wb-pace-tick">${isStage ? `阶段 ${curve.samples.length - 1}` : `${m.L.toFixed(0)} m`}</text>`;
+    if (isStage) {
+      const shortLabel = (label, kind, idx) => {
+        if (idx === 0 || kind === 'opening') return zh ? '开局' : 'Open';
+        if (kind === 'resolution') return zh ? '收尾' : 'End';
+        if (kind === 'boss' && m.stages[idx]?.waveCount > 0 && zh) return '首领登场';
+        const s = String(label || '').replace(/[（(].*?[)）]/g, '');
+        const seg = s.includes('·') ? s.split('·').pop().trim() : s.trim();
+        return seg.length > 4 && !seg.includes('预警') ? seg.slice(0, 4) : seg;
+      };
+      for (const st of m.stages) {
+        const tx = X(st.index).toFixed(1);
+        svg += `<text x="${tx}" y="${H - 5}" text-anchor="middle" font-size="8.5" class="wb-pace-tick">${esc(shortLabel(st.label, st.kind, st.index))}</text>`;
+      }
+    } else {
+      svg += `<text x="${padL}" y="${H - 6}" font-size="10" class="wb-pace-tick">0</text><text x="${W - padR}" y="${H - 6}" text-anchor="end" font-size="10" class="wb-pace-tick">${m.L.toFixed(0)} m</text>`;
+    }
     svg += `<g id="paceHover" pointer-events="none"></g><rect class="wb-pace-hit" x="${padL}" y="0" width="${pw}" height="${H}" fill="transparent"/>`;
     $('pacingChart').innerHTML = svg;
     state.pacing = { m, curve, mode, X, Y, padL, pw, W, H, padT, padB, aggro: pacing.aggro || 8, profile: routeProfile(data) };
