@@ -286,6 +286,87 @@ async function main() {
   assert(mTagCurve.stages.some(st => st.kind === 'narrative'), 'narrative micro-beats participate in stages');
   assert(mTagCurve.emotionNodes.every(en => en.tag && Number.isFinite(en.t) && en.tStart <= en.t && en.t <= en.tEnd), 'all emotionNodes carry tag and valid time span');
 
+  // ---------- 4.8 Bug Regressions: touching surfaces heat, bridge isolation, causal initial-enemy prereqs, optional branch, fixed heat scale ----------
+  // (1A) Two touching terrain patches both layer 0; only second patch has an enemy
+  const twoPatchMap = {
+    terrain: { surfaces: [
+      { id: 'A', kind: 'ground', walkable: true, solid: true, layer: 0, points: [[-20, -10, 0], [0, -10, 0], [0, 10, 0], [-20, 10, 0]] },
+      { id: 'B', kind: 'ground', walkable: true, solid: true, layer: 0, points: [[0, -10, 0], [20, -10, 0], [20, 10, 0], [0, 10, 0]] },
+    ] },
+    floors: [{ id: 'F0', elevation: 0 }],
+    routes: [{ id: 'main', kind: 'main', points: [[-15, 0], [15, 0]] }],
+    enemies: [{ id: 'eB', name: 'B怪', center: [12, 0], elevation: 0, surfaceId: 'B', tier: 'normal' }],
+  };
+  const hTwo = VP.computeHeat(twoPatchMap, {});
+  const hSample = (h, x, z) => {
+    const i = Math.round((x - h.bounds.minX) / h.cell - 0.5), j = Math.round((h.bounds.maxZ - z) / h.cell - 0.5);
+    return h.values[j * h.nx + i];
+  };
+  assert(hTwo && hTwo.max > 0.5, 'two touching patches: heat not zero when only second patch has enemy');
+  assert(hSample(hTwo, 12, 0) > 1.5 && hSample(hTwo, -4, 0) > 0.15, 'heat present on second patch and spreads by path onto touching first patch');
+
+  // (1B) Elevated bridge (layer 1) over ground (layer 0): enemy under bridge never heats bridge-only field
+  const bridgeMap = {
+    terrain: { surfaces: [
+      { id: 'ground', kind: 'ground', walkable: true, solid: true, layer: 0, points: [[-15, -15, 0], [15, -15, 0], [15, 15, 0], [-15, 15, 0]] },
+      { id: 'bridge', kind: 'bridge', walkable: true, solid: true, layer: 1, points: [[-4, -12, 6], [4, -12, 6], [4, 12, 6], [-4, 12, 6]] },
+    ] },
+    floors: [{ id: 'F0', elevation: 0 }],
+    routes: [{ id: 'main', kind: 'main', points: [[-12, 0], [12, 0]] }],
+    enemies: [{ id: 'eUnder', name: '桥下敌人', center: [0, 2], elevation: 0, surfaceId: 'ground', tier: 'normal' }],
+  };
+  const hBrUnder = VP.computeHeat(bridgeMap, { surfaceIds: ['bridge'] });
+  assert(!hBrUnder || Array.from(hBrUnder.values).every(v => v <= 0.01), 'bridge-only heat has zero contribution from under-bridge enemy');
+  bridgeMap.enemies.push({ id: 'eOn', name: '桥上敌人', center: [0, 4], elevation: 6, surfaceId: 'bridge', tier: 'normal' });
+  const hBrOn = VP.computeHeat(bridgeMap, { surfaceIds: ['bridge'] });
+  assert(hBrOn.max > 1.5, 'bridge enemy heats bridge surface');
+
+  // (2) Spawn causal order with INITIAL enemy group as kill_all prerequisite, wave 2 near entrance
+  const causalMap = {
+    meta: { units: 'm', player: { walkSpeed: 4.2, interactionRange: 2.4 }, bounds: { minX: -20, maxX: 20, minZ: -10, maxZ: 120 } },
+    floors: [{ id: 'F0', elevation: 0, height: 4 }],
+    rooms: [{ id: 'r1', name: '长厅', status: 'planned', floorId: 'F0', points: [[-10, -10], [10, -10], [10, 110], [-10, 110]] }],
+    routes: [{ id: 'main', kind: 'main', points: [[0, -5], [0, 100]] }],
+    enemies: [
+      { id: 'init1', name: '远处首波A', center: [0, 80], elevation: 0, roomId: 'r1', tier: 'normal', branch: 'main', hp: 60 },
+      { id: 'init2', name: '远处首波B', center: [2, 82], elevation: 0, roomId: 'r1', tier: 'normal', branch: 'main', hp: 60 },
+      { id: 'w2a', name: '二波', center: [0, 10], elevation: 0, roomId: 'r1', tier: 'normal', branch: 'main', hp: 50, initialHidden: true },
+      { id: 'w3a', name: '三波', center: [0, 14], elevation: 0, roomId: 'r1', tier: 'normal', branch: 'main', hp: 50, initialHidden: true },
+    ],
+    events: [
+      { id: 'ev_w2', name: '第二波刷怪', triggerType: 'kill_all', from: ['init1', 'init2'], actions: [{ type: 'spawn_wave', enemyIds: ['w2a'] }] },
+      { id: 'ev_w3', name: '第三波刷怪', triggerType: 'clear_room', from: ['w2a'], actions: [{ type: 'spawn_wave', enemyIds: ['w3a'] }] },
+    ],
+    storyNodes: [
+      { id: 'sn_w1', title: '第一场远处战斗', kind: 'combat', step: 1, position: [0, 80, 0], objectives: [{ type: 'kill_enemies', targetIds: ['init1', 'init2'] }] },
+      { id: 'sn_w2', title: '入口第二波', kind: 'combat', step: 2, position: [0, 10, 0], prereqs: ['sn_w1'], objectives: [{ type: 'kill_enemies', targetIds: ['w2a'] }] },
+    ],
+  };
+  const mCaus = VP.compute({ data: causalMap });
+  const t1 = mCaus.stages.find(s => (s.enemyIds || []).includes('init1')).tStart;
+  const t2 = mCaus.stages.find(s => (s.enemyIds || []).includes('w2a')).tStart;
+  const t3 = mCaus.stages.find(s => (s.enemyIds || []).includes('w3a')).tStart;
+  assert(t1 < t2 && t2 < t3, `initial-enemy kill_all prereq order t1(${t1}) < t2(${t2}) < t3(${t3})`);
+  const idx1 = mCaus.stages.findIndex(s => (s.enemyIds || []).includes('init1'));
+  const idx2 = mCaus.stages.findIndex(s => (s.enemyIds || []).includes('w2a'));
+  assert(idx1 < idx2, 'stages array causal order wave1 before wave2 despite wave2 closer to entrance');
+
+  // (3) Optional branch enemy 90m off main route never adds a main curve fight
+  const optMap = clone(causalMap);
+  optMap.enemies.push({ id: 'opt1', name: '支线怪', center: [90, 20], elevation: 0, tier: 'normal', branch: 'optional', hp: 200 });
+  optMap.routes.push({ id: 'optR', kind: 'optional', points: [[90, 5], [90, 35]] });
+  optMap.enemies.push({ id: 'opt2', name: '支线未标怪', center: [92, 24], elevation: 0, tier: 'normal', hp: 150 });
+  const mOpt = VP.compute({ data: optMap });
+  assert(!mOpt.stages.some(s => (s.enemyIds || []).includes('opt1') || (s.enemyIds || []).includes('opt2')), 'optional branch enemies excluded from main curve stages');
+  assert((mOpt.excludedOptionalCount || 0) >= 2, 'excludedOptionalCount reports skipped optional enemies');
+  assert(mOpt.stages.some(s => (s.enemyIds || []).includes('init1')), 'main-line enemies still included');
+
+  // Wave-specific heat sets (explicit enemyIds and stageId both supported)
+  const hSt1 = VP.computeHeat(causalMap, { enemyIds: mCaus.stages[idx1].enemyIds });
+  const hSt2ById = VP.computeHeat(causalMap, { stageId: mCaus.stages[idx2].id });
+  assert(hSample(hSt1, 0, 80) > 1.5 && hSample(hSt1, 0, 10) < 0.3, 'wave 1 heat field peaks at wave 1 position');
+  assert(hSample(hSt2ById, 0, 10) > 1.5 && hSample(hSt2ById, 0, 80) < 0.3, 'stageId-selected heat field peaks at wave 2 position');
+
   // ---------- 5. Agent validate_and_analyze consistency & playtestTrace input ----------
   const dataStore = new Map();
   const cindy = {
@@ -471,6 +552,33 @@ async function main() {
     // Reverse: click curve badge syncs bottom strip active pill
     await page.locator('#pacingChart .wb-pace-node-badge[data-node-id="node_scarf_clue"]').click();
     assert.equal(await page.evaluate(() => document.querySelector('#ngStoryStrip .ng-pill.active')?.dataset?.nodeId), 'node_scarf_clue', 'curve badge click syncs bottom pill');
+
+    // Heatmap fixed 0-10 scale + wave dropdown updates enemy set on rendered heat overlay
+    await page.evaluate(mapData => window.__workbench.loadMap('heat_wave_test', mapData), clone(causalMap));
+    await page.waitForTimeout(150);
+    const hasHeatLayerBtn = await page.locator('[data-layer="heat"]').count();
+    if (hasHeatLayerBtn) {
+      const heatOn0 = await page.evaluate(() => !!window.__workbench.state.layers.heat);
+      if (!heatOn0) await page.click('[data-layer="heat"]');
+      await page.selectOption('#heatWaveSelect', 'opening');
+      await page.waitForTimeout(100);
+      const openHeatHref = await page.evaluate(() => document.querySelector('#map image.wb-heat')?.getAttribute('href') || '');
+      assert(openHeatHref.startsWith('data:image/png'), 'heat overlay renders for opening enemies');
+      const legendFixed = await page.locator('#legend').textContent();
+      assert(legendFixed.includes('固定'), `heat legend states fixed 0-10 scale: ${legendFixed}`);
+      // Select specific stage via dropdown
+      const st2Value = await page.evaluate(() => {
+        const m = window.__workbench.state.pacing.m;
+        const st = m.stages.find(x => (x.enemyIds || []).includes('w2a'));
+        return st ? 'stage:' + st.id : null;
+      });
+      assert(st2Value, 'wave 2 present in heatWaveSelect options');
+      await page.selectOption('#heatWaveSelect', st2Value);
+      await page.waitForTimeout(100);
+      const w2HeatHref = await page.evaluate(() => document.querySelector('#map image.wb-heat')?.getAttribute('href') || '');
+      assert(w2HeatHref.startsWith('data:image/png') && w2HeatHref !== openHeatHref, 'heat overlay changes when selecting a different wave');
+      await page.selectOption('#heatWaveSelect', 'follow');
+    }
 
     assert.deepEqual(errors, [], `no page errors: ${errors.join('; ')}`);
     console.log('pacing-unified (time-domain Booth + measured telemetry + influence map + fun-curve) PASSED', JSON.stringify({ computeMs, L: Number(m.L.toFixed(1)), peak: Number(m.peak.v.toFixed(2)), health: m.healthScore, measuredSamples: traceInfo.n }));

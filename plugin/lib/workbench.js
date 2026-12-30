@@ -3425,7 +3425,7 @@
     if (state.layers.issues && state.validation && [...state.validation.errors, ...state.validation.warnings].some(item => item.id)) html += '<span><i class="dot" style="background:#fff6df;border:1px solid #8a611f"></i>问题</span>';
     if (state.layers.clearance && playerRadius() > 0) html += `<span><i style="background:#a34f4033;height:6px"></i>通行宽度 ${num(playerRadius() * 2)}m</span>`;
     if (state.layers.exits) html += '<span title="沿可走区域、只穿过门的步行距离；灰色 = 走不到任何出口"><i class="wb-dist-swatch"></i>撤离距离 近→远</span><span><i class="dot" style="background:#8c8c8c"></i>到不了出口</span>';
-    if (state.layers.heat) html += '<span title="Dijkstra 空间影响场：沿可行走层传播并受墙体阻隔、跨层不串，0–10 强度场"><i class="wb-heat-swatch"></i>压力热力 低→高</span>';
+    if (state.layers.heat) html += `<span title="Dijkstra 空间影响场（固定 0–10 色标，颜色深浅不随当前最大热度自动拉伸）"><i class="wb-heat-swatch"></i>压力热力 ${HEAT_LEGEND_BAR}0→10 固定</span>`;
     $('legend').innerHTML = html;
   }
 
@@ -3542,6 +3542,7 @@
     if (!nm) return false;
     state.pacePinnedNodeId = nm.nodeId;
     renderPacing();
+    if (state.layers.heat && (state.heatWaveKey || 'follow') === 'follow') refreshHeatLayerNow();
 
     if (centerMap && state.mode !== '3d' && state.view) {
       const mx = nm.x, my = -nm.z;
@@ -3736,6 +3737,7 @@
     svg += `</g><g id="paceHover" pointer-events="none"></g>`;
     $('pacingChart').innerHTML = svg;
     state.pacing = { m, curve: m, measured, mode, nodeMarkers: m.nodeMarkers || [], X, Y, padL, pw, W, H, padT, padB, xSpan, aggro: pacing.aggro || 8, profile: routeProfile(data) };
+    renderHeatWaveSelect(m);
     state.paceCursor = null;
     if (pinnedNode) applyPaceNodeCursor(pinnedNode);
   }
@@ -3745,29 +3747,91 @@
      covering walkable rooms AND walkable terrain surfaces (slopes, caves, bridges) with
      layer separation. Supports optional per-surface selection for 3D draped layers. */
   const HEAT_STOPS = [[255, 236, 160], [244, 170, 70], [214, 84, 52], [128, 28, 46]];
+  const HEAT_LEGEND_BAR = '<span style="display:inline-block;width:46px;height:8px;border-radius:2px;vertical-align:middle;margin:0 4px;background:linear-gradient(90deg,rgb(255,236,160),rgb(244,170,70),rgb(214,84,52),rgb(128,28,46))"></span>';
   const heatCache = new Map();
+
+  // Resolve which enemy set feeds the pressure heatmap based on heatWaveSelect + pinned/selected node.
+  function resolveHeatEnemySet(m) {
+    const data = state.data;
+    if (!data || !m) return {};
+    const mode = state.heatWaveKey || 'follow';
+    if (mode === 'opening') return {};
+    if (mode === 'all') return { enemyIds: (data.enemies || []).map(e => e.id) };
+    const findStage = id => (m.stages || []).find(st => st.id === id);
+    if (mode.startsWith('stage:')) {
+      const st = findStage(mode.slice(6));
+      if (st) return { enemyIds: st.enemyIds || [] };
+      return {};
+    }
+    // 'follow': follow pinned story node (bottom strip click / curve badge) or selected entity on map
+    const focusId = state.pacePinnedNodeId || state.selected || null;
+    if (focusId) {
+      const nm = (m.nodeMarkers || []).find(x => x.nodeId === focusId || x.tag === focusId);
+      if (nm?.beatId) {
+        const st = findStage(nm.beatId);
+        if (st && (st.enemyIds || []).length) return { enemyIds: st.enemyIds };
+      }
+    }
+    return {}; // fallback: default opening deployed enemy set
+  }
+
+  function renderHeatWaveSelect(m) {
+    const sel = $('heatWaveSelect');
+    if (!sel || !m) return;
+    const zh = (document.documentElement.lang || 'zh-CN').startsWith('zh');
+    if (!state.heatWaveKey) state.heatWaveKey = 'follow';
+    const short = label => String(label || '').replace(/[（(].*?[)）]/g, '').split('·').pop().trim().slice(0, 7);
+    const opts = [
+      { v: 'follow', l: zh ? '热力：跟随选中节点' : 'Heat: follow selection' },
+      { v: 'opening', l: zh ? '热力：开局部署' : 'Heat: initial' },
+      { v: 'all', l: zh ? '热力：全部敌人' : 'Heat: all enemies' },
+    ];
+    for (const st of m.stages || []) {
+      if ((st.enemyIds || []).length || st.kind === 'mechanic') opts.push({ v: `stage:${st.id}`, l: (zh ? '热力：' : '') + short(st.label) });
+    }
+    sel.innerHTML = opts.map(o => `<option value="${esc(o.v)}">${esc(o.l)}</option>`).join('');
+    sel.value = opts.some(o => o.v === state.heatWaveKey) ? state.heatWaveKey : 'follow';
+    if (!opts.some(o => o.v === state.heatWaveKey)) state.heatWaveKey = 'follow';
+    sel.onchange = () => {
+      state.heatWaveKey = sel.value;
+      // Selecting a wave/source enables the heat layer so user sees the result immediately.
+      if (!state.layers.heat) { state.layers.heat = true; if (typeof renderLayers === 'function') renderLayers(); }
+      heatCache.clear();
+      if (state.layers.heat) render();
+      view3d?.sync();
+    };
+  }
+
+  function refreshHeatLayerNow() {
+    heatCache.clear();
+    if (state.layers.heat) render();
+    view3d?.sync();
+  }
 
   function heatField(floorId, surfaceIds = null) {
     const data = state.data;
     const surfKey = Array.isArray(surfaceIds) ? surfaceIds.slice().sort().join(',') : '';
-    const key = `influence-v1|${state.key}|${floorId}|${surfKey}|${state.pacingOcclusion ? 'occ' : 'raw'}|${state.revision}`;
+    const waveTag = `${state.heatWaveKey || 'follow'}@${state.heatWaveKey === 'follow' ? (state.pacePinnedNodeId || state.selected || '') : ''}`;
+    const key = `influence-v2|${state.key}|${floorId}|${surfKey}|${state.pacingOcclusion ? 'occ' : 'raw'}|${waveTag}|${state.revision}`;
     if (heatCache.has(key)) return heatCache.get(key);
     if (!window.ViewerPacing?.computeHeat) { heatCache.set(key, null); return null; }
     const pacing = data.meta?.pacing || {};
+    const waveQ = state.pacing?.m ? resolveHeatEnemySet(state.pacing.m) : {};
     const res = window.ViewerPacing.computeHeat(data, {
       floorId: floorId || 'all',
       surfaceIds,
       wallOcclusion: state.pacingOcclusion,
       weights: pacing.weights || undefined,
       lambda: pacing.lambda || 5.5,
+      ...waveQ,
     });
-    if (!res || !res.max) { heatCache.set(key, null); return null; }
-    const max = res.max;
+    // Fixed 0-10 color scale: color never normalizes by per-field max (same red = same field pressure everywhere).
+    if (!res || !res.max || res.max < 0.02) { heatCache.set(key, null); return null; }
     const canvas = paintField(res.values, res.nx, res.nz, value => {
-      const t = value < 0 ? 0 : value / max;
-      return t < .04 ? null : rampColor(HEAT_STOPS, t, 255 * (.2 + .55 * t));
+      const t = value < 0 ? 0 : Math.max(0, Math.min(1, value / 10));
+      return t < .025 ? null : rampColor(HEAT_STOPS, t, 255 * (.22 + .6 * t));
     });
-    const field = { canvas, url: canvas.toDataURL(), bounds: res.bounds, max, cell: res.cell };
+    const field = { canvas, url: canvas.toDataURL(), bounds: res.bounds, max: 10, fieldPeak: res.max, scaleFixed: true, cell: res.cell };
     if (heatCache.size > 80) heatCache.clear();
     heatCache.set(key, field);
     return field;
@@ -6419,6 +6483,7 @@
       if (badge?.dataset?.nodeId) { linkStoryNodeToPacing(badge.dataset.nodeId, { fromChart: true }); return; }
       state.pacePinnedNodeId = null;
       renderPacing();
+      if (state.layers.heat && (state.heatWaveKey || 'follow') === 'follow') refreshHeatLayerNow();
       setPaceCursor(paceSampleAt(event.clientX, event.clientY));
       centerOnPace();
     });

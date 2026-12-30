@@ -11712,8 +11712,25 @@
     };
 
     const raw = [];
-    // A) Initial deployed enemy clusters along route (spatial clusters, not spawn stages)
-    const initEnemies = eng.enemies.filter(e => !hiddenAtStart(e)).map(e => ({
+    // Optional / side-route classification (explicit branch tag, closer to optional route, or far off main route without main story objective)
+    const optionalRoutes = (mapData.routes || []).filter(r => r && r.points && r.points.length >= 2 && (r.kind === 'optional' || r.kind === 'branch' || r.kind === 'side'));
+    const polyDist = (x, z, pts) => { let m = Infinity; for (let i = 0; i < pts.length - 1; i++) m = Math.min(m, segDist([x, z], pts[i], pts[i + 1])); return m; };
+    const mainStoryTargetIds = new Set();
+    for (const n of nodes) if (!n.branch || n.branch === 'main') for (const o of n.objectives || []) if (o.type === 'kill_enemies') for (const id of o.targetIds || []) mainStoryTargetIds.add(id);
+    const branchMaxDist = Number(mapData.meta?.pacing?.branchMaxRouteDist) > 0 ? Number(mapData.meta.pacing.branchMaxRouteDist) : 22;
+    const optionalEnemyIds = new Set();
+    for (const e of eng.enemies) {
+      const ex = e.center[0], ez = e.center[1];
+      const dMain = polyDist(ex, ez, routeInfo.routePlan);
+      const dOpt = optionalRoutes.length ? Math.min(...optionalRoutes.map(r => polyDist(ex, ez, r.points))) : Infinity;
+      const branchTagOpt = Boolean(e.branch && e.branch !== 'main');
+      const closerToOpt = optionalRoutes.length > 0 && dOpt + 3 < dMain;
+      const farOffMain = e.branch !== 'main' && !mainStoryTargetIds.has(e.id) && dMain > branchMaxDist;
+      if (branchTagOpt || closerToOpt || farOffMain) optionalEnemyIds.add(e.id);
+    }
+
+    // A) Initial deployed enemy clusters along route (spatial clusters, not spawn stages; main-line only)
+    const initEnemies = eng.enemies.filter(e => !hiddenAtStart(e) && !optionalEnemyIds.has(e.id)).map(e => ({
       e, s: nearestRouteS(routeInfo.routePlan, e.center[0], e.center[1]), yOverride: Number.isFinite(e.elevation) ? e.elevation : null,
       g: eng.groundCached(e.center[0], e.center[1], Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId)),
     })).sort((a, b) => a.s - b.s);
@@ -11760,7 +11777,7 @@
       const allIds = [...new Set([...ids, ...csIds])];
       const hz = extractDamageAreaHazards(acts);
       if (!allIds.length && !hz.length) continue;
-      const freshIds = allIds.filter(id => !claimed.has(id) && enemyById.has(id));
+      const freshIds = allIds.filter(id => !claimed.has(id) && enemyById.has(id) && !optionalEnemyIds.has(id));
       if (!freshIds.length && !hz.length) continue;
       for (const id of freshIds) claimed.add(id);
       let pos = null;
@@ -11787,13 +11804,14 @@
         pos: [pos[0], pos[1]], s: nearestRouteS(routeInfo.routePlan, pos[0], pos[1]), playerS: nearestRouteS(routeInfo.routePlan, pos[0], pos[1]),
         enemyIds: freshIds, candidateSpawn: freshIds, hazards: hz, objKillIds: [],
         nodeId: nodeRef?.id || null, prereqs: nodeRef?.prereqs || [], leadCutsceneSec: cutLeadSec, cutsceneIds: acts.filter(a => a.type === 'play_cutscene').map(a => a.cutsceneId || a.targetId), isRepeatableHazard: Boolean(r.triggerConfig?.repeatable || r.triggerType === 'capture_point'),
-        killIds: (r.triggerType === 'kill' || r.triggerType === 'kill_all') ? (r.from || []).filter(id => enemyById.has(id)) : [],
+        killIds: (r.triggerType === 'kill' || r.triggerType === 'kill_all' || r.triggerType === 'clear_room') ? (r.from || []).filter(id => enemyById.has(id)) : [],
         order: raw.length,
       });
     }
 
     // C) StoryNodes: link combat titles to initial clusters; cutscene-spawned bosses & finale nodes
     for (const n of nodes) {
+      if (n.branch && n.branch !== 'main') continue; // optional side story nodes stay off main golden-path curve
       const nodeActions = [...(n.onEnterActions || [])];
       const nIds = [];
       for (const o of n.objectives || []) if (o.type === 'kill_enemies') for (const id of o.targetIds || []) nIds.push(id);
@@ -11816,6 +11834,7 @@
         raw.push({ id: `node_${n.id}`, nodeId: n.id, label: n.title || '预警段落', kind: 'hazard', pos: pos || [0, 0], s: pos ? nearestRouteS(routeInfo.routePlan, pos[0], pos[1]) : 0, playerS: pos ? nearestRouteS(routeInfo.routePlan, pos[0], pos[1]) : 0, enemyIds: [], candidateSpawn: [], hazards: hz, objKillIds: [], prereqs: n.prereqs || [], order: raw.length });
         continue;
       }
+      if (nIds.length && nIds.every(id => optionalEnemyIds.has(id)) && !fresh.length) continue;
       if (!nIds.length && !fresh.length) continue;
       // Match an initial cluster or existing beat
       const match = raw.find(st => !st.matchedNode && nIds.length && st.objKillIds.length && nIds.some(id => st.objKillIds.includes(id)));
@@ -11870,21 +11889,70 @@
     const baseBeats = integrateMechanicBeats({ nonHaz, hazardBeats, rules, mapData, eng, routeInfo, profiles, nodes, nodeById, cutsceneById, sourcePos });
     const narrativeBeats = collectNarrativeBeats({ mapData, eng, routeInfo, existingBeats: baseBeats, rules, nodes, nodeById, enemyById, sourcePos });
     const allBeats = [...baseBeats, ...narrativeBeats];
-    // Causal edges for topological ordering (kill_all from wave A -> wave B; storyNode prereqs; boss_phase order inside boss handled separately)
+    // Causal edges for topological ordering.
+    // Covers INITIAL deployed enemy groups (via enemy ownership map, not just candidateSpawn), spawned waves,
+    // kill/kill_all/clear_room triggers, storyNode prereqs (including merged node beats) and node/cutscene triggers.
     const idToBeat = new Map(allBeats.map(b => [b.id, b]));
     const edges = new Map(allBeats.map(b => [b.id, new Set()]));
-    const spawnedInBeat = id => allBeats.find(b => (b.candidateSpawn || []).includes(id));
+    const ownerByEnemy = new Map();
     for (const b of allBeats) {
-      for (const eid of b.killIds || []) { const prev = spawnedInBeat(eid); if (prev && prev.id !== b.id) edges.get(prev.id).add(b.id); }
-      for (const pid of b.prereqs || []) { const pb = allBeats.find(x => x.nodeId === pid); if (pb && pb.id !== b.id) edges.get(pb.id).add(b.id); }
-      // Spawning boss cutscene beat must precede boss_phase? boss_phase handled inside boss beat below.
+      for (const id of [...(b.candidateSpawn || []), ...(b.enemyIds || []), ...(b.objKillIds || [])]) {
+        if (!ownerByEnemy.has(id)) ownerByEnemy.set(id, b);
+      }
     }
+    const nodeKillTargets = new Map(nodes.map(n => [n.id, new Set((n.objectives || []).filter(o => o.type === 'kill_enemies').flatMap(o => o.targetIds || []))]));
+    const beatsForNode = pid => allBeats.filter(b => {
+      if (b.nodeId === pid) return true;
+      const tset = nodeKillTargets.get(pid);
+      return tset && tset.size > 0 && (b.objKillIds || []).some(id => tset.has(id)) && b.kind !== 'narrative';
+    });
+    const beatsForRule = r => {
+      const direct = allBeats.filter(b => b.ruleId === r.id || (b.ruleIds || []).includes(r.id));
+      if (direct.length) return direct;
+      // Rules merged into a boss beat via cutscene spawn: find boss beat spawning those ids
+      const spIds = [];
+      for (const a of r.actions || []) {
+        if (a.type === 'spawn_wave') for (const id of a.enemyIds || []) spIds.push(id);
+        if (a.type === 'spawn_npc' && a.targetId) spIds.push(a.targetId);
+      }
+      if (spIds.length) return allBeats.filter(b => spIds.some(id => (b.candidateSpawn || []).includes(id)));
+      return [];
+    };
+    const addEdge = (fromB, toB) => {
+      if (fromB && toB && fromB.id !== toB.id && idToBeat.has(fromB.id) && idToBeat.has(toB.id)) edges.get(fromB.id).add(toB.id);
+    };
+    for (const b of allBeats) {
+      for (const eid of b.killIds || []) addEdge(ownerByEnemy.get(eid), b);
+      for (const pid of b.prereqs || []) for (const pb of beatsForNode(pid)) addEdge(pb, b);
+    }
+    for (const r of rules) {
+      const targets = beatsForRule(r);
+      if (!targets.length) continue;
+      if (r.triggerType === 'kill' || r.triggerType === 'kill_all' || r.triggerType === 'clear_room') {
+        for (const fid of r.from || []) {
+          const owner = ownerByEnemy.get(fid);
+          if (owner) for (const t of targets) addEdge(owner, t);
+        }
+      } else if (r.triggerType === 'node_enter' || r.triggerType === 'node_complete') {
+        for (const fid of r.from || []) for (const pb of beatsForNode(fid)) for (const t of targets) addEdge(pb, t);
+      } else if (r.triggerType === 'cutscene_end') {
+        for (const fid of r.from || []) {
+          for (const pb of beatsForNode(fid)) for (const t of targets) addEdge(pb, t);
+          for (const pb of allBeats.filter(b => (b.cutsceneIds || []).includes(fid))) for (const t of targets) addEdge(pb, t);
+        }
+      }
+    }
+    const indeg = new Map(allBeats.map(b => [b.id, 0]));
+    for (const dsts of edges.values()) for (const d of dsts) indeg.set(d, (indeg.get(d) || 0) + 1);
     const remaining = new Set(allBeats.map(b => b.id)), ordered = [];
+    let causalCycleFallback = false;
     while (remaining.size) {
-      let ready = [...remaining].filter(id => ![...edges.entries()].some(([src, dsts]) => dsts.has(id) && remaining.has(src)));
-      if (!ready.length) ready = [...remaining];
+      let ready = [...remaining].filter(id => (indeg.get(id) || 0) <= 0);
+      if (!ready.length) { ready = [...remaining]; causalCycleFallback = true; }
       ready.sort((a, b) => idToBeat.get(a).s - idToBeat.get(b).s || (idToBeat.get(a).order || 0) - (idToBeat.get(b).order || 0));
-      remaining.delete(ready[0]); ordered.push(idToBeat.get(ready[0]));
+      const pick = ready[0];
+      remaining.delete(pick); ordered.push(idToBeat.get(pick));
+      for (const dst of edges.get(pick) || []) indeg.set(dst, (indeg.get(dst) || 0) - 1);
     }
 
     // Attach boss_phase mechanics rules into matching boss beat by boss identity; split boss fight into phases by hpPercent.
@@ -12021,7 +12089,7 @@
       b._tStart = beatStart; b._tEnd = t; b._dur = fightDur;
       prevS = destS;
     }
-    return { timeline, beats: resultBeats, hiddenAtStart, effectiveDPS: eng.effectiveDPS };
+    return { timeline, beats: resultBeats, hiddenAtStart, effectiveDPS: eng.effectiveDPS, optionalExcludedCount: optionalEnemyIds.size, causalCycleFallback };
   }
 
   function simulatePredicted(mapData, eng, plan, routeInfo, wallOcclusion, cfg = {}) {
@@ -12206,7 +12274,7 @@
         index: idx, id: b.id, label: b.label, kind: b.kind, tStart: Number(tStart.toFixed(2)), tEnd: Number(tEnd.toFixed(2)), durationSec: Number((tEnd - tStart).toFixed(2)),
         s: Number(midSample.s.toFixed(2)), x: midSample.x, z: midSample.z, y: midSample.y, p: Number(maxP.toFixed(3)), meanP: Number(meanP.toFixed(3)),
         activeCount: (b.enemyIds || []).length, waveCount: (b.candidateSpawn || []).length, hazardCount: (b.hazards || []).length + (b.subPhases ? b.subPhases.reduce((n, sp) => n + (sp.hazards?.length || 0), 0) : 0),
-        beatKind: b.kind, narrativeKind: b.narrativeKind || null, mechanicType: b.mechanicType || null, confinement: b.confinement ?? null, walkableWidthM: b.walkableWidthM ?? null,
+        enemyIds: [...(b.enemyIds || [])], beatKind: b.kind, narrativeKind: b.narrativeKind || null, mechanicType: b.mechanicType || null, confinement: b.confinement ?? null, walkableWidthM: b.walkableWidthM ?? null,
       };
     });
 
@@ -12593,7 +12661,7 @@
       restThreshold: sim.restThreshold, rest: sim.rest, bands, route: routeInfo.routePlan,
       wallOcclusion: Boolean(wallOcclusion), median: distances.length ? Number(distances[Math.floor(distances.length / 2)].toFixed(1)) : 0,
       offPath: distances.filter(d => d > 7).length,
-      mainCount: initMain.length, optionalCount: eng.enemies.filter(e => !plan.hiddenAtStart(e) && e.branch === 'optional').length,
+      mainCount: initMain.filter(e => plan.beats.some(b => (b.enemyIds || []).includes(e.id))).length, optionalCount: plan.optionalExcludedCount || 0, excludedOptionalCount: plan.optionalExcludedCount || 0, causalCycleFallback: Boolean(plan.causalCycleFallback),
       totalMainCount: mainAll.length, waveEnemyCount: eng.enemies.filter(e => plan.hiddenAtStart(e)).length,
       stages: stagesOut, stagePacing: sim.stagePacing, nodeMarkers, emotionNodes,
       referenceCurve: REFERENCE_SHAPE.map(([f, v]) => ({ s: Number((f * sim.L).toFixed(2)), p: Number((v * 10).toFixed(2)) })),
@@ -12638,18 +12706,43 @@
     const wallOcclusion = opts.wallOcclusion !== false;
     const surfaceFilter = Array.isArray(opts.surfaceIds) && opts.surfaceIds.length ? new Set(opts.surfaceIds) : null;
 
-    let pool = eng.enemies.slice();
-    if (!opts.includeHidden) {
-      const G = eng.G;
-      const rules = G?.collectTriggerRules ? G.collectTriggerRules(mapData) : [...(mapData.events || []), ...(mapData.links || [])];
+    // Resolve enemy pool: explicit enemyIds > stageIndex/stageId/storyNodeId (wave-specific enemy set) > default deployed set.
+    let pool = null;
+    let stageMeta = null;
+    const hasStageSelector = Array.isArray(opts.enemyIds) || opts.stageId !== undefined || opts.stageIndex !== undefined || opts.storyNodeId !== undefined;
+    if (hasStageSelector) {
+      let ids = Array.isArray(opts.enemyIds) ? opts.enemyIds.slice() : null;
+      if (!ids) {
+        const routeInfo = buildRouteProfile(mapData, eng);
+        const plan = planBeats(mapData, eng, routeInfo);
+        let beat = null;
+        if (opts.stageId !== undefined && opts.stageId !== null) beat = plan.beats.find(b => b.id === opts.stageId || `stage:${b.id}` === opts.stageId);
+        if (!beat && Number.isFinite(Number(opts.stageIndex))) {
+          beat = plan.beats[Number(opts.stageIndex)] || null;
+        }
+        if (!beat && opts.storyNodeId) beat = plan.beats.find(b => b.nodeId === opts.storyNodeId) || plan.beats.find(b => (b.enemyIds || []).some(id => {
+          const n = (mapData.storyNodes || []).find(x => x.id === opts.storyNodeId);
+          return n && (n.objectives || []).some(o => (o.targetIds || []).includes(id));
+        }));
+        ids = beat ? (beat.enemyIds || []) : [];
+        stageMeta = beat ? { beatId: beat.id, label: beat.label } : null;
+      }
+      const idSet = new Set(ids);
+      pool = eng.enemies.filter(e => idSet.has(e.id));
+    } else {
+      const rules = eng.G?.collectTriggerRules ? eng.G.collectTriggerRules(mapData) : [...(mapData.events || []), ...(mapData.links || [])];
       const sp = new Set();
-      for (const r of rules) for (const a of r.actions || []) if (a.type === 'spawn_npc' && a.targetId) sp.add(a.targetId);
-      pool = pool.filter(e => !e.initialHidden && !sp.has(e.id));
+      for (const r of rules) for (const a of r.actions || []) {
+        if (a.type === 'spawn_npc' && a.targetId) sp.add(a.targetId);
+        if (a.type === 'spawn_wave') for (const id of a.enemyIds || []) sp.add(id);
+      }
+      pool = eng.enemies.filter(e => !e.initialHidden && !sp.has(e.id));
+      if (parsedFloors) pool = pool.filter(e => !e.floorId || parsedFloors.includes(e.floorId));
+      if (opts.includeOptional === false) pool = pool.filter(e => e.branch !== 'optional');
     }
-    if (parsedFloors) pool = pool.filter(e => !e.floorId || parsedFloors.includes(e.floorId));
-    if (opts.includeOptional === false) pool = pool.filter(e => e.branch !== 'optional');
 
     const rooms = (mapData.rooms || []).filter(r => Array.isArray(r.points) && r.points.length >= 3 && (!parsedFloors || parsedFloors.includes(r.floorId)) && !surfaceFilter);
+    const surfById = new Map((mapData.terrain?.surfaces || []).map(s => [s.id, s]));
     const terrainSurfs = (mapData.terrain?.surfaces || []).filter(s => {
       if (s.walkable === false || s.kind === 'riverbed') return false;
       if (surfaceFilter) return surfaceFilter.has(s.id);
@@ -12670,41 +12763,50 @@
     const nz = Math.min(220, Math.max(2, Math.ceil((maxZ0 - minZ0) / cell)));
     const N = nx * nz;
 
-    const layerOf = new Int16Array(N).fill(-1), yOf = new Float32Array(N);
-    const surfById = new Map((mapData.terrain?.surfaces || []).map(s => [s.id, s]));
-    const layerInfo = []; // [{ key, layer, surfaceId }]
-    const layerIdFor = (key, layer, surfaceId) => {
-      let i = layerInfo.findIndex(x => x.key === key);
-      if (i < 0) { i = layerInfo.length; layerInfo.push({ key, layer, surfaceId }); }
-      return i;
+    // Multi-membership grid: a cell may belong to several physical layers (bridge AND ground below both kept).
+    // Layer keys group walkable terrain by physical `layer` number (so touching ground patches on layer 0 share one
+    // walkable domain and heat crosses their seam via path distance), while rooms group by floorId.
+    const layerInfo = []; // { key, layer }
+    const layerIndexByKey = new Map();
+    const layerIdForKey = (key, layer) => {
+      let li = layerIndexByKey.get(key);
+      if (li === undefined) { li = layerInfo.length; layerIndexByKey.set(key, li); layerInfo.push({ key, layer }); }
+      return li;
     };
+    const cellLayers = new Array(N);
+    const layerY = []; // per li: Float32Array(N) filled with NaN outside that layer
+    const ensureLayerArray = li => { while (layerY.length <= li) layerY.push(new Float32Array(N).fill(NaN)); };
+
     for (let j = 0; j < nz; j++) {
       const z = maxZ0 - (j + 0.5) * cell;
       for (let i = 0; i < nx; i++) {
         const x = minX0 + (i + 0.5) * cell, idx = j * nx + i;
-        let chosen = null;
+        const cellLs = [];
         if (eng.hasTerrain) {
-          const cand = [];
           for (const h of eng.T.sampleAllLayersAt(mapData, x, z, { compiled: eng.compiled })) {
             const raw = surfById.get(h.surfaceId);
-            if (surfaceFilter ? !surfaceFilter.has(h.surfaceId) : (raw?.floorId && parsedFloors && !parsedFloors.includes(raw.floorId))) continue;
-            if (!surfaceFilter && raw && (raw.walkable === false || raw.kind === 'riverbed')) continue;
-            cand.push({ y: h.y, layer: h.layer ?? 0, surfaceId: h.surfaceId, key: `l${h.layer ?? 0}:${h.surfaceId}` });
-          }
-          cand.sort((a, b) => b.y - a.y);
-          if (cand.length) {
-            chosen = cand[0];
-            if (parsedFloors) {
-              const fe = parsedFloors.map(id => eng.elevOf(id));
-              const near = cand.find(c => fe.some(v => Math.abs(v - c.y) < 3.5));
-              if (near) chosen = near;
-            }
+            if (surfaceFilter && !surfaceFilter.has(h.surfaceId)) continue;
+            if (raw && (raw.walkable === false || raw.kind === 'riverbed')) continue;
+            if (!surfaceFilter && raw?.floorId && parsedFloors && !parsedFloors.includes(raw.floorId)) continue;
+            const lyr = h.layer ?? 0;
+            const li = layerIdForKey(`tl:${lyr}`, lyr);
+            ensureLayerArray(li);
+            if (!cellLs.includes(li)) cellLs.push(li);
+            if (!Number.isFinite(layerY[li][idx]) || h.y > layerY[li][idx]) layerY[li][idx] = h.y;
           }
         }
-        if (!chosen && !surfaceFilter) {
-          for (const r of rooms) if (inPoly([x, z], r.points)) { chosen = { y: eng.elevOf(r.floorId), layer: -1, surfaceId: null, key: `room:${r.floorId}` }; break; }
+        if (!surfaceFilter) {
+          for (const r of rooms) {
+            if (!inPoly([x, z], r.points)) continue;
+            const lyr = -1;
+            const li = layerIdForKey(`rm:${r.floorId}`, lyr);
+            ensureLayerArray(li);
+            if (!cellLs.includes(li)) cellLs.push(li);
+            const ry = eng.elevOf(r.floorId);
+            if (!Number.isFinite(layerY[li][idx]) || ry > layerY[li][idx]) layerY[li][idx] = ry;
+          }
         }
-        if (chosen) { layerOf[idx] = layerIdFor(chosen.key, chosen.layer, chosen.surfaceId); yOf[idx] = chosen.y; }
+        cellLayers[idx] = cellLs;
       }
     }
 
@@ -12732,57 +12834,89 @@
       return hit;
     };
 
-    const lambda = Number(opts.influenceLambda) || Math.min(12, Math.max(5, eng.lambda * 1.25));
-    const maxDist = lambda * 3.2;
-    const softProd = new Float32Array(N).fill(1);
-    const NB = [[1, 0, cell], [-1, 0, cell], [0, 1, cell], [0, -1, cell], [1, 1, cell * Math.SQRT2], [1, -1, cell * Math.SQRT2], [-1, 1, cell * Math.SQRT2], [-1, -1, cell * Math.SQRT2]];
+    // Ground-surface hit resolver for a source at its feet: exact surfaceId first, else closest-height walkable surface.
+    const resolveSourceGround = (x, z, footY, hintSurfaceId) => {
+      const cand = [];
+      if (eng.hasTerrain) {
+        for (const h of eng.T.sampleAllLayersAt(mapData, x, z, { compiled: eng.compiled })) {
+          const raw = surfById.get(h.surfaceId);
+          if (raw && (raw.walkable === false || raw.kind === 'riverbed')) continue;
+          cand.push({ y: h.y, layer: h.layer ?? 0, surfaceId: h.surfaceId, roomFloor: null });
+        }
+      }
+      for (const r of rooms.length ? rooms : (mapData.rooms || [])) {
+        if (Array.isArray(r.points) && inPoly([x, z], r.points)) cand.push({ y: eng.elevOf(r.floorId), layer: null, surfaceId: null, roomFloor: r.floorId });
+      }
+      if (!cand.length) return null;
+      if (hintSurfaceId) {
+        const exact = cand.find(c => c.surfaceId === hintSurfaceId);
+        if (exact) return exact;
+      }
+      cand.sort((a, b) => Math.abs(a.y - footY) - Math.abs(b.y - footY));
+      const best = cand[0];
+      // Reject ungrounded source too far above/below any surface (e.g. bridge 7m above player standing on ground)
+      if (Math.abs(best.y - footY) > 3.5) return null;
+      return best;
+    };
 
-    // Group sources by target layerId and run bounded Dijkstra propagation per source on that layer only.
+    const layerSoftProd = layerInfo.map(() => new Float32Array(N).fill(1));
     const byLayer = new Map();
     const addToLayer = (li, src) => { if (!byLayer.has(li)) byLayer.set(li, []); byLayer.get(li).push(src); };
+
     for (const e of pool) {
-      const g = eng.groundCached(e.center[0], e.center[1], Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId));
-      let bestLi = -1, bestDiff = Infinity;
-      for (let li = 0; li < layerInfo.length; li++) {
-        const info = layerInfo[li];
-        const d = info.layer === -1 ? 0.5 : Math.abs((info.layer ?? g.layer) - g.layer);
-        if (surfaceFilter && info.surfaceId && !surfaceFilter.has(info.surfaceId)) continue;
-        if (d < bestDiff) { bestDiff = d; bestLi = li; }
-      }
-      if (bestLi >= 0) addToLayer(bestLi, { x: e.center[0], z: e.center[1], weight: (eng.weights[e.enemyType] ?? eng.weights[e.archetype] ?? weightOf(e, {})) * 2.4 });
+      const footY = Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId);
+      const hit = resolveSourceGround(e.center[0], e.center[1], footY, e.surfaceId);
+      if (!hit) continue;
+      // If specific surfaces are requested (e.g. only bridge), sources NOT standing on those surfaces never contribute.
+      if (surfaceFilter && !hit.surfaceId) continue; // room source cannot heat a specific terrain surface
+      if (surfaceFilter && hit.surfaceId && !surfaceFilter.has(hit.surfaceId)) continue;
+      const li = hit.surfaceId ? layerIndexByKey.get(`tl:${hit.layer}`) : layerIndexByKey.get(`rm:${hit.roomFloor}`);
+      if (li === undefined) continue; // this layer is not even populated in current selection
+      addToLayer(li, {
+        x: e.center[0], z: e.center[1], footY: hit.y,
+        weight: (eng.weights[e.enemyType] ?? eng.weights[e.archetype] ?? weightOf(e, {})) * 2.4,
+      });
     }
-    if (opts.includeHazards !== false) {
+
+    if (opts.includeHazards) {
       const seenHz = new Set();
       for (const ev of mapData.events || []) for (const a of ev.actions || []) {
         for (const h of extractDamageAreaHazards([a])) {
-          const k = `${Math.round(h.x)}|${Math.round(h.z)}`;
+          const k = `${Math.round(h.x * 2)}|${Math.round(h.z * 2)}`;
           if (seenHz.has(k)) continue;
           seenHz.add(k);
-          const g = eng.groundCached(h.x, h.z, Number.isFinite(h.y) ? h.y : 0);
-          let bestLi = -1, bestDiff = Infinity;
-          for (let li = 0; li < layerInfo.length; li++) {
-            const info = layerInfo[li];
-            if (info.layer !== -1 && Math.abs(info.layer - g.layer) > 0.01) continue;
-            const d = Math.abs((info.layer ?? g.layer) - g.layer);
-            if (d < bestDiff) { bestDiff = d; bestLi = li; }
-          }
-          if (bestLi >= 0) addToLayer(bestLi, { x: h.x, z: h.z, weight: Math.min(3, Math.max(0.8, (h.damage || 20) / 22)) * 2.2 });
+          const hit = resolveSourceGround(h.x, h.z, Number.isFinite(h.y) ? h.y : 0, null);
+          if (!hit) continue;
+          if (surfaceFilter && (!hit.surfaceId || !surfaceFilter.has(hit.surfaceId))) continue;
+          const li = hit.surfaceId ? layerIndexByKey.get(`tl:${hit.layer}`) : layerIndexByKey.get(`rm:${hit.roomFloor}`);
+          if (li === undefined) continue;
+          addToLayer(li, { x: h.x, z: h.z, footY: hit.y, weight: Math.min(3, Math.max(0.8, (h.damage || 20) / 22)) * 2.2 });
         }
       }
     }
 
+    const lambda = Number(opts.influenceLambda) || Math.min(12, Math.max(5, eng.lambda * 1.25));
+    const maxDist = lambda * 3.2;
+    const NB = [[1, 0, cell], [-1, 0, cell], [0, 1, cell], [0, -1, cell], [1, 1, cell * Math.SQRT2], [1, -1, cell * Math.SQRT2], [-1, 1, cell * Math.SQRT2], [-1, -1, cell * Math.SQRT2]];
+
     for (const [li, srcs] of byLayer.entries()) {
-      const subProd = new Float32Array(N).fill(1);
+      const yArr = layerY[li];
+      const subProd = layerSoftProd[li];
       for (const src of srcs) {
+        // Seed strictly on a cell belonging to this layer AND within vertical reach of the source ground height
         const ci = Math.round((src.x - minX0) / cell - 0.5), cj = Math.round((maxZ0 - src.z) / cell - 0.5);
         let seedIdx = -1, bestD = Infinity;
-        for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) {
-          const ii = ci + di, jj = cj + dj;
-          if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
-          const id = jj * nx + ii;
-          if (layerOf[id] !== li) continue;
-          const d = Math.hypot(minX0 + (ii + 0.5) * cell - src.x, maxZ0 - (jj + 0.5) * cell - src.z);
-          if (d < bestD) { bestD = d; seedIdx = id; }
+        for (let rad = 0; rad <= 4 && seedIdx < 0; rad++) {
+          for (let dj = -rad; dj <= rad; dj++) for (let di = -rad; di <= rad; di++) {
+            if (rad > 0 && Math.abs(di) !== rad && Math.abs(dj) !== rad) continue;
+            const ii = ci + di, jj = cj + dj;
+            if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
+            const id = jj * nx + ii;
+            if (!Number.isFinite(yArr[id]) || !cellLayers[id]?.includes(li)) continue;
+            if (Math.abs(yArr[id] - src.footY) > 2.0) continue; // never seed onto bridge overhead or floor below
+            const d = Math.hypot(minX0 + (ii + 0.5) * cell - src.x, maxZ0 - (jj + 0.5) * cell - src.z);
+            if (d < bestD) { bestD = d; seedIdx = id; }
+          }
         }
         if (seedIdx < 0) continue;
         const dist = new Float32Array(N).fill(Infinity);
@@ -12800,28 +12934,34 @@
             const vi = ui + NB[k][0], vj = uj + NB[k][1];
             if (vi < 0 || vj < 0 || vi >= nx || vj >= nz) continue;
             const v = vj * nx + vi;
-            if (layerOf[v] !== li) continue;
+            if (!Number.isFinite(yArr[v]) || !cellLayers[v]?.includes(li)) continue;
+            if (Math.abs(yArr[v] - yArr[u]) > 1.2) continue; // no climbing sheer cliffs between grid cells
             const nd = dcur + NB[k][2];
             if (nd >= dist[v] || nd > maxDist) continue;
             const vx = minX0 + (vi + 0.5) * cell, vz = maxZ0 - (vj + 0.5) * cell;
-            if (crossesWall(ux, uz, vx, vz, yOf[u], yOf[v])) continue;
+            if (crossesWall(ux, uz, vx, vz, yArr[u], yArr[v])) continue;
             dist[v] = nd;
             heap.push([nd, v]);
           }
         }
       }
-      for (let idx = 0; idx < N; idx++) if (layerOf[idx] === li) softProd[idx] *= subProd[idx];
     }
 
+    // Top-down composite: at each (x,z) column pick the highest populated layer's field value (for 3D per-surface
+    // calls surfaceFilter contains a single surface so only that surface's cells are populated).
     const values = new Float32Array(N).fill(-1);
     let max = 0;
     for (let idx = 0; idx < N; idx++) {
-      if (layerOf[idx] < 0) continue;
-      const v = (1 - softProd[idx]) * 10;
+      const ls = cellLayers[idx];
+      if (!ls || !ls.length) continue;
+      let bestLi = ls[0];
+      for (const li of ls) if (layerY[li][idx] > layerY[bestLi][idx]) bestLi = li;
+      const prod = layerSoftProd[bestLi][idx];
+      const v = (1 - prod) * 10;
       values[idx] = v;
       if (v > max) max = v;
     }
-    return { values, nx, nz, bounds: { minX: minX0, maxX: minX0 + nx * cell, minZ: maxZ0 - nz * cell, maxZ: maxZ0 }, max, cell, scale: '0-10', basis: 'influence_field', model: 'dijkstra_influence_map' };
+    return { values, nx, nz, bounds: { minX: minX0, maxX: minX0 + nx * cell, minZ: maxZ0 - nz * cell, maxZ: maxZ0 }, max, cell, scale: '0-10', scaleFixed: true, basis: 'influence_field', model: 'dijkstra_influence_map', enemyCount: pool.length, stageMeta };
   }
 
   const api = { compute, computeHeat, computeMeasuredTrace, diagnoseInterestCurve, REFERENCE_SHAPE, MECHANIC_PROFILES: DEFAULT_MECHANIC_PROFILES, parseMechanicBrief, extractEntityMechanics, resolveMechanicProfiles, inPoly, resample, segDist, segmentsCross, buildFloorWalls, countWallCrossings, occludedFactor };
