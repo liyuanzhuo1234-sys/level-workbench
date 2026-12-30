@@ -50,7 +50,7 @@
         'id', 'name', 'floorId', 'surfaceId', 'elevation', 'groundSnap', 'kind', 'wallType',
         'solid', 'walkable', 'climbable', 'height', 'baseHeight', 'slopeDeg', 'color',
         'points', 'center', 'initialState', 'states', 'movable',
-        'fromFloorId', 'toFloorId', 'mountSide', 'ladderWidth', 'openingSize', 'climbSpeed', 'npcClimbable',
+        'fromFloorId', 'toFloorId', 'mountSide', 'ladderWidth', 'openingSize', 'climbSpeed', 'npcClimbable', 'visual',
       ])).filter(Boolean),
       enemies: (src.enemies || []).map(e => pickKeys(e, [
         'id', 'name', 'floorId', 'roomId', 'surfaceId', 'elevation', 'tier', 'branch',
@@ -65,7 +65,7 @@
       events: (src.events || []).map(ev => pickKeys(ev, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions'])).filter(Boolean),
       art: (src.art || []).map(a => pickKeys(a, [
         'id', 'name', 'kind', 'position', 'rotation', 'scale', 'groundSnap', 'visible',
-        'seed', 'count', 'radius', 'avoidRouteDist', 'collision', 'material', 'components', 'light', 'animation',
+        'seed', 'count', 'radius', 'avoidRouteDist', 'scatter', 'collision', 'material', 'components', 'light', 'animation',
       ])).filter(Boolean),
       vfx: (src.vfx || []).map(v => pickKeys(v, [
         'id', 'name', 'kind', 'position', 'radius', 'count', 'color', 'secondaryColor',
@@ -99,7 +99,7 @@
 
     return `<!doctype html>
 <!--
-  Level Workbench Standalone Offline Playable Prototype (v2.0.1)
+  Level Workbench Standalone Offline Playable Prototype (v2.0.3)
   Required Attribution & Open-Source Licenses:
   - Adapted from BlockoutBench (Copyright 2026 关卡形态要乐奈, lchm2th@foxmail.com)
     Code: PolyForm Noncommercial 1.0.0 | Docs/Spec: CC BY-NC 4.0

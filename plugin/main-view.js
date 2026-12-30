@@ -27,6 +27,7 @@
       importJson: 'Import JSON',
       exportMenu: 'Export ▾',
       exportSvg: 'SVG Plan',
+      exportHtml: '🎮 Offline Playtest (.html)',
       exportUnity: 'Unity Whitebox (.json)',
       exportGlb: '3D Model (.glb)',
       exportUe: 'UE5 Whitebox (.json)',
@@ -171,6 +172,7 @@
       importJson: '导入 JSON',
       exportMenu: '导出 ▾',
       exportSvg: 'SVG 平面图',
+      exportHtml: '🎮 独立 HTML 试玩版 (.html)',
       exportUnity: 'Unity 白盒包 (.json)',
       exportGlb: '3D 白盒模型 (.glb)',
       exportUe: 'UE 白盒包 (.json)',
@@ -2012,19 +2014,20 @@
     });
   }
 
-  async function exportFileThroughHost({ defaultName, content, encoding = null, format = 'json', key = null, mode = 'saveAs' } = {}) {
-    if (!brainConnected) {
+  async function exportFileThroughHost({ defaultName, content, mapData, encoding = null, format = 'json', key = null, mode = 'saveAs' } = {}) {
+    // The first click may precede sync-state. requestBrain also wakes an idle host.
+    if (!brainConnected && format !== 'html') {
       return { ok: false, status: 'failed', method: 'none', saved: false, cancelled: false, backupSaved: false, fallbackDownload: true, libraryPath: null, dataPath: null, canReveal: false, reason: 'BRAIN_DISCONNECTED', message: '未连接到插件后台' };
     }
     try {
       const res = await requestBrain('export-file', {
         defaultName,
-        content,
+        ...(format === 'html' ? { mapData } : { content }),
         ...(encoding ? { encoding } : {}),
         format,
         key: key || window.__workbench?.state?.key || null,
         mode,
-      }, { timeoutMs: 60000 });
+      }, { timeoutMs: format === 'html' ? 180000 : 60000 });
       return res || { ok: false, status: 'failed', method: 'none', saved: false, cancelled: false, backupSaved: false, fallbackDownload: true, libraryPath: null, dataPath: null, canReveal: false, reason: 'EMPTY_RESPONSE', message: '后台未返回导出结果' };
     } catch (err) {
       return { ok: false, status: 'failed', method: 'none', saved: false, cancelled: false, backupSaved: false, fallbackDownload: true, libraryPath: null, dataPath: null, canReveal: false, reason: 'REQUEST_ERROR', message: err?.message || String(err) };

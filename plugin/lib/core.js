@@ -14849,6 +14849,9 @@
     // 2) Standable static/stateful objects
     const overrides = opts.overrides || {};
     for (const obj of opts.skipObjects ? [] : data?.objects || []) {
+      // Prefilter never-standable cover/props before resolveRuntimeObject (which would
+      // otherwise run a terrain ground-snap raycast for every sample point just to be discarded).
+      if (obj.walkable === false && !(Array.isArray(obj.states) && obj.states.some(s => s && s.walkable === true))) continue;
       const rt = G?.resolveRuntimeObject ? G.resolveRuntimeObject(data, obj, { overrides, liveCrates: opts.liveCrates }) : null;
       if (!rt || !rt.present || !rt.isStandable || !rt.points?.length) continue;
       if (rt.topY > curFootY + stepUp + 0.06) continue;
@@ -14868,6 +14871,42 @@
       if (th && th.blockedBySteep) return { y: curFootY, kind: 'cliff', id: null, walkable: false, blockedBySteep: true };
     }
     return null;
+  }
+
+  // Footprint segments for solid procedural art. Supports matching square/rectangular
+  // boxes (collision.size [sx, sz] or [sx, sy, sz], optional offset [dx, dz] and yaw in
+  // radians), local-offset polygons (collision.points), or legacy radius octagons.
+  // Instanced scatter groups never create a phantom collider at item.position.
+  function collectArtBlockers(data, footY = 0, opts = {}) {
+    const playerH = Number.isFinite(opts.playerHeight) ? opts.playerHeight : 1.8;
+    const stepH = Number.isFinite(opts.stepHeight) ? opts.stepHeight : 0.45;
+    const segs = [];
+    for (const item of data?.art || []) {
+      if (!item?.collision?.solid || item.visible === false || item.kind === 'scatter' || !Array.isArray(item.position)) continue;
+      const [ax, az, ay = 0] = item.position;
+      const c = item.collision;
+      const h = Number(c.height) || (Array.isArray(c.size) && c.size.length >= 3 ? Number(c.size[1]) : 0) || 2.5;
+      if (ay >= footY + playerH - 0.1 || ay + h <= footY + stepH + 0.04) continue;
+      let pts = null;
+      if (Array.isArray(c.points) && c.points.length >= 3 && c.points.every(p => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))) {
+        pts = c.points.map(p => [ax + Number(p[0]), az + Number(p[1])]);
+      } else {
+        const sz = Array.isArray(c.size) ? c.size : null;
+        const sxRaw = sz ? Number(sz[0]) : Number(c.width);
+        const szRaw = sz ? Number(sz.length >= 3 ? sz[2] : sz[1]) : Number(c.depth);
+        if (Number.isFinite(sxRaw) && sxRaw > 0.05 && Number.isFinite(szRaw) && szRaw > 0.05) {
+          const ox = Number(c.offset?.[0]) || 0, oz = Number(c.offset?.[1]) || 0;
+          const yaw = Number(c.yaw) || 0, cos = Math.cos(yaw), sin = Math.sin(yaw);
+          pts = [[-sxRaw / 2, -szRaw / 2], [sxRaw / 2, -szRaw / 2], [sxRaw / 2, szRaw / 2], [-sxRaw / 2, szRaw / 2]]
+            .map(([lx, lz]) => [ax + ox + lx * cos - lz * sin, az + oz + lx * sin + lz * cos]);
+        } else {
+          const r = Math.max(0.35, Number(c.radius) || 0.9);
+          pts = Array.from({ length: 8 }, (_, i) => [ax + Math.cos(i * Math.PI / 4) * r, az + Math.sin(i * Math.PI / 4) * r]);
+        }
+      }
+      for (let i = 0; i < pts.length; i++) segs.push([pts[i], pts[(i + 1) % pts.length]]);
+    }
+    return segs;
   }
 
   // Authoritative unified 2D blocker collector at elevation footY across rooms, doors, objects, solid art, and terrain.
@@ -14951,17 +14990,8 @@
       }
     }
 
-    // 4) Solid procedural art (only collision.solid === true)
-    for (const item of data?.art || []) {
-      if (!item?.collision?.solid || !Array.isArray(item.position)) continue;
-      if (item.visible === false) continue;
-      const [ax, az, ay = 0] = item.position;
-      const h = Number(item.collision.height) || 2.5;
-      if (ay >= footY + playerH - 0.1 || ay + h <= footY + stepH + 0.04) continue;
-      const r = Math.max(0.35, Number(item.collision.radius) || 0.9);
-      const pts = Array.from({ length: 8 }, (_, i) => [ax + Math.cos(i * Math.PI / 4) * r, az + Math.sin(i * Math.PI / 4) * r]);
-      for (let i = 0; i < pts.length; i++) segs.push([pts[i], pts[(i + 1) % pts.length]]);
-    }
+    // 4) Solid procedural art (only collision.solid === true; boxes/polygons/radius octagons)
+    segs.push(...collectArtBlockers(data, footY, { playerHeight: playerH, stepHeight: stepH }));
 
     return segs;
   }
@@ -15658,6 +15688,7 @@
     sampleAllWalkableLayersAt,
     sampleUnifiedGround,
     collectUnifiedBlockers,
+    collectArtBlockers,
     findUnifiedMultiLayerNavPath,
     analyzeUnifiedTerrainReachability,
   };

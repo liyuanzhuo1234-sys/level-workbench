@@ -38,6 +38,7 @@ Derived from Diablo IV's monster-family philosophy, compose packs by **functiona
 - **Boss (`tier: "boss"`, `archetype: "boss"`)**: multi-phase encounter wired via unified `events[]` (`triggerType: "boss_phase"`, `hpPercent: 50` → `spawn_npc`/`spawn_wave` + `set_vfx` + `show_message`).
 
 ## 5. Mapping to `AI_MAP_SPEC` & Unified Runtime
+- **Objects vs. VFX (Hard Boundary)**: Boulders/rocks on walkable ground, tree trunks, pillars, carts, clue props (scarves, relics, letters) and interactables are **`objects[]`** (`kind: "cover"` with `solid: true` for blockers; `kind: "interaction"` + `interact` event for clues), with `object.visual` supplying their rock/tree/scarf art shape while `points`/`height` drive real collision and 2D editing. Only fire, meteors, smoke, fog, magic circles, particles and unreachable backdrop rocks go in `vfx[]` / `art[]`. Never make a clue prop out of plain colored boxes or `art` — it must be clickable by name and trigger-ready.
 - Configure `meta.camera` + `meta.combat` (`enabled: true`, `attackDamage`, `attackRange`, `dodgeDistance`, `dodgeInvulnSec`).
 - Author enemies on either `rooms[]` (`roomId`) OR freeform `terrain.surfaces[]` (`surfaceId`).
 - Wire lock-in waves, boss phases, shrine triggers, and cutscenes through `events[]` / `links[]` (`enter_zone`, `interact`, `kill_all`, `boss_phase`, `node_enter`, `cutscene_end`)—never hardcode per-room scripts.

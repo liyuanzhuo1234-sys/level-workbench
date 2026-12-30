@@ -265,28 +265,51 @@
     if ($('ngCsSkipBtn')) $('ngCsSkipBtn').onclick = () => get3d()?.skipCutscene?.();
     if ($('ngCsStopBtn')) $('ngCsStopBtn').onclick = () => get3d()?.stopCutscene?.();
 
-    // Standalone Playable HTML Export button in Export menu
-    if ($('exportHtmlBtn')) {
-      $('exportHtmlBtn').onclick = async () => {
-        const data = getData();
-        if (!data || !window.WorkbenchHtmlExporter) return;
-        try {
-          const html = await window.WorkbenchHtmlExporter.buildStandaloneHtmlInBrowser(data, { includeDebugTools: true });
-          const safeName = (wb.state.key || 'level').replace(/[^A-Za-z0-9_-]+/g, '-') + '-playable.html';
-          const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = safeName;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(url), 1500);
-          const exportList = $('exportList');
-          if (exportList) exportList.hidden = true;
-        } catch (err) {
-          console.error('HTML export failed:', err);
+    const exportBtn = $('exportHtmlBtn');
+    if (exportBtn) exportBtn.onclick = async () => {
+      if (exportBtn.disabled) return;
+      const text = (zh, en) => document.documentElement.lang.startsWith('zh') ? zh : en;
+      if ($('exportList')) $('exportList').hidden = true;
+      $('exportMenuBtn')?.setAttribute('aria-expanded', 'false');
+      if (!getData()) return wb.toast(text('请先打开地图', 'Open a map first.'));
+      exportBtn.disabled = true;
+      exportBtn.setAttribute('aria-busy', 'true');
+      wb.toast(text('正在生成独立试玩版…', 'Building offline playtest…'));
+      try {
+        const key = wb.state.key || 'level';
+        const defaultName = key.replace(/[^A-Za-z0-9_-]+/g, '-') + '-playable.html';
+        const mapData = JSON.parse(JSON.stringify(getData()));
+        const host = window.__workbenchHost;
+        const webOnly = /^(https?|file):$/.test(location.protocol) && host?.isBrainConnected?.() === false;
+        if (host?.exportFile && !webOnly) {
+          const res = await host.exportFile({ format: 'html', key, defaultName, mapData });
+          if (res?.ok && res.status === 'saved') return wb.toast(text('独立试玩版已保存', 'Offline playtest saved.'));
+          if (res?.ok && res.status === 'cancelled') return wb.toast(text('已取消另存为', 'Save As cancelled.') + (res.libraryPath ? text('，作品库已保留备份', ' Library backup kept.') : ''));
+          if (res?.ok && res.status === 'backup_only' && res.backupSaved) {
+            const locationHint = res.libraryPath && res.canReveal
+              ? text('请用“导出 → 在文件夹中查看”', 'Use Export → Reveal in Folder.')
+              : (res.libraryPath || res.dataPath || '');
+            return wb.toast(text('未另存，仅备份到', 'Not saved separately. Backup only: ') + (res.libraryPath ? text('作品库', 'library') : text('插件数据', 'plugin data')) + ' · ' + locationHint);
+          }
+          throw new Error(res?.message || res?.reason || res?.errorCode || text('后台未返回结果', 'No export response.'));
         }
-      };
-    }
+        // A plain browser has no Cindy library or Save As bridge.
+        if (!window.WorkbenchHtmlExporter) throw new Error(text('缺少 HTML 导出组件', 'HTML exporter unavailable.'));
+        const html = await window.WorkbenchHtmlExporter.buildStandaloneHtmlInBrowser(mapData);
+        const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = defaultName;
+        document.body.appendChild(a);
+        try { a.click(); } finally { a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000); }
+        wb.toast(text('已请求浏览器下载，请检查下载列表', 'Download requested. Check browser downloads.'));
+      } catch (err) {
+        wb.toast(text('独立试玩版导出失败：', 'Playtest export failed: ') + (err?.message || String(err)));
+      } finally {
+        exportBtn.disabled = false;
+        exportBtn.removeAttribute('aria-busy');
+      }
+    };
 
     window.addEventListener('workbench:mode-changed', sync3dControls);
     window.addEventListener('workbench:playcam-changed', sync3dControls);

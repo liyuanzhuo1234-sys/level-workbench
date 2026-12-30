@@ -21,10 +21,27 @@ Never emit arbitrary executable JS (`eval`, `code`, `script`, `fn` keys are reje
 - **Instanced `scatter`**: `{ areaPolygon, count, minSpacing, avoidRouteMargin, scaleRange, yawRandom, template: "twisted_tree"|"rock_cluster" }` rendered via `THREE.InstancedMesh` so forests and boulder fields run smoothly while keeping playable routes clear.
 - **Materials, Lights & Safe Animation**: `material: { color, accent, emissive, emissiveIntensity, roughness, metalness, opacity }`, `light: { type: "point", color, intensity, distance, flicker }`, `animation: { type: "rotate"|"bob"|"pulse"|"sway", speed, amplitude }`.
 
-## 4. Gameplay Collision vs. Pure Decoration (Hard Discipline)
-- Every `art[]` item explicitly declares `collision: { solid: true|false, walkable, occludesView, interactive, radius, height }`.
-- **Decorative foliage, trees along sightlines, braziers, and scattered rocks default to `collision.solid: false`** so atmospheric dressing NEVER accidentally creates invisible snags or blocks dodge rolls.
+## 4. Gameplay Collision & Objects-vs-Effects Boundary (Hard Discipline)
+
+**Decision rule: "Is this a THING in the world, or an EFFECT happening in the world?"**
+
+| Belongs in `objects[]` (物件层 — 与方块/掩体/门/开关同一套底层) | Belongs in `art[]` / `vfx[]` (程序化美术/特效层) |
+|---|---|
+| Boulders on playable ground, rock cover, tree trunks, pillars, statues, carts, crates, props | Fireballs, meteors, flames, fire tails, smoke, fog, embers, dust motes |
+| Story clues & inspectable items: **scarves, letters, keys, relics, weapons**, chests, switches, shrines | Magic circles, runes, beams, shockwaves, spell glow, aura, particles |
+| Anything the player may click to see its name, attach `links`/`events` triggers, or collide with | Unreachable backdrop rocks/abyss spires, distant non-walkable foliage, wall-embedded glow veins |
+
+- **Never put a named clue prop (like a red scarf) or playable-area boulder in `art[]` with `solid: false`**: it then looks like an untouchable effect — unclickable, trigger-less, walk-through. Put it in `objects[]` (`kind: "interaction"`, `solid: false` for floor clues; `kind: "cover"`, `solid: true` for boulders/props) with a concrete `object.name` (e.g. `红围巾`), plus an `interact` event in `events[]` (`from: [object.id]`, `actions: [{ type: "show_message", text: ... }]` or `set_door` / `spawn_wave` / `play_cutscene`) so pressing F on it works through the standard object interaction system.
+- **Art-shaped objects must look like the thing**: a `红围巾` must be modeled with folded cloth strips, a knot, hanging tail, cream stripes and fringe (`visual.components` of rotated thin boxes), never a flat solid-red rectangle that looks like an error placeholder block.
+- Every `art[]` item still explicitly declares `collision: { solid: true|false, ... }`, and `art` defaults to `collision.solid: false` so pure effects NEVER accidentally block dodges.
 - Gameplay-significant props (pillars, shrines, crystal cover) set `collision.solid: true` with explicit `radius` and `height`, automatically feeding `WorkbenchProceduralArt.collectArtColliders` into unified collision.
+- Rock/prop footprints may use a matching square/rectangular box instead of a circle: `collision: { solid: true, size: [sx, sz] }` (or `[sx, sy, sz]`, taking `size[0]` and `size[2]`), with optional `offset: [dx, dz]` and `yaw` (radians), or local-offset polygon `collision.points: [[dx, dz], ...]`; `height` is measured upward from `position[2]` and must exceed `stepHeight` for capsule blocking. Omit `size`/`points` to keep the legacy radius octagon. `scatter` items never generate a single-position collider; place solid individual rocks along route edges so cover never seals the critical path.
+
+### Art-shaped whitebox components (`objects[].visual`)
+When a rock, tree, pillar, prop, or clue must behave like legacy level whitebox (2D plan selection, polygon footprint collision, `solid`/`walkable`/`height`, F-interaction via `interact` events, `links`/`events` state overrides, A* reachability and JSON/GLB/Unity/UE export) rather than decorative `art[]`, author a normal `objects[]` entry (`kind: "cover"` for solid boulders/trunks/pillars, `kind: "interaction"` for inspectable clues with `solid: false`) and attach an optional visual-only descriptor:
+- `object.visual = { components?: [...same declarative shapes as art.components...], preset?: "rock"|"tree", color?, accent?, roughness?, fit?: "box"|false, scale?, rotationY? }`.
+- `fit: "box"` (default) scales the visual mesh strictly inside the object's live `points` footprint rectangle and `[0..height]` — so resizing the 2D footprint resizes both art mesh and collider and visible rock never protrudes outside collision. Use `fit: false` for tree canopies where `points` is the small trunk footprint and `scale` controls canopy spread.
+- Collision, ground-snapping (`groundSnap` + `surfaceId`), reachability and whitebox-mode rendering remain 100% owned by `objects[]`. With `showArtVfx: false` (纯白盒), art-shaped objects automatically render as plain whitebox geometry with identical collision.
 
 ## 5. Budgets & Pure Whitebox Parity
 - Respect `ART_BUDGET_LIMITS`: `<= 180` art items, `<= 32` components per item, `<= 400` instances per scatter group (`<= 1600` total).

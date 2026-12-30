@@ -319,8 +319,9 @@
 
       // World transform: player plan (x, z, footY) -> Three.js (x, footY, -z)
       rootGrp.position.set(pState.x, pState.footY, -pState.z);
-      // yaw in workbench-3d.js: forward = [-cos(yaw), sin(yaw)] in Three.js XZ, local forward is -Z
-      rootGrp.rotation.y = pState.yaw - Math.PI * 0.5;
+      // yaw in workbench-3d.js: plan forward = [-cos(yaw), +sin(yaw)] -> Three.js forward = [-cos(yaw), -sin(yaw)].
+      // Local model forward is -Z; rotating -Z by rotation.y gives [-sin(r), -cos(r)], so r = π/2 - yaw.
+      rootGrp.rotation.y = Math.PI * 0.5 - pState.yaw;
     }
 
     return { group: rootGrp, update };
@@ -575,6 +576,74 @@
     return { group: grp, animated, light: lightObj };
   }
 
+  // Art-styled whitebox component visual for objects[].visual.
+  // Gameplay rules NEVER live here: collision, interaction and reachability all come
+  // from the object's own points/height/solid/kind in the standard objects framework.
+  function buildObjectVisual(THREE, object, current, baseY, height) {
+    const vis = object.visual;
+    if (!vis || typeof vis !== 'object' || !Array.isArray(current?.points) || current.points.length < 3) return null;
+    const xs = current.points.map(p => Number(p[0]) || 0), zs = current.points.map(p => Number(p[1]) || 0);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
+    const w = Math.max(0.05, maxX - minX), d = Math.max(0.05, maxZ - minZ), h = Math.max(0.05, Number(height) || 1);
+
+    const matCache = new Map();
+    const makeMat = (color, emissive, emissiveIntensity) => {
+      const key = `${color}|${emissive || ''}|${emissiveIntensity || 0}`;
+      if (!matCache.has(key)) {
+        matCache.set(key, new THREE.MeshStandardMaterial({
+          color: hexToThreeColor(THREE, color, 0x7c766b),
+          emissive: emissive ? hexToThreeColor(THREE, emissive, 0x000000) : new THREE.Color(0x000000),
+          emissiveIntensity: Number(emissiveIntensity) || (emissive ? 0.5 : 0),
+          roughness: Number.isFinite(vis.roughness) ? vis.roughness : 0.86,
+          metalness: Number.isFinite(vis.metalness) ? vis.metalness : 0.05,
+        }));
+      }
+      return matCache.get(key);
+    };
+
+    const mainColor = vis.color || object.color || '#7c766b';
+    const mainMat = makeMat(mainColor, vis.emissive, vis.emissiveIntensity);
+    const inner = new THREE.Group();
+    const comps = Array.isArray(vis.components) && vis.components.length ? vis.components
+      : vis.preset === 'tree' ? [
+        { shape: 'cylinder', radiusTop: 0.13, radiusBottom: 0.26, height: 3.8, offset: [0, 1.9, 0], color: mainColor },
+        { shape: 'cone', radius: 1.6, height: 2.8, segments: 7, offset: [0, 3.6, 0], color: vis.accent || '#245347' },
+        { shape: 'cone', radius: 1.2, height: 2.3, segments: 7, offset: [0, 4.7, 0], color: vis.accent || '#245347' },
+      ] : [
+        { shape: 'rock_cluster', radius: Math.min(w, d) * 0.38, offset: [0, h * 0.2, 0] },
+        { shape: 'cone', radius: Math.min(w, d) * 0.3, height: h * 1.4, segments: 6, offset: [w * 0.05, h * 0.45, 0] },
+      ];
+    const rng = mulberry32(Number(vis.seed || object.seed || object.id?.length * 131 || 71));
+    for (const comp of comps) {
+      const mat = comp?.color ? makeMat(comp.color, comp.emissive, comp.emissiveIntensity) : mainMat;
+      inner.add(buildComponentMesh(THREE, comp, mat, rng));
+    }
+
+    const root = new THREE.Group();
+    root.name = `ObjectVisual_${object.id}`;
+    root.position.set((minX + maxX) * 0.5, baseY, -(minZ + maxZ) * 0.5);
+    if (Number.isFinite(vis.rotationY)) root.rotation.y = vis.rotationY;
+    root.userData = { objectVisual: true, objectId: object.id };
+
+    if (vis.fit === false) {
+      // Free-scale components (e.g. tree canopy wider than the trunk collider footprint).
+      const sc = Array.isArray(vis.scale) ? vis.scale : [1, 1, 1];
+      inner.scale.set(sc[0] || 1, sc[1] || 1, sc[2] || 1);
+      root.add(inner);
+    } else {
+      // Default 'box' fit: clamp visual geometry strictly inside the collision footprint
+      // (w × d) and [0..height] so a rock's visible body never pokes outside its collider.
+      inner.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(inner);
+      const bw = Math.max(0.02, box.max.x - box.min.x), bh = Math.max(0.02, box.max.y - box.min.y), bd = Math.max(0.02, box.max.z - box.min.z);
+      const sx = w / bw, sy = h / bh, sz = d / bd;
+      inner.scale.set(sx, sy, sz);
+      inner.position.set(-w * 0.5 - box.min.x * sx, -box.min.y * sy, -d * 0.5 - box.min.z * sz);
+      root.add(inner);
+    }
+    return root;
+  }
+
   function buildProceduralArt(THREE, data, opts = {}) {
     const group = new THREE.Group();
     group.name = 'WorkbenchProceduralArtGroup';
@@ -623,22 +692,25 @@
     };
   }
 
-  // Only procedural art with explicit collision.solid === true blocks gameplay movement!
+  // Only procedural art with explicit collision.solid === true blocks gameplay movement.
+  // Shares the exact footprint builder with WorkbenchSpatial.collectUnifiedBlockers.
   function collectArtColliders(data, footY = 0) {
+    if (root.WorkbenchSpatial?.collectArtBlockers) {
+      return root.WorkbenchSpatial.collectArtBlockers(data, footY, { playerHeight: 1.8, stepHeight: 0.25 });
+    }
     const segs = [];
     for (const item of data?.art || []) {
-      if (!item?.collision?.solid || item.visible === false || !Array.isArray(item.position)) continue;
+      if (!item?.collision?.solid || item.visible === false || item.kind === 'scatter' || !Array.isArray(item.position)) continue;
       const [x, z, y = 0] = item.position;
       const h = Number(item.collision.height) || 2.0;
-      if (y > footY + 1.8 || y + h < footY + 0.25) continue;
+      if (y >= footY + 1.7 || y + h <= footY + 0.29) continue;
       const r = Math.max(0.3, Number(item.collision.radius) || 0.9);
-      const sides = 8;
       const pts = [];
-      for (let i = 0; i < sides; i++) {
-        const a = (i / sides) * Math.PI * 2;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
         pts.push([x + Math.cos(a) * r, z + Math.sin(a) * r]);
       }
-      for (let i = 0; i < sides; i++) segs.push([pts[i], pts[(i + 1) % sides]]);
+      for (let i = 0; i < 8; i++) segs.push([pts[i], pts[(i + 1) % 8]]);
     }
     return segs;
   }
@@ -854,6 +926,7 @@
     buildTerrainSceneObjects,
     createPlayerProxy,
     buildProceduralArt,
+    buildObjectVisual,
     collectArtColliders,
     createVfxRuntime,
   };

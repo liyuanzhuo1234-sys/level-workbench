@@ -1010,6 +1010,34 @@
           }
           if (!current.present || !current.points?.length) continue;
           const y = Number.isFinite(current.baseY) ? current.baseY : (elevationOf(current.floorId ?? object.floorId) + (current.baseHeight || 0));
+          // Art-styled whitebox component: object rules & collision come from objects[]
+          // (points/height/solid/kind/states), visual is only its 3D look. Pure whitebox
+          // toggle (showArtVfx === false) falls through to standard whitebox geometry.
+          if (object.visual && gl.showArtVfx && window.WorkbenchProceduralArt?.buildObjectVisual) {
+            const vgrp = window.WorkbenchProceduralArt.buildObjectVisual(THREE, object, current, y, current.height || 1);
+            if (vgrp) {
+              scene.add(vgrp);
+              const box = current.box;
+              const height = Math.max(.05, current.height || 1);
+              const hit = planMesh(THREE, current.points, { y, depth: height, material: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }) });
+              pick(hit, object.id, 'object');
+              if (!isWalk() || state.selected === object.id) {
+                const line = outline(THREE, current.points, y + .05, new THREE.LineBasicMaterial({ color: color3d(object.color, '#c8b494') }));
+                scene.add(line);
+              }
+              if (isWalk() && object.kind === 'interaction') {
+                const cx = box ? (box.minX + box.maxX) * 0.5 : 0, cz = box ? (box.minZ + box.maxZ) * 0.5 : 0;
+                const beacon = new THREE.Mesh(
+                  new THREE.RingGeometry(.55, .72, 24),
+                  new THREE.MeshBasicMaterial({ color: 0x36c2b4, side: THREE.DoubleSide, transparent: true, opacity: .75 }),
+                );
+                beacon.rotation.x = -Math.PI / 2;
+                beacon.position.set(cx, y + .05, -cz);
+                scene.add(beacon);
+              }
+              continue;
+            }
+          }
           if (object.kind === 'ladder') {
             const lad = G.resolveLadderGeometry ? G.resolveLadderGeometry(data, object, { overrides }) : null;
             if (!lad) continue;
@@ -1995,9 +2023,22 @@
           return { segs, effectiveRadius: railMargin };
         }
       }
-      segs.push(...window.WorkbenchSpatial.collectUnifiedBlockers(data, footY, {
-        ...opts, overrides, stepHeight: stepH, playerHeight: playerH, liveCrates: gl.playtest.crates,
-      }));
+      // Within a single physics tick, enemies/player at the same elevation query the
+      // exact same static blocker set (LOS, capsule movement, attack blockers). Memoize
+      // per tick on gl.playtest so initPlaytest resets it; disable when movable crates exist.
+      const canMemo = !opts.bypassMemo && !(gl.playtest.crates && gl.playtest.crates.size);
+      const memoKey = canMemo ? [Math.round(footY * 50), activeRamp ? activeRamp.id : '', opts.ignoreCrateId || '', JSON.stringify(overrides)].join('|') : '';
+      let unified = canMemo && gl.playtest.blockerMemo ? gl.playtest.blockerMemo.get(memoKey) : null;
+      if (!unified) {
+        unified = window.WorkbenchSpatial.collectUnifiedBlockers(data, footY, {
+          ...opts, overrides, stepHeight: stepH, playerHeight: playerH, liveCrates: gl.playtest.crates,
+        });
+        if (canMemo) {
+          if (!gl.playtest.blockerMemo) gl.playtest.blockerMemo = new Map();
+          gl.playtest.blockerMemo.set(memoKey, unified);
+        }
+      }
+      segs.push(...unified);
 
       let effectiveRadius = baseR;
       if (gl.playtest.carriedCrateId && !opts.ignoreCrateId) {
@@ -4145,6 +4186,8 @@
     function stepPlaytest(dt = 1 / 60, moveDirWorld = null) {
       if (!state.data || !isWalk()) return;
       initPlaytest(false);
+      gl.playtest.blockerMemo = new Map();
+      gl.playtest.navBudget = 2;
       const data = state.data;
       const pm = activePlayerMetrics();
       let needsDraw = false;
@@ -4839,14 +4882,19 @@
         if (npc.attackCd > 0) npc.attackCd = Math.max(0, npc.attackCd - dt);
         const dx = px - npc.x, dz = pz - npc.z;
         const dist = Math.hypot(dx, dz);
-        const blockers = collectWalkBlockers(npc.y, null, cached).segs;
-        const hasLos = Math.abs(py - npc.y) < 1.6 && !S.segmentBlocked(npc.x, npc.z, px, pz, blockers, 0.2);
-        if (!npc.alerted && dist <= Math.max(8.5, npc.sightRange || 8.5) && Math.abs(npc.y - py) <= 3.5 && hasLos) {
-          npc.alerted = true;
+        const dyAbs = Math.abs(py - npc.y);
+        const isBoss = npc.tier === 'boss';
+        // Skip LOS blocker collection for distant/unalerted NPCs and leash cross-floor aggro.
+        if (npc.alerted && (dist > (isBoss ? 28 : 22) || dyAbs > (isBoss ? 5 : 4.2))) {
+          npc.alerted = false; npc._chasePath = null; npc.movePath = null; continue;
         }
+        if (!npc.alerted && (dist > Math.max(8.5, npc.sightRange || 8.5) || dyAbs > 3.5)) continue;
+        const blockers = collectWalkBlockers(npc.y, null, cached).segs;
+        const hasLos = dyAbs < 1.6 && !S.segmentBlocked(npc.x, npc.z, px, pz, blockers, 0.2);
+        if (!npc.alerted && hasLos) npc.alerted = true;
         if (!npc.alerted) continue;
         const atkRange = npc.attackRange || 2.1;
-        if ((!hasLos || dist > atkRange * 0.92) && dist < 26) {
+        if ((!hasLos || dist > atkRange * 0.92) && dist < (isBoss ? 26 : 20)) {
           // Use shared blocker check + unified multi-layer A* navigation (NEVER walk through walls, cliffs, or void!)
           const step = Math.min(hasLos ? dist - atkRange * 0.85 : dist, (npc.speed || 3.0) * dt);
           if (step > 0.01) {
@@ -4854,9 +4902,14 @@
             const directBlocked = !hasLos || S.segmentBlocked(npc.x, npc.z, px, pz, blockers, 0.32);
             if (directBlocked) {
               if (!npc._chasePath || (nowMs - (npc._chaseAt || 0)) > 450) {
-                const path = G.findNavPath ? G.findNavPath(state.data, { x: npc.x, z: npc.z, y: npc.y }, { x: px, z: pz, y: py }, { overrides }) : null;
-                npc._chasePath = path && path.length > 1 ? path.slice(1) : [];
-                npc._chaseAt = nowMs;
+                if ((gl.playtest.navBudget ?? 0) > 0) {
+                  gl.playtest.navBudget -= 1;
+                  const path = G.findNavPath ? G.findNavPath(state.data, { x: npc.x, z: npc.z, y: npc.y }, { x: px, z: pz, y: py }, { overrides }) : null;
+                  npc._chasePath = path && path.length > 1 ? path.slice(1) : [];
+                  npc._chaseAt = nowMs;
+                } else if (!npc._chasePath) {
+                  npc._chasePath = [];
+                }
               }
               if (npc._chasePath && npc._chasePath.length) {
                 while (npc._chasePath.length && Math.hypot(npc._chasePath[0].x - npc.x, npc._chasePath[0].z - npc.z) < 0.45) {
@@ -5171,6 +5224,7 @@
       gl.pivot = [nx, g.y + 1.0, -nz];
       gl.isoPlay.curLookX = nx; gl.isoPlay.curLookY = g.y + 1.0; gl.isoPlay.curLookZ = -nz;
       syncPlayerFromCam();
+      updateWalkHud();
       showPlaytestBanner(`${mode === 'single' ? '🎯 单节点预览' : '▶ 连续体验'}：${node.title || node.id}`, false);
       window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
       request();
@@ -5565,9 +5619,28 @@
     const MINI_MAX = 200, MINI_PAD = 8;
 
     function miniPlan() {
-      const key = `${state.key}|${state.floor}`;
-      if (gl.mini.key === key && gl.mini.plan) return;
-      const b = ctx.boundsOf(state.data, state.floor);
+      const key = `${state.key}|${state.floor}|${state.revision}|${window.devicePixelRatio}`;
+      if (gl.mini.key === key && gl.mini.plan && gl.mini.source === state.data) return;
+      const terrain = window.WorkbenchTerrain?.compileTerrain(state.data);
+      const visible = new Set((state.data.terrain?.surfaces || [])
+        .filter(s => !s.floorId || ctx.floorMatches(s)).map(s => s.id));
+      const surfaces = (terrain?.surfaces || [])
+        .filter(s => visible.has(s.id) && s.bbox && s.walkable && s.triData.some(t => t.walkable))
+        .sort((a, b) => a.layer - b.layer || a.bbox.maxY - b.bbox.maxY);
+      const rooms = (state.data.rooms || []).filter(r => r.points?.length && ctx.floorMatches(r));
+      const stairs = (state.data.stairs || []).filter(s => s.points?.length && ctx.floorMatches(s));
+      // Fit playable geometry, not sky, backdrops or the bounds of a selected route.
+      const b = surfaces.length ? { minX: Infinity, minZ: Infinity, maxX: -Infinity, maxZ: -Infinity } : ctx.boundsOf(state.data, state.floor);
+      if (surfaces.length) {
+        const include = (x, z) => {
+          b.minX = Math.min(b.minX, x); b.maxX = Math.max(b.maxX, x);
+          b.minZ = Math.min(b.minZ, z); b.maxZ = Math.max(b.maxZ, z);
+        };
+        for (const { bbox } of surfaces) {
+          include(bbox.minX, bbox.minZ); include(bbox.maxX, bbox.maxZ);
+        }
+        for (const shape of [...rooms, ...stairs]) for (const [x, z] of shape.points) include(x, z);
+      }
       const w = Math.max(1, b.maxX - b.minX), d = Math.max(1, b.maxZ - b.minZ);
       const scale = (MINI_MAX - MINI_PAD * 2) / Math.max(w, d);
       const width = Math.round(w * scale + MINI_PAD * 2), height = Math.round(d * scale + MINI_PAD * 2);
@@ -5583,8 +5656,36 @@
         points.forEach((p, i) => (i ? c.lineTo(...to(p)) : c.moveTo(...to(p))));
         if (close) c.closePath();
       };
-      for (const room of state.data.rooms || []) {
-        if (!room.points?.length || !ctx.floorMatches(room)) continue;
+      // Use the same triangles as movement and rendering. A single fill avoids
+      // hairline seams; only the perimeter is stroked, never mesh diagonals.
+      if (surfaces.length) {
+        c.fillStyle = '#16232e';
+        c.fillRect(0, 0, width, height);
+      }
+      for (const s of surfaces) {
+        c.beginPath();
+        for (const t of s.triData) {
+          if (!t.walkable) continue;
+          c.moveTo(...to([t.a[0], t.a[2]]));
+          c.lineTo(...to([t.b[0], t.b[2]]));
+          c.lineTo(...to([t.c[0], t.c[2]]));
+          c.closePath();
+        }
+        c.fillStyle = s.kind === 'bridge' ? '#e6b86f' : color3d(s.color, '#839b92');
+        c.fill();
+        if (s.kind !== 'bridge') {
+          c.fillStyle = 'rgba(223,239,246,.26)';
+          c.fill();
+        }
+        c.beginPath();
+        for (const edge of s.boundaryEdges) {
+          c.moveTo(...to(edge.a)); c.lineTo(...to(edge.b));
+        }
+        c.lineWidth = .85;
+        c.strokeStyle = s.kind === 'bridge' ? '#fff1bf' : '#c1d4d4';
+        c.stroke();
+      }
+      for (const room of [...rooms, ...stairs]) {
         trace(room.points, true);
         c.fillStyle = color3d(room.color, '#e7dcc5');
         c.fill();
@@ -5592,14 +5693,17 @@
         c.strokeStyle = '#6b5b45';
         c.stroke();
       }
-      const main = (state.data.routes || []).find(route => route.kind === 'main' && ctx.floorMatches(route));
-      if (main?.points?.length > 1) {
-        trace(main.points, false);
-        c.lineWidth = 1.4;
-        c.strokeStyle = '#a34f40';
-        c.stroke();
+      const main = (state.data.routes || []).find(route => route.kind === 'main');
+      if (main && state.layers?.routes !== false) {
+        c.lineWidth = 1.2;
+        c.strokeStyle = surfaces.length ? '#573c2b' : '#a34f40';
+        if (surfaces.length) c.setLineDash([3, 3]);
+        for (const section of ctx.visibleRouteSections(main)) {
+          trace(section, false);
+          c.stroke();
+        }
       }
-      Object.assign(gl.mini, { key, plan, map: { b, scale, width, height, ratio } });
+      Object.assign(gl.mini, { key, source: state.data, plan, map: { b, scale, width, height, ratio } });
       const mini = $('gl3dMini');
       mini.width = width * ratio;
       mini.height = height * ratio;
@@ -5610,7 +5714,7 @@
     // Where the four screen corners land on the ground (pivot height); rays that
     // never reach it are clamped so a horizon view still shows a sensible wedge.
     function groundFootprint() {
-      const THREE = gl.THREE, ray = new THREE.Raycaster(), height = gl.pivot[1];
+      const THREE = gl.THREE, ray = new THREE.Raycaster(), height = isWalk() ? gl.walkState.footY : gl.pivot[1];
       return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => {
         ray.setFromCamera(new THREE.Vector2(x, y), gl.camera);
         const { origin, direction } = ray.ray;
@@ -5636,16 +5740,18 @@
       c.beginPath();
       gl.mini.footprint.forEach((p, i) => (i ? c.lineTo(...to(p)) : c.moveTo(...to(p))));
       c.closePath();
-      c.fillStyle = 'rgba(100,130,95,.2)';
+      c.fillStyle = 'rgba(123,201,219,.10)';
       c.fill();
-      c.lineWidth = 1.2;
-      c.strokeStyle = '#64825f';
+      c.lineWidth = 1;
+      c.strokeStyle = 'rgba(93,168,184,.7)';
       c.stroke();
-      const [px, py] = to([gl.pivot[0], -gl.pivot[2]]);
-      c.strokeStyle = '#2f403b';
-      c.beginPath();
-      c.moveTo(px - 4, py); c.lineTo(px + 4, py); c.moveTo(px, py - 4); c.lineTo(px, py + 4);
-      c.stroke();
+      if (!isWalk()) {
+        const [px, py] = to([gl.pivot[0], -gl.pivot[2]]);
+        c.strokeStyle = '#2f403b';
+        c.beginPath();
+        c.moveTo(px - 4, py); c.lineTo(px + 4, py); c.moveTo(px, py - 4); c.lineTo(px, py + 4);
+        c.stroke();
+      }
       if (gl.walkState.navPath && gl.walkState.navPath.length >= 2) {
         c.save();
         c.beginPath();
@@ -5670,16 +5776,14 @@
         // Eye and heading in plan space (world z is plan -z).
         const [ex, ey] = to([gl.cam.x, -gl.cam.z]);
         const heading = [-Math.cos(gl.cam.yaw), Math.sin(gl.cam.yaw)];
-        c.fillStyle = '#64825f';
-        c.strokeStyle = '#64825f';
+        c.save();
+        c.translate(ex, ey);
+        c.rotate(Math.atan2(-heading[1], heading[0]));
         c.beginPath();
-        c.arc(ex, ey, 4, 0, Math.PI * 2);
-        c.fill();
-        c.beginPath();
-        c.moveTo(ex, ey);
-        c.lineTo(ex + heading[0] * 12, ey - heading[1] * 12);
-        c.lineWidth = 2;
-        c.stroke();
+        c.moveTo(8, 0); c.lineTo(-5, -5); c.lineTo(-3, 0); c.lineTo(-5, 5); c.closePath();
+        c.strokeStyle = '#15232c'; c.lineWidth = 2.5; c.lineJoin = 'round'; c.stroke();
+        c.fillStyle = '#ffdb59'; c.fill();
+        c.restore();
       }
     }
 
@@ -5819,6 +5923,7 @@
       const signature = JSON.stringify([state.key, state.revision, state.floor, state.layers, gl.cutaway, gl.shadows, isWalk(), isIso() && !gl.isoWalls, ctx.exitKey?.(), ctx.theme?.(), ctx.overrides?.() || {}]);
       if (signature !== gl.signature || !gl.scene) {
         gl.cursor = null; // its meshes went with the old scene
+        gl.mini.plan = null;
         build();
         paintCursor();
         gl.signature = signature;

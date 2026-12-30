@@ -32,6 +32,11 @@ Never start by dumping random Perlin noise and hoping a level emerges:
 - Steep faces exceeding `maxSlopeDeg` automatically become non-walkable blockers; never allow a walkable visual road to exceed `maxSlopeDeg` or a cliff to lack boundary collision.
 - After any terrain sculpt or vertex edit (`WorkbenchTerrain.applyTerrainEdit`), automatically re-ground affected `routes[]`, `art[]`, `vfx[]`, `storyNodes[]`, and terrain-hosted `enemies[]`.
 
+## 4b. Boulders, Trees & Props on Terrain: Use `objects[]` with `visual`
+- Boulders on walkable slopes, rock formations acting as cover, tree trunks and ground props belong in `objects[]` (`kind: "cover"`, `solid: true`, `walkable: false`, `climbable: false`, `groundSnap: true` + `surfaceId` / `elevation` from `sampleSurfaceAt`) with `object.visual` (`components` rock/tree shapes, `fit: "box"` for rocks so visual stays inside `points`).
+- Set `points` to the true blocker footprint: rock outline rectangle for boulders, a small trunk square (`~0.8m × 0.8m`) for trees (with `visual.fit: false` so the canopy spreads wider overhead without blocking movement). Never place object centers over non-walkable void.
+- Reserve `art[]` / `scatter` for non-physical atmosphere and unreachable background scenery (distant cliff spires, fog wisps, floating spores, emissive wall veins); reserve `vfx[]` for fire, meteors, smoke and impacts.
+
 ## 5. Verification Checklist
 - Can the player walk smoothly across slopes, ascend/descend ramps, cross a `layer: 1` bridge over a `layer: 0` creekbed, and stay blocked at cliffs & cave walls?
 - Does modifying elevation via `applyTerrainEdit` or `apply_patch` keep props, nodes, and routes grounded with zero floating or sunken geometry?
