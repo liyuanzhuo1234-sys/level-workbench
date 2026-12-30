@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.0.4] - 2026-12-30
+
+### P0 — Unified Spatial & Stage Pacing + Terrain Heatmaps
+- `ViewerPacing` now uses `WorkbenchTerrain.sampleAllLayersAt` for true route/enemy ground elevation and physical `layer` (bridge vs ground below), replacing the fixed 0.65m floor-elevation filter. Occlusion uses `WorkbenchSpatial.collectUnifiedBlockers` (room walls, doors, terrain cave walls/cliffs, independent walls and solid props).
+- Universal smooth cross-layer & same-layer coupling: 3D distance + continuous `verticalLambda` factor + occlusion, configurable via `meta.pacing.verticalLambda`.
+- Stage/wave analysis derived from `events`/`links` (`spawn_npc`, `spawn_wave`, `move_npc`, `kill`/`kill_all`, `boss_phase`), cutscene `signal` spawn actions and `storyNodes`. Unspawned waves never count in opening pressure; repeated waves at the same spot appear as separate causal stage beats. All curves marked `basis: "predicted"`.
+- `ViewerPacing.computeHeat` draws heat only on walkable rooms and walkable terrain triangles, separated by floor and layer. 3D heat drapes each terrain layer on its own triangles. Editor panel adds `空间曲线 / 波次节奏` toggle while keeping hover, peak and rest analysis. Agent `pacingSummary` uses the identical engine/parameters and includes stage summaries.
+
+### P1 — Art-shaped Whitebox Objects (`objects[].visual`)
+- Fit visual strictly inside the actual `points` polygon (interior center search + binary scale) rather than circumscribed bounding rectangle; `rotationY` pre-rotates components and pure scale→rotation→translation hierarchy prevents shear. Explicit `overhang: true` (or `fit: false`) marks non-collision overhangs such as tree canopies.
+- `visual` shares `art[]` component whitelist, 32-component cap, forbidden code-key checks and art budget. Movable crate skins follow live crate meshes; stateful gates follow `present`; `pressure-plate` keeps native feedback. Fixed movable crate ground support on freeform terrain (`supportSurfaceForBox` now samples `WorkbenchTerrain.sampleSurfaceAt`). Added read-only `view3d.visualAudit()`.
+
+### P2 — HTML Export Consistency
+- Preserve `terrain.surfaces[].floorId` and `objects[].visual` gameplay/visual fields. Explicit nested whitelist for `visual`, `components` and `material` strips internal notes/memos (`notes`, `internalReviewMemo`) while preserving all rendering parameters. Verified offline via `file://` with network disabled.
+
+### Regression Tests
+- New `tests/pacing-unified.cjs` and `tests/visual-export-integrity.cjs`; original Node suites (`spatial`, `nextgen`, `brain-and-routing`, `editor`, `refactor-acceptance`) unchanged and passing. `browser-acceptance.cjs` accepts optional `LW_BROWSER_CHANNEL` override (default `chrome`).
+
 ## [2.0.1] - 2026-12-30
 
 - Add freeform surfaces to the editor selection, placement, inspector, undo and review workflow. Polygon handles and brushes edit the map data used by the 3D view.

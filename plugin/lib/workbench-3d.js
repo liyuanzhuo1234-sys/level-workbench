@@ -927,21 +927,54 @@
         }
       }
 
-      // Pressure heatmap draped on each visible floor (same field as the 2D layer).
+      // Pressure heatmap: room floors via exact room polygons; freeform terrain & bridges
+      // draped on their actual per-layer walkable triangles (bridge & under-bridge separate).
       gl.heatPlanes = 0;
       if (layers.heat) {
-        const floorIds = visibleFloorIds;
-        for (const floorId of floorIds) {
-          const field = ctx.heatField(floorId);
-          if (!field) continue;
-          const fb = field.bounds;
-          const texture = new THREE.CanvasTexture(field.canvas);
-          texture.minFilter = THREE.LinearFilter;
-          const plane = fieldPlane(fb, floorId, .035, texture);
-          if (!plane) continue;
-          plane.renderOrder = 2;
-          scene.add(plane);
-          gl.heatPlanes += 1;
+        const allField = ctx.heatField(state.floor || 'all');
+        if (allField) {
+          const roomTex = new THREE.CanvasTexture(allField.canvas);
+          roomTex.minFilter = THREE.LinearFilter;
+          const roomMat = new THREE.MeshBasicMaterial({ map: roomTex, transparent: true, depthWrite: false });
+          for (const r of data.rooms || []) {
+            if (!r.points?.length || !ctx.floorMatches(r)) continue;
+            const mesh = planMesh(THREE, r.points, { y: elevationOf(r.floorId) + .035, material: roomMat, openings: openingsFor(r.floorId), uvBounds: allField.bounds });
+            if (!mesh) continue;
+            mesh.renderOrder = 2;
+            scene.add(mesh);
+            gl.heatPlanes += 1;
+          }
+        }
+        if (window.WorkbenchTerrain && data.terrain?.surfaces?.length) {
+          const comp = window.WorkbenchTerrain.compileTerrain(state.data);
+          for (const raw of data.terrain.surfaces) {
+            if (raw.walkable === false || raw.kind === 'riverbed' || !ctx.floorMatches({ ...raw, _type: 'terrain' })) continue;
+            const cs = comp.surfaces.find(x => x.id === raw.id);
+            if (!cs) continue;
+            const field = ctx.heatField(state.floor || 'all', [raw.id]);
+            if (!field) continue;
+            const fb = field.bounds;
+            const pos = [], uv = [];
+            for (const td of cs.triData) {
+              if (!td.walkable) continue;
+              for (const v of [td.a, td.c, td.b]) {
+                pos.push(v[0], v[1] + .07, -v[2]);
+                uv.push((v[0] - fb.minX) / Math.max(1e-6, fb.maxX - fb.minX), (fb.maxZ - v[2]) / Math.max(1e-6, fb.maxZ - fb.minZ));
+              }
+            }
+            if (!pos.length) continue;
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+            geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+            const tex = new THREE.CanvasTexture(field.canvas);
+            tex.flipY = false;
+            tex.minFilter = THREE.LinearFilter;
+            const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.renderOrder = 2;
+            scene.add(mesh);
+            gl.heatPlanes += 1;
+          }
         }
       }
 
@@ -1004,6 +1037,15 @@
               new THREE.LineBasicMaterial({ color: (caps ? caps.canCarry : mvCfg.carryable) ? 0x5d3d12 : 0x352e27 }),
             );
             crateMesh.add(wire);
+            // Optional art skin rides on the live crate mesh so push/carry/hide state never diverges.
+            if (object.visual && gl.showArtVfx && window.WorkbenchProceduralArt?.buildObjectVisual) {
+              const skin = window.WorkbenchProceduralArt.buildObjectVisual(THREE, object, current, baseY, h);
+              if (skin) {
+                skin.position.set(skin.position.x - cx, skin.position.y - (baseY + h / 2), skin.position.z - (-cz));
+                skin.traverse(o => { o.raycast = () => {}; }); // picking stays on crate box mesh
+                crateMesh.add(skin);
+              }
+            }
             pick(crateMesh, object.id, 'object');
             gl.dyn.crates.set(object.id, { mesh: crateMesh, width: w, depth: d, height: h, baseColor: crateColor });
             continue;
@@ -1013,7 +1055,7 @@
           // Art-styled whitebox component: object rules & collision come from objects[]
           // (points/height/solid/kind/states), visual is only its 3D look. Pure whitebox
           // toggle (showArtVfx === false) falls through to standard whitebox geometry.
-          if (object.visual && gl.showArtVfx && window.WorkbenchProceduralArt?.buildObjectVisual) {
+          if (object.visual && object.kind !== 'pressure-plate' && gl.showArtVfx && window.WorkbenchProceduralArt?.buildObjectVisual) {
             const vgrp = window.WorkbenchProceduralArt.buildObjectVisual(THREE, object, current, y, current.height || 1);
             if (vgrp) {
               scene.add(vgrp);
@@ -1025,8 +1067,8 @@
                 const line = outline(THREE, current.points, y + .05, new THREE.LineBasicMaterial({ color: color3d(object.color, '#c8b494') }));
                 scene.add(line);
               }
+              const cx = box ? (box.minX + box.maxX) * 0.5 : 0, cz = box ? (box.minZ + box.maxZ) * 0.5 : 0;
               if (isWalk() && object.kind === 'interaction') {
-                const cx = box ? (box.minX + box.maxX) * 0.5 : 0, cz = box ? (box.minZ + box.maxZ) * 0.5 : 0;
                 const beacon = new THREE.Mesh(
                   new THREE.RingGeometry(.55, .72, 24),
                   new THREE.MeshBasicMaterial({ color: 0x36c2b4, side: THREE.DoubleSide, transparent: true, opacity: .75 }),
@@ -1034,6 +1076,29 @@
                 beacon.rotation.x = -Math.PI / 2;
                 beacon.position.set(cx, y + .05, -cz);
                 scene.add(beacon);
+              }
+              if (Array.isArray(object.states) && object.states.length) {
+                const stId = String(current.stateId || '').toLowerCase();
+                const active = ['open', 'on', 'active', 'pressed', 'unlocked', 'true', '1'].includes(stId);
+                const ring = new THREE.Mesh(
+                  new THREE.RingGeometry(.32, .48, 20),
+                  new THREE.MeshBasicMaterial({ color: active ? 0x58d68d : 0xe0a43b, side: THREE.DoubleSide, transparent: true, opacity: .85 }),
+                );
+                ring.rotation.x = -Math.PI / 2;
+                ring.position.set(cx, y + .06, -cz);
+                scene.add(ring);
+              }
+              if (object.kind === 'ladder' && isWalk()) {
+                const lad = G.resolveLadderGeometry ? G.resolveLadderGeometry(data, object, { overrides }) : null;
+                if (lad?.climbable) {
+                  for (const [bp, by] of [[lad.bottomExit, lad.bottomY], [lad.topExit, lad.topY]]) {
+                    if (!bp) continue;
+                    const ring = new THREE.Mesh(new THREE.RingGeometry(.34, .46, 20), new THREE.MeshBasicMaterial({ color: 0xd98a2b, side: THREE.DoubleSide, transparent: true, opacity: .72 }));
+                    ring.rotation.x = -Math.PI / 2;
+                    ring.position.set(bp[0], by + .05, -bp[1]);
+                    scene.add(ring);
+                  }
+                }
               }
               continue;
             }
@@ -1827,6 +1892,14 @@
         if (y <= curBaseY + maxStepUp && (bestY === null || y > bestY)) {
           bestY = y;
           supportId = fid;
+        }
+      }
+      // 3b) Freeform terrain surfaces underneath (ground / slope / bridge decks)
+      if (window.WorkbenchTerrain && data.terrain?.surfaces?.length) {
+        const hit = window.WorkbenchTerrain.sampleSurfaceAt(data, cx, cz, curBaseY, { stepHeight: maxStepUp, allowDrop: true, maxDrop: 0.6 });
+        if (hit && hit.walkable && hit.y <= curBaseY + maxStepUp && (bestY === null || hit.y > bestY)) {
+          bestY = hit.y;
+          supportId = hit.surfaceId;
         }
       }
       return bestY !== null ? { y: bestY, valid: true, supportId } : { y: curBaseY, valid: false, supportId: null };
@@ -6906,6 +6979,44 @@
             const center = box.getCenter(new gl.THREE.Vector3());
             return [+center.x.toFixed(2), +(-center.z).toFixed(2), +box.max.y.toFixed(2), +box.min.y.toFixed(2)];
           });
+        },
+        // Read-only audit of art-styled object visuals: checks every mesh vertex against the
+        // object's live points footprint polygon. Overhang groups are reported, not failed.
+        visualAudit() {
+          if (!gl.scene || !gl.THREE) return [];
+          const out = [];
+          const pip = (pt, poly) => (G.pointInPolygon ? G.pointInPolygon(pt, poly) : false);
+          const segD = (p, a, b) => {
+            const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz;
+            const t = l2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / l2)) : 0;
+            return Math.hypot(p[0] - (a[0] + dx * t), p[1] - (a[1] + dz * t));
+          };
+          gl.scene.updateMatrixWorld(true);
+          gl.scene.traverse(group => {
+            if (!group.userData?.objectVisual || !group.visible) return;
+            const obj = (state.data?.objects || []).find(o => o.id === group.userData.objectId);
+            if (!obj?.points?.length) return;
+            let total = 0, outside = 0, maxOut = 0, minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+            group.traverse(node => {
+              if (!node.isMesh || !node.geometry?.attributes?.position) return;
+              let vis = node;
+              while (vis) { if (vis.visible === false) return; vis = vis.parent; }
+              const attr = node.geometry.attributes.position;
+              for (let i = 0; i < attr.count; i++) {
+                const wp = new gl.THREE.Vector3().fromBufferAttribute(attr, i).applyMatrix4(node.matrixWorld);
+                const px = wp.x, pz = -wp.z;
+                total++;
+                minX = Math.min(minX, px); maxX = Math.max(maxX, px); minZ = Math.min(minZ, pz); maxZ = Math.max(maxZ, pz);
+                if (!pip([px, pz], obj.points)) {
+                  let d = Infinity;
+                  for (let k = 0; k < obj.points.length; k++) d = Math.min(d, segD([px, pz], obj.points[k], obj.points[(k + 1) % obj.points.length]));
+                  if (d > 0.03) { outside++; maxOut = Math.max(maxOut, d); }
+                }
+              }
+            });
+            out.push({ id: obj.id, overhang: Boolean(group.userData.overhang), totalVertices: total, outsideVertices: outside, maxOutsideDistance: +maxOut.toFixed(3), bbox: total ? [+minX.toFixed(2), +minZ.toFixed(2), +maxX.toFixed(2), +maxZ.toFixed(2)] : null });
+          });
+          return out.sort((a, b) => String(a.id).localeCompare(String(b.id)));
         },
         screenOf,
         screenOfPoint,

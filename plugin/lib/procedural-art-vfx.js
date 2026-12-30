@@ -619,29 +619,150 @@
       inner.add(buildComponentMesh(THREE, comp, mat, rng));
     }
 
-    const root = new THREE.Group();
-    root.name = `ObjectVisual_${object.id}`;
-    root.position.set((minX + maxX) * 0.5, baseY, -(minZ + maxZ) * 0.5);
-    if (Number.isFinite(vis.rotationY)) root.rotation.y = vis.rotationY;
-    root.userData = { objectVisual: true, objectId: object.id };
+    const rawRot = Number(vis.rotationY) || 0;
+    const rotY = Math.abs(rawRot) > Math.PI * 2.5 ? (rawRot * Math.PI) / 180 : rawRot;
+    const allowOverhang = vis.overhang === true || vis.fit === false;
 
-    if (vis.fit === false) {
-      // Free-scale components (e.g. tree canopy wider than the trunk collider footprint).
+    if (allowOverhang) {
+      // Explicit non-collision overhang (e.g. tree canopy): pure scale -> pure rotation -> pure translation.
+      const root = new THREE.Group();
+      root.name = `ObjectVisual_${object.id}`;
+      root.position.set((minX + maxX) * 0.5, baseY, -(minZ + maxZ) * 0.5);
+      root.userData = { objectVisual: true, objectId: object.id, overhang: true };
+      const transGroup = new THREE.Group();
+      const off = Array.isArray(vis.offset) ? vis.offset : [0, 0, 0];
+      transGroup.position.set(Number(off[0]) || 0, Number(off[1]) || 0, Number(off[2]) || 0);
+      const rotGroup = new THREE.Group();
+      rotGroup.rotation.y = rotY;
+      const scaleGroup = new THREE.Group();
       const sc = Array.isArray(vis.scale) ? vis.scale : [1, 1, 1];
-      inner.scale.set(sc[0] || 1, sc[1] || 1, sc[2] || 1);
-      root.add(inner);
-    } else {
-      // Default 'box' fit: clamp visual geometry strictly inside the collision footprint
-      // (w × d) and [0..height] so a rock's visible body never pokes outside its collider.
-      inner.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(inner);
-      const bw = Math.max(0.02, box.max.x - box.min.x), bh = Math.max(0.02, box.max.y - box.min.y), bd = Math.max(0.02, box.max.z - box.min.z);
-      const sx = w / bw, sy = h / bh, sz = d / bd;
-      inner.scale.set(sx, sy, sz);
-      inner.position.set(-w * 0.5 - box.min.x * sx, -box.min.y * sy, -d * 0.5 - box.min.z * sz);
-      root.add(inner);
+      scaleGroup.scale.set(sc[0] || 1, sc[1] || 1, sc[2] || 1);
+      rotGroup.add(inner);
+      scaleGroup.add(rotGroup);
+      transGroup.add(scaleGroup);
+      root.add(transGroup);
+      return root;
     }
-    return root;
+
+    // Candidate orientation is PURE polygon math (no mesh reparenting between candidates).
+    const cx = (minX + maxX) * 0.5, cz = (minZ + maxZ) * 0.5;
+    let longestEdge = -1, baseAngle = 0;
+    for (let i = 0; i < current.points.length; i++) {
+      const a = current.points[i], b = current.points[(i + 1) % current.points.length];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len > longestEdge) { longestEdge = len; baseAngle = Math.atan2(b[1] - a[1], b[0] - a[0]); }
+    }
+
+    const pip = (pt, poly) => {
+      if (root.WorkbenchGeometry?.pointInPolygon) return root.WorkbenchGeometry.pointInPolygon(pt, poly);
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i][0], zi = poly[i][1], xj = poly[j][0], zj = poly[j][1];
+        if (((zi > pt[1]) !== (zj > pt[1])) && (pt[0] < (xj - xi) * (pt[1] - zi) / (zj - zi) + xi)) inside = !inside;
+      }
+      return inside;
+    };
+
+    const calcCandidate = theta => {
+      const ex = new THREE.Vector3(Math.cos(theta), 0, -Math.sin(theta));
+      const up = new THREE.Vector3(0, 1, 0);
+      const ez = new THREE.Vector3(Math.sin(theta), 0, Math.cos(theta));
+      const rotM = new THREE.Matrix4().makeBasis(ex, up, ez);
+      const invRot = rotM.clone().invert();
+      const local = current.points.map(p => new THREE.Vector3(p[0] - cx, 0, -(p[1] - cz)).applyMatrix4(invRot));
+      const lxs = local.map(v => v.x), lzs = local.map(v => v.z);
+      const lw = Math.max(0.02, Math.max(...lxs) - Math.min(...lxs)), ld = Math.max(0.02, Math.max(...lzs) - Math.min(...lzs));
+
+      // Candidate inner centers: bbox center, vertex centroid, and an interior grid (right
+      // triangles & L-shapes need their inscribed box shifted off the bbox center).
+      const centers = [[cx, cz], [current.points.reduce((s, p) => s + p[0], 0) / current.points.length, current.points.reduce((s, p) => s + p[1], 0) / current.points.length]];
+      for (let i = 1; i < 6; i++) {
+        for (let j = 1; j < 6; j++) {
+          const x = minX + ((maxX - minX) * i) / 6, z = minZ + ((maxZ - minZ) * j) / 6;
+          if (pip([x, z], current.points)) centers.push([x, z]);
+        }
+      }
+      let bestT = 0, bestOx = cx, bestOz = cz;
+      for (const [ox, oz] of centers) {
+        if (!pip([ox, oz], current.points)) continue;
+        const fits = t => {
+          const hw = (lw * t) / 2, hd = (ld * t) / 2;
+          for (let gx = -2; gx <= 2; gx++) {
+            for (let gz = -2; gz <= 2; gz++) {
+              // local X maps to plan (cosθ, sinθ), local Z maps to plan (sinθ, -cosθ)
+              const lx = (gx / 2) * hw, lz = (gz / 2) * hd;
+              const px = ox + lx * Math.cos(theta) + lz * Math.sin(theta);
+              const pz = oz + lx * Math.sin(theta) - lz * Math.cos(theta);
+              if (!pip([px, pz], current.points)) return false;
+            }
+          }
+          return true;
+        };
+        let lo = 0, hi = 1;
+        for (let iter = 0; iter < 14; iter++) {
+          const mid = (lo + hi) * 0.5;
+          if (fits(mid)) lo = mid; else hi = mid;
+        }
+        if (lo > bestT + 1e-5) { bestT = lo; bestOx = ox; bestOz = oz; }
+      }
+      const m = rotM.clone();
+      m.setPosition(new THREE.Vector3(bestOx, baseY, -bestOz));
+      return { m, t: bestT, lw, ld };
+    };
+
+    const c1 = calcCandidate(baseAngle), c2 = calcCandidate(baseAngle + Math.PI / 2);
+    const best = c1.t * c1.lw * c1.ld >= c2.t * c2.lw * c2.ld ? c1 : c2;
+
+    // Build the single real hierarchy: orient(matrix) -> trans -> rot -> scale -> inner(centered at bottom).
+    const orient = new THREE.Group();
+    orient.applyMatrix4(best.m);
+    const transGroup = new THREE.Group();
+    const rotGroup = new THREE.Group();
+    rotGroup.rotation.y = rotY;
+    const scaleGroup = new THREE.Group();
+    const innerBox = new THREE.Box3().setFromObject(inner);
+    const bw0 = Math.max(0.02, innerBox.max.x - innerBox.min.x), bh0 = Math.max(0.02, innerBox.max.y - innerBox.min.y), bd0 = Math.max(0.02, innerBox.max.z - innerBox.min.z);
+    inner.position.set(-(innerBox.min.x + innerBox.max.x) * 0.5, -innerBox.min.y, -(innerBox.min.z + innerBox.max.z) * 0.5);
+    rotGroup.add(inner);
+    scaleGroup.add(rotGroup);
+    transGroup.add(scaleGroup);
+    orient.add(transGroup);
+
+    const inv = best.m.clone().invert();
+    const localAABB = () => {
+      orient.updateMatrixWorld(true);
+      const mLocal = new THREE.Matrix4(), v = new THREE.Vector3();
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      rotGroup.traverse(node => {
+        if (!node.isMesh || !node.geometry?.attributes?.position) return;
+        mLocal.multiplyMatrices(inv, node.matrixWorld);
+        const attr = node.geometry.attributes.position;
+        for (let i = 0; i < attr.count; i++) {
+          v.fromBufferAttribute(attr, i).applyMatrix4(mLocal);
+          if (v.x < minX) minX = v.x; if (v.x > maxX) maxX = v.x;
+          if (v.y < minY) minY = v.y; if (v.y > maxY) maxY = v.y;
+          if (v.z < minZ) minZ = v.z; if (v.z > maxZ) maxZ = v.z;
+        }
+      });
+      if (!Number.isFinite(minX)) return { minX: -0.5, maxX: 0.5, minY: 0, minZ: -0.5, maxZ: 0.5, w: 1, h: 1, d: 1 };
+      return { minX, maxX, minY, minZ, maxZ, w: maxX - minX, h: maxY - minY, d: maxZ - minZ };
+    };
+
+    const tw = best.lw * best.t, td = best.ld * best.t;
+    const clampRatio = r => Math.max(0.2, Math.min(5, Number.isFinite(r) ? r : 1));
+    scaleGroup.scale.set(tw / bw0, h / bh0, td / bd0);
+    for (let k = 0; k < 8; k++) {
+      const a = localAABB();
+      scaleGroup.scale.x *= clampRatio(tw / Math.max(1e-4, a.w));
+      scaleGroup.scale.z *= clampRatio(td / Math.max(1e-4, a.d));
+      scaleGroup.scale.y *= clampRatio(h / Math.max(1e-4, a.h));
+    }
+    const a = localAABB();
+    transGroup.position.set(-(a.minX + a.maxX) * 0.5, -a.minY, -(a.minZ + a.maxZ) * 0.5);
+
+    orient.name = `ObjectVisual_${object.id}`;
+    orient.userData = { objectVisual: true, objectId: object.id, fitScale: best.t };
+    return orient;
   }
 
   function buildProceduralArt(THREE, data, opts = {}) {

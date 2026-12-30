@@ -10975,69 +10975,36 @@
     return crossings === 0 ? 1 : Math.pow(attenuation, crossings);
   };
 
-  const compute = ({
-    routes = [],
-    enemies = [],
-    rooms = [],
-    doors = [],
-    weights = {},
-    lambda = 5.5,
-    aggro = 8,
-    step = 1,
-    offPath = 7,
-    skipRoom = () => false,
-    floors = [],
-    wallOcclusion = false,
-    wallAttenuation = 0.28,
-    wallsByFloor = null,
-  } = {}) => {
-    const main = routes.find(route => route.kind === 'main') || routes[0];
-    const exit = routes.find(route => route.kind === 'exit');
-    if (!main || !main.points) return null;
-    const route = main.points.concat(exit ? exit.points.slice(1) : []);
-    const activeRooms = rooms.filter(room => !skipRoom(room));
-    const elevation = new Map(floors.map(floor => [floor.id, floor.elevation]));
-    const profiles = elevation.size > 1 && route.some(point => Number.isFinite(point[2]));
-    const routePoints = [
-      ...main.points.map(point => [point[0], point[1], point[2] ?? elevation.get(main.floorId)]),
-      ...(exit ? exit.points.slice(1).map(point => [point[0], point[1], point[2] ?? elevation.get(exit.floorId)]) : []),
-    ];
-    const floorOffset = .65;
-    const atElevation = (item, y) => !profiles || !Number.isFinite(y) || !elevation.has(item.floorId)
-      || Math.abs(y - elevation.get(item.floorId)) <= floorOffset;
-    const activeEnemies = enemies.filter(enemy => enemy.center);
-    const floorWalls = wallOcclusion ? (wallsByFloor || buildFloorWalls(activeRooms, doors, floors)) : null;
+  const rootRef = () => (typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : {}));
+  const tierWeight = enemy => (enemy.tier === 'boss' ? 6 : enemy.tier === 'elite' ? 3 : 1);
+  const weightOf = (enemy, weights = {}) => weights[enemy.enemyType] ?? weights[enemy.archetype] ?? tierWeight(enemy);
 
-    const samples = resample(routePoints, step).map(([s, x, z, y]) => {
-      let pressure = 0;
-      const nearby = [];
-      for (const enemy of activeEnemies) {
-        if (enemy.branch === 'optional' || !atElevation(enemy, y)) continue;
-        const distance = Math.hypot(x - enemy.center[0], z - enemy.center[1]);
-        let factor = 1;
-        let blocked = false;
-        if (wallOcclusion && floorWalls) {
-          const walls = floorWalls.get(enemy.floorId || 'default');
-          const crossings = countWallCrossings([x, z], enemy.center, walls);
-          if (crossings > 0) {
-            factor = Math.pow(wallAttenuation, crossings);
-            blocked = true;
-          }
-        }
-        pressure += (weights[enemy.enemyType] ?? 1) * Math.exp(-distance / lambda) * factor;
-        if (distance <= aggro && !blocked) nearby.push(enemy);
-      }
-      const room = activeRooms.find(item => atElevation(item, y) && inPoly([x, z], item.points))?.id || null;
-      return { s, x, z, y, p: pressure, n: nearby.length, nearby, room };
-    });
-    if (!samples.length) return null;
-    const L = samples[samples.length - 1].s;
-    let best = 0;
-    for (let i = 1; i < samples.length; i++) if (samples[i].p > samples[best].p) best = i;
-    const peak = { i: best, v: samples[best].p, s: samples[best].s, room: samples[best].room };
-    const concurrentPeak = samples.reduce((value, sample) => Math.max(value, sample.n), 0);
-    const restThreshold = peak.v * 0.2;
-    const rest = [];
+  const asMapData = (opts = {}) => (opts.data && typeof opts.data === 'object' ? opts.data : {
+    meta: opts.meta || {}, routes: opts.routes || [], enemies: opts.enemies || [],
+    rooms: opts.rooms || [], doors: opts.doors || [], floors: opts.floors || [],
+    objects: opts.objects || [], stairs: opts.stairs || [],
+    terrain: opts.terrain, events: opts.events || [], links: opts.links || [],
+    storyNodes: opts.storyNodes || [], cutscenes: opts.cutscenes || [],
+  });
+
+  const nearestRouteS = (route, x, z) => {
+    let bestD = Infinity, bestS = 0, acc = 0;
+    for (let i = 0; i < route.length - 1; i++) {
+      const a = route[i], b = route[i + 1];
+      const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz;
+      const len = Math.sqrt(l2);
+      const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / l2)) : 0;
+      const d = Math.hypot(x - (a[0] + dx * t), z - (a[1] + dz * t));
+      if (d < bestD) { bestD = d; bestS = acc + len * t; }
+      acc += len;
+    }
+    return bestS;
+  };
+
+  const restSpans = (samples, L) => {
+    let peakV = 0;
+    for (const s of samples) if (s.p > peakV) peakV = s.p;
+    const restThreshold = peakV * 0.2, rest = [];
     let start = null;
     samples.forEach((sample, index) => {
       if (sample.p < restThreshold) {
@@ -11048,41 +11015,541 @@
       }
     });
     if (start !== null && L - samples[start].s >= 4) rest.push([samples[start].s, L]);
+    return { restThreshold, rest };
+  };
+
+  // Shared spatial & progression engine. Uses WorkbenchTerrain for ground/layers and
+  // WorkbenchSpatial.collectUnifiedBlockers for room walls, cave walls/cliffs, solid
+  // objects and solid art so route curve, stages and heatmap share one pressure model.
+  function createEngine(mapData, cfg = {}) {
+    const R = rootRef();
+    const T = R.WorkbenchTerrain || null, S = R.WorkbenchSpatial || null, G = R.WorkbenchGeometry || null;
+    const terrainSurfaces = mapData.terrain?.surfaces || [];
+    const hasTerrain = Boolean(T && terrainSurfaces.length);
+    const compiled = hasTerrain ? T.compileTerrain(mapData) : null;
+    const floors = mapData.floors || [];
+    const rooms = mapData.rooms || [];
+    const enemies = (mapData.enemies || []).filter(e => e && Array.isArray(e.center) && e.center.length >= 2);
+    const lambda = Number.isFinite(cfg.lambda) && cfg.lambda > 0 ? cfg.lambda : 5.5;
+    const aggro = Number.isFinite(cfg.aggro) && cfg.aggro > 0 ? cfg.aggro : 8;
+    const wallAttenuation = Number.isFinite(cfg.wallAttenuation) ? cfg.wallAttenuation : 0.28;
+    const verticalLambda = Number.isFinite(cfg.verticalLambda) && cfg.verticalLambda > 0 ? cfg.verticalLambda : (mapData.meta?.pacing?.verticalLambda || 2.2);
+    const weights = cfg.weights || {};
+    const elevation = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const elevOf = fid => elevation.get(fid) ?? 0;
+
+    const groundAt = (x, z, hintY) => {
+      const hy = Number.isFinite(hintY) ? hintY : 0;
+      const candidates = [];
+      if (hasTerrain) {
+        for (const h of T.sampleAllLayersAt(mapData, x, z, { compiled })) {
+          candidates.push({ y: h.y, layer: h.layer ?? 0, surfaceId: h.surfaceId, kind: 'terrain' });
+        }
+      }
+      for (const r of rooms) {
+        if (Array.isArray(r.points) && r.points.length >= 3 && inPoly([x, z], r.points)) {
+          const ry = elevOf(r.floorId);
+          candidates.push({ y: ry, layer: `floor:${r.floorId || 'default'}`, surfaceId: null, roomId: r.id, kind: 'room' });
+        }
+      }
+      if (candidates.length) {
+        candidates.sort((a, b) => Math.abs(a.y - hy) - Math.abs(b.y - hy));
+        return { ...candidates[0], found: true };
+      }
+      return { y: hy, layer: hasTerrain ? 0 : `floor:${cfg.floorId || 'default'}`, surfaceId: null, kind: hasTerrain ? 'fallback' : 'floor', found: false };
+    };
+
+    const groundCache = new Map();
+    const groundCached = (x, z, hintY) => {
+      const key = `${x.toFixed(3)}|${z.toFixed(3)}|${(Number.isFinite(hintY) ? hintY : 0).toFixed(1)}`;
+      if (groundCache.has(key)) return groundCache.get(key);
+      const g = groundAt(x, z, hintY);
+      if (groundCache.size < 30000) groundCache.set(key, g);
+      return g;
+    };
+
+    const blockerCache = new Map();
+    const blockersAt = y => {
+      const bucket = Math.round(y * 2) / 2;
+      if (blockerCache.has(bucket)) return blockerCache.get(bucket);
+      let segs;
+      if (S?.collectUnifiedBlockers) {
+        segs = S.collectUnifiedBlockers(mapData, y, { compiled: compiled || undefined, overrides: cfg.overrides || {}, stepHeight: 0.45, playerHeight: 1.8 });
+      } else {
+        const fid = rooms.find(r => Array.isArray(r.points) && inPoly([0, 0], r.points || []))?.floorId;
+        segs = buildFloorWalls(rooms, mapData.doors || [], floors).get(fid) || [];
+      }
+      blockerCache.set(bucket, segs);
+      return segs;
+    };
+
+    // Universal pressure: identical smooth model for same-layer and cross-layer points.
+    // Uses 3D distance + continuous vertical-decay factor (verticalLambda) + unified occlusion.
+    const pressureAt = (px, pz, py, pLayer, enemySubset, wallOcclusion) => {
+      let p = 0;
+      const nearby = [];
+      const blockers = wallOcclusion ? blockersAt(py) : null;
+      for (const item of enemySubset) {
+        const iy = item.y;
+        const dyAbs = Math.abs(py - iy);
+        const dx = px - item.x, dz = pz - item.z;
+        if (Math.abs(dx) > lambda * 8 + aggro || Math.abs(dz) > lambda * 8 + aggro) continue;
+        const d3 = Math.hypot(dx, dz, py - iy);
+        const verticalFactor = Math.exp(-Math.max(0, dyAbs - 1.0) / verticalLambda) * (pLayer === item.layer ? 1 : 0.85);
+        if (verticalFactor < 0.004) continue;
+        let factor = verticalFactor, blocked = false;
+        if (blockers) {
+          const crossings = countWallCrossings([px, pz], [item.x, item.z], blockers);
+          if (crossings > 0) { factor *= Math.pow(wallAttenuation, crossings); blocked = true; }
+        }
+        p += (item.weight ?? 1) * Math.exp(-d3 / lambda) * factor;
+        if (Math.hypot(dx, dz) <= aggro && dyAbs <= 2.5 && !blocked) nearby.push(item.enemy);
+      }
+      return { p, nearby };
+    };
+
+    const roomAt = (x, z, y) => {
+      const matches = rooms.filter(r => !cfg.skipRoom || !cfg.skipRoom(r)).filter(r => Array.isArray(r.points) && r.points.length >= 3 && inPoly([x, z], r.points));
+      if (!matches.length) return null;
+      matches.sort((a, b) => Math.abs(elevOf(a.floorId) - y) - Math.abs(elevOf(b.floorId) - y));
+      return matches[0];
+    };
+
+    return { mapData, T, S, G, hasTerrain, compiled, rooms, floors, elevOf, groundAt, groundCached, blockersAt, pressureAt, roomAt, enemies, weights, lambda, aggro };
+  }
+
+  // Build causal, ordered encounter stages from initial deployment + event/link spawns,
+  // cutscene spawns, move/phase triggers and storyNodes. Purely predictive analysis.
+  function computeStageModel(mapData, eng, routePoints, initialMain) {
+    const G = eng.G;
+    const rules = G?.collectTriggerRules ? G.collectTriggerRules(mapData) : [...(mapData.events || []), ...(mapData.links || [])];
+    const enemyById = new Map(eng.enemies.map(e => [e.id, e]));
+    const roomById = new Map(eng.rooms.map(r => [r.id, r]));
+    const nodes = (mapData.storyNodes || []).filter(Boolean).slice().sort((a, b) => (a.step ?? 0) - (b.step ?? 0));
+    const nodeById = new Map(nodes.map(n => [n.id, n]));
+    const cutsceneById = new Map((mapData.cutscenes || []).map(c => [c.id, c]));
+
+    const cutsceneSpawnIds = cid => {
+      const cs = cutsceneById.get(cid);
+      const ids = [];
+      for (const tr of cs?.tracks || []) {
+        if (tr?.type !== 'signal') continue;
+        for (const a of tr.actions || []) {
+          if (a.type === 'spawn_npc' && a.targetId) ids.push(a.targetId);
+          if (a.type === 'spawn_wave') for (const id of a.enemyIds || []) ids.push(id);
+        }
+      }
+      return ids;
+    };
+
+    const spawnNpcTargets = new Set();
+    for (const r of rules) for (const a of r.actions || []) if (a.type === 'spawn_npc' && a.targetId) spawnNpcTargets.add(a.targetId);
+    for (const cs of mapData.cutscenes || []) for (const id of cutsceneSpawnIds(cs.id)) spawnNpcTargets.add(id);
+    for (const n of nodes) for (const a of [...(n.onEnterActions || []), ...(n.onCompleteActions || [])]) if (a.type === 'spawn_npc' && a.targetId) spawnNpcTargets.add(a.targetId);
+    const hiddenAtStart = e => Boolean(e.initialHidden) || spawnNpcTargets.has(e.id);
+
+    const objCenter = obj => {
+      if (!obj) return null;
+      if (Array.isArray(obj.points) && obj.points.length) {
+        const xs = obj.points.map(p => p[0]), zs = obj.points.map(p => p[1]);
+        return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2];
+      }
+      if (Array.isArray(obj.center)) return [obj.center[0], obj.center[1]];
+      return null;
+    };
+    const sourcePos = id => {
+      const e = enemyById.get(id);
+      if (e) return [e.center[0], e.center[1], e.elevation];
+      const n = nodeById.get(id);
+      if (n?.position) return [n.position[0], n.position[1], n.position[2]];
+      const o = (mapData.objects || []).find(x => x.id === id);
+      const c = objCenter(o) || objCenter(roomById.get(id));
+      if (c) return c;
+      const ts = (mapData.terrain?.surfaces || []).find(s => s.id === id);
+      if (ts?.points?.length) return [(Math.min(...ts.points.map(p => p[0])) + Math.max(...ts.points.map(p => p[0]))) / 2, (Math.min(...ts.points.map(p => p[1])) + Math.max(...ts.points.map(p => p[1]))) / 2];
+      return null;
+    };
+
+    // Candidate non-initial stages
+    const rawStages = [];
+
+    // 1) Rule-driven spawns / waves / boss phases
+    for (const r of rules) {
+      const acts = r.actions || [];
+      const directIds = [];
+      const moveIds = [];
+      let cutsceneIds = [];
+      for (const a of acts) {
+        if (a.type === 'spawn_npc' && a.targetId) directIds.push(a.targetId);
+        else if (a.type === 'spawn_wave') for (const id of a.enemyIds || []) directIds.push(id);
+        else if (a.type === 'move_npc' && a.targetId) {
+          moveIds.push(a.targetId);
+          const p = Array.isArray(a.toPoint) ? a.toPoint : objCenter(roomById.get(a.toRoomId));
+          if (p) { r._movePos = p; }
+        } else if (a.type === 'play_cutscene') {
+          cutsceneIds = cutsceneIds.concat(cutsceneSpawnIds(a.cutsceneId || a.targetId));
+        }
+      }
+      const allNew = [...new Set([...directIds, ...cutsceneIds])];
+      const isPhase = r.triggerType === 'boss_phase';
+      if (!allNew.length && !isPhase && !moveIds.length) continue;
+      let pos = null;
+      if (r._movePos) pos = r._movePos;
+      else if (r.triggerType === 'kill' || r.triggerType === 'kill_all' || r.triggerType === 'boss_phase') {
+        const ps = (r.from || []).map(sourcePos).filter(Boolean);
+        if (ps.length) pos = [ps.reduce((s, p) => s + p[0], 0) / ps.length, ps.reduce((s, p) => s + p[1], 0) / ps.length];
+      }
+      if (!pos) for (const fid of r.from || []) { pos = sourcePos(fid); if (pos) break; }
+      if (!pos && allNew.length) pos = sourcePos(allNew[0]);
+      if (!pos) pos = routePoints[0];
+      const sid = `rule_${r.id}`;
+      rawStages.push({
+        id: sid, ruleId: r.id, nodeId: (r.from || []).find(id => nodeById.has(id)) || null,
+        label: r.name || r.id, kind: isPhase ? 'boss_phase' : 'wave', triggerType: r.triggerType,
+        pos: [pos[0], pos[1]], hintY: pos[2],
+        candidateSpawn: allNew, spawnKey: sid, moveIds,
+        killIds: (r.triggerType === 'kill' || r.triggerType === 'kill_all') ? (r.from || []).filter(id => enemyById.has(id)) : [],
+        objectiveIds: [], step: r.triggerType === 'boss_phase' ? 9998 : null,
+        order: rawStages.length,
+      });
+    }
+
+    // 2) Story combat / boss nodes (merge with spawn rule belonging to this node if matched)
+    for (const n of nodes) {
+      const objIds = [];
+      for (const o of n.objectives || []) if (o.type === 'kill_enemies') for (const id of o.targetIds || []) objIds.push(id);
+      const isCombat = n.kind === 'combat' || n.kind === 'boss' || objIds.length > 0;
+      const pos = Array.isArray(n.position) ? [n.position[0], n.position[1]] : objCenter(roomById.get(n.roomId));
+      if (!pos) continue;
+      const nodeActions = [...(n.onEnterActions || [])];
+      if (n.cutsceneId) {
+        for (const id of cutsceneSpawnIds(n.cutsceneId)) nodeActions.push({ type: 'spawn_npc', targetId: id });
+      }
+      const nodeSpawn = [];
+      for (const a of nodeActions) {
+        if (a.type === 'spawn_npc' && a.targetId) nodeSpawn.push(a.targetId);
+        if (a.type === 'spawn_wave') for (const id of a.enemyIds || []) nodeSpawn.push(id);
+        if (a.type === 'play_cutscene') for (const id of cutsceneSpawnIds(a.cutsceneId || a.targetId)) nodeSpawn.push(id);
+      }
+      const uniqueNodeSpawn = [...new Set(nodeSpawn)];
+      // A cutscene/dialogue node that spawns enemies is itself a wave/spawn stage.
+      if (!isCombat && !uniqueNodeSpawn.length) continue;
+      const s = nearestRouteS(routePoints, pos[0], pos[1]);
+      const match = rawStages.find(st => !st.nodeId && (st.candidateSpawn.some(id => objIds.includes(id)) || Math.hypot(st.pos[0] - pos[0], st.pos[1] - pos[1]) < 4.5) && (st.kind === 'wave' || n.kind === 'boss'));
+      if (match) {
+        match.nodeId = n.id; match.label = n.title || match.label; match.step = n.step ?? null;
+        match.objectiveIds = [...new Set([...match.objectiveIds, ...objIds])];
+        match.candidateSpawn.push(...uniqueNodeSpawn);
+      } else {
+        const bossIds = uniqueNodeSpawn.filter(id => enemyById.get(id)?.tier === 'boss');
+        rawStages.push({
+          id: `node_${n.id}`, ruleId: null, nodeId: n.id, label: n.title || n.id,
+          kind: n.kind === 'boss' || bossIds.length ? 'boss' : (isCombat ? 'combat' : 'wave'), triggerType: 'storyNode',
+          pos, hintY: n.position?.[2], candidateSpawn: nodeSpawn, spawnKey: `node_${n.id}`,
+          moveIds: [], killIds: [], objectiveIds: objIds, step: n.step ?? null, order: rawStages.length,
+        });
+      }
+    }
+
+    // Claim first-time spawns deterministically after sorting candidates by rough position/dependency order.
+    // Topological edges: rule triggered by killing enemies spawned in stage A must run after A.
+    const stById = new Map(rawStages.map(s => [s.id, s]));
+    const edges = new Map(rawStages.map(s => [s.id, new Set()]));
+    const spawnedIn = id => {
+      for (const s of rawStages) if (s.candidateSpawn.includes(id)) return s;
+      return null;
+    };
+    for (const s of rawStages) {
+      // Enemy-causality via kill/kill_all/boss_phase from spawned enemies
+      if (s.killIds.length || s.triggerType === 'boss_phase') {
+        for (const eid of [...s.killIds, ...(s.triggerType === 'boss_phase' ? (rules.find(r => r.id === s.ruleId)?.from || []) : [])]) {
+          const prev = spawnedIn(eid);
+          if (prev && prev.id !== s.id) edges.get(prev.id).add(s.id);
+        }
+      }
+      // boss_phase (HP threshold) happens BEFORE the story node that kills that boss completes.
+      if (s.triggerType === 'boss_phase') {
+        const bossIds = rules.find(r => r.id === s.ruleId)?.from || [];
+        for (const other of rawStages) {
+          if (other.id !== s.id && other.kind === 'boss' && bossIds.some(id => other.objectiveIds.includes(id))) {
+            edges.get(s.id).add(other.id);
+          }
+        }
+      }
+      // Story node prerequisites
+      if (s.nodeId) {
+        const node = nodeById.get(s.nodeId);
+        for (const pid of node?.prereqs || []) {
+          const pn = rawStages.find(x => x.nodeId === pid);
+          if (pn && pn.id !== s.id) edges.get(pn.id).add(s.id);
+        }
+      }
+    }
+    const remaining = new Set(rawStages.map(s => s.id));
+    const ordered = [];
+    const sortKey = s => (s.pos && routePoints.length ? nearestRouteS(routePoints, s.pos[0], s.pos[1]) : 0);
+    while (remaining.size) {
+      let ready = [...remaining].filter(id => ![...edges.entries()].some(([src, dsts]) => dsts.has(id) && remaining.has(src) && src !== id));
+      // Break accidental cycles deterministically instead of looping
+      if (!ready.length) ready = [...remaining];
+      ready.sort((a, b) => {
+        const sa = stById.get(a), sb = stById.get(b);
+        return (sa.step ?? 5000 + sortKey(sa)) - (sb.step ?? 5000 + sortKey(sb)) || (sa.step !== null && sb.step !== null ? sa.step - sb.step : 0) || sortKey(sa) - sortKey(sb) || sa.order - sb.order;
+      });
+      const nextId = ready[0];
+      remaining.delete(nextId);
+      ordered.push(stById.get(nextId));
+    }
+
+    // Simulate deployment & alive roster across stages. Unspawned enemies are never in opening.
+    const allAliveInitially = eng.enemies.filter(e => !hiddenAtStart(e)).map(e => e.id);
+    const alive = new Set(allAliveInitially);
+    const everSpawned = new Set();
+    const stages = [];
+    // Opening stage pressure filled by caller once spatial peak known
+    stages.push({
+      index: 0, id: 'stage_initial', label: '开局部署', kind: 'opening', triggerType: null,
+      s: 0, position: null, newlySpawnedIds: [], objectiveIds: [], enemyIds: [...allAliveInitially],
+      activeIds: [...allAliveInitially], activeCount: allAliveInitially.length, count: allAliveInitially.filter(id => enemyById.get(id)?.branch !== 'optional').length,
+      waveCount: 0, p: 0, wavePressure: 0, basis: 'predicted',
+    });
+
+    for (const st of ordered) {
+      // Enemies killed by the previous stage's objectives or this stage's kill-trigger are dead now
+      const prevStage = stages[stages.length - 1];
+      if (st.kind !== 'boss_phase') for (const id of prevStage.objectiveIds || []) alive.delete(id);
+      for (const id of st.killIds || []) alive.delete(id);
+      // Story nodes with kill_enemies between rules
+      const fresh = [];
+      for (const id of [...new Set([...st.candidateSpawn, ...st.moveIds])]) {
+        if (!enemyById.has(id)) continue;
+        if (!everSpawned.has(id)) { fresh.push(id); everSpawned.add(id); }
+        alive.add(id);
+      }
+      const activeIds = [...alive];
+      stages.push({
+        index: stages.length, id: st.id, label: st.label, kind: st.kind, triggerType: st.triggerType,
+        ruleId: st.ruleId, nodeId: st.nodeId, s: nearestRouteS(routePoints, st.pos[0], st.pos[1]),
+        position: [st.pos[0], st.pos[1], st.hintY], newlySpawnedIds: fresh, objectiveIds: st.objectiveIds,
+        enemyIds: activeIds, activeIds, activeCount: activeIds.length,
+        count: activeIds.filter(id => enemyById.get(id)?.branch !== 'optional').length,
+        waveCount: fresh.length, p: 0, wavePressure: 0, basis: 'predicted',
+      });
+    }
+    return { stages, hiddenAtStart, initiallyActiveIds: allAliveInitially };
+  }
+
+  const compute = (options = {}) => {
+    const mapData = asMapData(options);
+    const routes = mapData.routes || [], enemies = mapData.enemies || [];
+    const main = routes.find(route => route.kind === 'main') || routes[0];
+    const exit = routes.find(route => route.kind === 'exit');
+    if (!main || !Array.isArray(main.points) || !main.points.length) return null;
+    const lambda = Number.isFinite(options.lambda) && options.lambda > 0 ? options.lambda : (mapData.meta?.pacing?.lambda || 5.5);
+    const aggro = Number.isFinite(options.aggro) && options.aggro > 0 ? options.aggro : (mapData.meta?.pacing?.aggro || 8);
+    const step = Number.isFinite(options.step) && options.step > 0 ? options.step : (mapData.meta?.pacing?.step || 1);
+    const wallOcclusion = options.wallOcclusion === true;
+    const elevation = new Map((mapData.floors || []).map(f => [f.id, f.elevation]));
+    const route = main.points.concat(exit ? exit.points.slice(1) : []);
+    const eng = createEngine(mapData, {
+      lambda, aggro, weights: options.weights || mapData.meta?.pacing?.weights || {},
+      wallAttenuation: options.wallAttenuation, skipRoom: options.skipRoom, overrides: options.overrides,
+    });
+
+    const routePoints = [
+      ...main.points.map(p => [p[0], p[1], Number.isFinite(p[2]) ? p[2] : elevation.get(main.floorId)]),
+      ...(exit ? exit.points.slice(1).map(p => [p[0], p[1], Number.isFinite(p[2]) ? p[2] : elevation.get(exit.floorId)]) : []),
+    ];
+    // Ground continuity for 2D route points: carry prior ground Y so routes on bridges stay on deck.
+    if (eng.hasTerrain && (main.points || []).some(p => !Number.isFinite(p[2]))) {
+      let prevY = routePoints[0]?.[2] ?? eng.elevOf(main.floorId);
+      for (let i = 0; i < routePoints.length; i++) {
+        const src = i < main.points.length ? main.points[i] : exit?.points?.[i - main.points.length + 1];
+        if (src && Number.isFinite(src[2])) { prevY = src[2]; routePoints[i][2] = src[2]; continue; }
+        const g = eng.groundCached(routePoints[i][0], routePoints[i][1], prevY);
+        routePoints[i][2] = g.y; prevY = g.y;
+      }
+    }
+    const stageModel = computeStageModel(mapData, eng, routePoints, null);
+    const allInitial = eng.enemies.filter(e => !stageModel.hiddenAtStart(e) && e.branch !== 'optional');
+    const resolvedOf = e => {
+      const g = eng.groundCached(e.center[0], e.center[1], Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId));
+      return { enemy: e, weight: eng.weights[e.enemyType] ?? eng.weights[e.archetype] ?? weightOf(e, {}), x: e.center[0], y: g.y, z: e.center[1], layer: g.layer };
+    };
+    const prebuiltSubset = allInitial.map(resolvedOf);
+
+    const samples = resample(routePoints, step).map(([s, x, z, yHint]) => {
+      const g = eng.groundCached(x, z, Number.isFinite(yHint) ? yHint : eng.elevOf(main.floorId));
+      const res = eng.pressureAt(x, z, g.y, g.layer, prebuiltSubset, wallOcclusion);
+      const roomObj = eng.roomAt(x, z, g.y);
+      return { s, x, z, y: g.y, p: res.p, n: res.nearby.length, nearby: res.nearby, room: roomObj?.id || null, surfaceId: g.surfaceId || null, layer: g.layer };
+    });
+    if (!samples.length) return null;
+    const L = samples[samples.length - 1].s;
+    let best = 0;
+    for (let i = 1; i < samples.length; i++) if (samples[i].p > samples[best].p) best = i;
+    const peak = { i: best, v: samples[best].p, s: samples[best].s, room: samples[best].room, x: samples[best].x, z: samples[best].z, y: samples[best].y };
+    const concurrentPeak = samples.reduce((value, sample) => Math.max(value, sample.n), 0);
+    const { restThreshold, rest } = restSpans(samples, L);
     const bands = [];
     let current = null;
     samples.forEach(sample => {
-      if (sample.room) {
-        if (current && current.room === sample.room) current.b = sample.s;
-        else {
-          current = { room: sample.room, a: sample.s, b: sample.s };
-          bands.push(current);
-        }
+      const bandKey = sample.room || (sample.surfaceId && sample.room === null && eng.rooms.length === 0 ? sample.surfaceId : null);
+      if (bandKey) {
+        if (current && current.key === bandKey) current.b = sample.s;
+        else { current = { key: bandKey, room: sample.room, surfaceId: sample.room ? null : sample.surfaceId, a: sample.s, b: sample.s }; bands.push(current); }
       } else current = null;
     });
-    const mainEnemies = activeEnemies.filter(enemy => enemy.branch !== 'optional');
-    const distances = mainEnemies.map(enemy => {
+
+    const mainAll = eng.enemies.filter(e => e.branch !== 'optional');
+    const initialMainEnemies = allInitial;
+    const distances = initialMainEnemies.map(enemy => {
       let minimum = 1e9;
       for (let i = 0; i < route.length - 1; i++) minimum = Math.min(minimum, segDist(enemy.center, route[i], route[i + 1]));
       return minimum;
     });
     const sorted = distances.slice().sort((a, b) => a - b);
+
+    // Fill stage pressures using the exact same pressure model.
+    const allEnemyResolved = id => {
+      const e = eng.enemies.find(x => x.id === id);
+      return e ? resolvedOf(e) : null;
+    };
+    const stages = stageModel.stages;
+    for (const st of stages) {
+      if (st.kind === 'opening') {
+        st.p = Number(peak.v.toFixed(4)); st.wavePressure = st.p;
+        st.s = peak.s; st.position = [peak.x, peak.z, peak.y];
+      } else {
+        // Find grounded route point near stage's route anchor s (not naive planar extrapolation)
+        const nearestSample = samples.reduce((acc, s) => Math.abs(s.s - st.s) < Math.abs(acc.s - st.s) ? s : acc, samples[0]);
+        const activeSet = st.activeIds.map(allEnemyResolved).filter(Boolean);
+        const waveSet = st.newlySpawnedIds.map(allEnemyResolved).filter(Boolean);
+        st.p = Number(eng.pressureAt(nearestSample.x, nearestSample.z, nearestSample.y, nearestSample.layer, activeSet, wallOcclusion).p.toFixed(4));
+        st.wavePressure = Number(eng.pressureAt(nearestSample.x, nearestSample.z, nearestSample.y, nearestSample.layer, waveSet, wallOcclusion).p.toFixed(4));
+      }
+    }
+    const stageSamples = stages.map(st => {
+      const ns = samples.reduce((acc, s) => Math.abs(s.s - (st.s || 0)) < Math.abs(acc.s - (st.s || 0)) ? s : acc, samples[0]);
+      return { s: st.index, x: ns.x, z: ns.z, y: ns.y, p: st.p, n: st.activeCount, stageIndex: st.index, label: st.label, kind: st.kind, waveCount: st.waveCount, routeS: st.s };
+    });
+    let sPeakI = 0;
+    for (let i = 1; i < stageSamples.length; i++) if (stageSamples[i].p > stageSamples[sPeakI].p) sPeakI = i;
+    const stageRestInfo = restSpans(stageSamples, Math.max(1, stages.length - 1));
+    const stagePacing = {
+      mode: 'predicted_stages', basis: 'predicted',
+      L: Math.max(1, stages.length - 1), samples: stageSamples,
+      peak: { i: sPeakI, v: stageSamples[sPeakI]?.p || 0, s: sPeakI, label: stages[sPeakI]?.label || '', stageIndex: sPeakI },
+      restThreshold: stageRestInfo.restThreshold, rest: stageRestInfo.rest,
+      concurrentPeak: stages.reduce((m, s) => Math.max(m, s.count), 0),
+      waveCount: stages.reduce((n, s) => n + (s.waveCount > 0 ? 1 : 0), 0),
+    };
+
     return {
-      L,
-      samples,
-      peak,
-      concurrentPeak,
-      restThreshold,
-      rest,
-      bands,
-      route,
+      L, samples, peak, concurrentPeak, restThreshold, rest, bands,
+      route: routePoints.map(p => [p[0], p[1], p[2]]),
       wallOcclusion: Boolean(wallOcclusion),
       median: sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0,
-      offPath: distances.filter(value => value > offPath).length,
-      mainCount: mainEnemies.length,
-      optionalCount: activeEnemies.length - mainEnemies.length,
+      offPath: distances.filter(value => value > offPathOr(options)).length,
+      mainCount: initialMainEnemies.length,
+      optionalCount: eng.enemies.filter(e => !stageModel.hiddenAtStart(e) && e.branch === 'optional').length,
+      totalMainCount: mainAll.length,
+      waveEnemyCount: eng.enemies.filter(e => stageModel.hiddenAtStart(e)).length,
+      basis: 'predicted',
+      stages, stagePacing,
     };
   };
-  const api = { compute, inPoly, resample, segDist, segmentsCross, buildFloorWalls, countWallCrossings, occludedFactor };
+  function offPathOr(options) { return Number.isFinite(options.offPath) ? options.offPath : 7; }
+
+  // Unified pressure heatmap over actual walkable rooms + walkable terrain surfaces.
+  function computeHeat(mapData, opts = {}) {
+    mapData = mapData || {};
+    const eng = createEngine(mapData, { lambda: opts.lambda, aggro: opts.aggro, weights: opts.weights, wallOcclusion: opts.wallOcclusion, overrides: opts.overrides });
+    const floorId = opts.floorId || 'all';
+    const parsedFloors = floorId === 'all' ? null : String(floorId).split(/[,\s]+/).filter(Boolean);
+    const onFloor = e => !parsedFloors || parsedFloors.includes(e.floorId);
+    const wallOcclusion = opts.wallOcclusion !== false;
+
+    const model = computeStageModel(mapData, eng, (mapData.routes || []).find(r => r.kind === 'main')?.points || [], null);
+    let pool = eng.enemies.filter(e => !model.hiddenAtStart(e) && onFloor(e));
+    if (opts.stageIndex !== null && opts.stageIndex !== undefined && model.stages[opts.stageIndex]) {
+      const ids = new Set(model.stages[opts.stageIndex].activeIds);
+      pool = pool.filter(e => ids.has(e.id) || (model.stages[opts.stageIndex].newlySpawnedIds || []).includes(e.id));
+    }
+    if (opts.includeOptional === false) pool = pool.filter(e => e.branch !== 'optional');
+    if (!pool.length) return null;
+
+    const subset = pool.map(e => {
+      const g = eng.groundCached(e.center[0], e.center[1], Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId));
+      return { enemy: e, weight: eng.weights[e.enemyType] ?? eng.weights[e.archetype] ?? weightOf(e, {}), x: e.center[0], y: g.y, z: e.center[1], layer: g.layer };
+    });
+
+    const rooms = eng.rooms.filter(r => Array.isArray(r.points) && r.points.length >= 3 && (!parsedFloors || parsedFloors.includes(r.floorId)));
+    const terrainSurfs = (mapData.terrain?.surfaces || []).filter(s => {
+      if (!parsedFloors) return s.walkable !== false && s.kind !== 'riverbed';
+      if (s.floorId) return parsedFloors.includes(s.floorId);
+      // Surfaces without explicit floorId match if they have geometry near the selected floor elevations
+      const fElev = parsedFloors.map(id => eng.elevOf(id));
+      const ys = s.mesh?.vertices ? s.mesh.vertices.map(v => v[1]) : (s.points || []).map(p => p[2]).filter(Number.isFinite);
+      if (!ys.length) return true;
+      return ys.some(y => fElev.some(fe => Math.abs(y - fe) <= 8));
+    });
+    const filterSurfaces = Array.isArray(opts.surfaceIds) && opts.surfaceIds.length ? new Set(opts.surfaceIds) : null;
+    const boundSurfaces = filterSurfaces ? (mapData.terrain?.surfaces || []).filter(s => filterSurfaces.has(s.id)) : terrainSurfs;
+    if (!rooms.length && !boundSurfaces.length) return null;
+
+    const xs = [], zs = [];
+    for (const r of filterSurfaces ? [] : rooms) for (const p of r.points) { xs.push(p[0]); zs.push(p[1]); }
+    for (const s of boundSurfaces) {
+      if (Array.isArray(s.points)) for (const p of s.points) { xs.push(p[0]); zs.push(p[1]); }
+      else if (s.mesh?.vertices) for (const v of s.mesh.vertices) { xs.push(v[0]); zs.push(v[2]); }
+    }
+    const minX0 = Math.min(...xs) - 1, maxX0 = Math.max(...xs) + 1, minZ0 = Math.min(...zs) - 1, maxZ0 = Math.max(...zs) + 1;
+    const cell = opts.cell || Math.max(0.45, Math.max(maxX0 - minX0, maxZ0 - minZ0) / 170);
+    const nx = Math.min(260, Math.max(2, Math.ceil((maxX0 - minX0) / cell)));
+    const nz = Math.min(260, Math.max(2, Math.ceil((maxZ0 - minZ0) / cell)));
+    const values = new Float32Array(nx * nz).fill(-1);
+    let max = 0;
+
+    const surfaceById = new Map((mapData.terrain?.surfaces || []).map(s => [s.id, s]));
+    const surfaceFilter = Array.isArray(opts.surfaceIds) && opts.surfaceIds.length ? new Set(opts.surfaceIds) : null;
+    for (let j = 0; j < nz; j++) {
+      const z = maxZ0 - (j + 0.5) * cell;
+      for (let i = 0; i < nx; i++) {
+        const x = minX0 + (i + 0.5) * cell;
+        const cands = [];
+        for (const r of surfaceFilter ? [] : rooms) {
+          if (inPoly([x, z], r.points)) {
+            const ry = eng.elevOf(r.floorId);
+            cands.push({ y: ry, layer: `floor:${r.floorId || 'default'}`, roomOnly: true });
+          }
+        }
+        if (eng.hasTerrain) {
+          for (const h of eng.T.sampleAllLayersAt(mapData, x, z, { compiled: eng.compiled })) {
+            const raw = surfaceById.get(h.surfaceId);
+            if (surfaceFilter ? !surfaceFilter.has(h.surfaceId) : (parsedFloors && raw?.floorId && !parsedFloors.includes(raw.floorId))) continue;
+            if (!surfaceFilter && !terrainSurfs.some(s => s.id === h.surfaceId)) continue;
+            cands.push({ y: h.y, layer: h.layer ?? 0, surfaceId: h.surfaceId, roomOnly: false });
+          }
+        }
+        if (!cands.length) continue;
+        // Pick the visible/top layer for this cell (bridge over ground draws bridge heat on bridge footprint)
+        cands.sort((a, b) => b.y - a.y);
+        let chosen = cands[0];
+        if (parsedFloors) {
+          const fe = parsedFloors.map(id => eng.elevOf(id));
+          const near = cands.find(c => fe.some(v => Math.abs(v - c.y) < 3.5));
+          if (near) chosen = near;
+        }
+        const p = eng.pressureAt(x, z, chosen.y, chosen.layer, subset, wallOcclusion).p;
+        values[j * nx + i] = p;
+        if (p > max) max = p;
+      }
+    }
+    return { values, nx, nz, bounds: { minX: minX0, maxX: minX0 + nx * cell, minZ: maxZ0 - nz * cell, maxZ: maxZ0 }, max, cell, enemyCount: pool.length, basis: 'predicted' };
+  }
+
+  const api = { compute, computeHeat, inPoly, resample, segDist, segmentsCross, buildFloorWalls, countWallCrossings, occludedFactor };
   if (typeof window !== 'undefined') window.ViewerPacing = api;
   if (typeof module === 'object' && module.exports) module.exports = api;
 })();
@@ -13303,14 +13770,7 @@
       const validation = V.validate(data);
       const eventErrors = G.validateEvents ? G.validateEvents(data) : [];
       const metrics = validation.errors.length === 0 ? G.evaluateMapMetrics(data) : null;
-      const pacing = validation.errors.length === 0 && P ? P.compute({
-        routes: data.routes || [],
-        enemies: data.enemies || [],
-        rooms: data.rooms || [],
-        doors: data.doors || [],
-        floors: data.floors || [],
-        wallOcclusion: true,
-      }) : null;
+      const pacing = validation.errors.length === 0 && P ? P.compute({ data, wallOcclusion: true }) : null;
       return {
         ok: validation.errors.length === 0 && eventErrors.length === 0,
         source,
@@ -13328,7 +13788,8 @@
           peakValue: Number(pacing.peak.v.toFixed(2)),
           peakAtM: Number(pacing.peak.s.toFixed(1)),
           restSegments: pacing.rest.length,
-          wallOcclusion: true,
+          wallOcclusion: pacing.wallOcclusion,
+          basis: 'predicted',
         } : null,
       };
     };
@@ -15785,6 +16246,19 @@
     const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
     const ids = ctx.ids instanceof Set ? ctx.ids : new Set();
 
+    // Shared component validator used identically by art[].components and objects[].visual.components.
+    const validateComponentList = (comps, ownerId, label, limitCode, shapeCode) => {
+      if (!Array.isArray(comps)) return;
+      if (comps.length > ART_BUDGET_LIMITS.maxComponentsPerArt) {
+        errors.push({ code: limitCode, id: ownerId, msg: `${label}: components 超出上限 ${ART_BUDGET_LIMITS.maxComponentsPerArt}` });
+      }
+      for (const comp of comps) {
+        if (comp && comp.shape && !COMPONENT_SHAPES.includes(comp.shape)) {
+          errors.push({ code: shapeCode, id: ownerId, msg: `${label}: 未知几何组件 shape=${comp.shape}` });
+        }
+      }
+    };
+
     // 1) Procedural Art
     if (data.art !== undefined) {
       if (!Array.isArray(data.art)) {
@@ -15806,14 +16280,7 @@
           if (item.kind !== undefined && !ART_KINDS.includes(item.kind)) {
             errors.push({ code: 'art-kind-invalid', id: aid, msg: `美术物件 ${aid}: 未知 kind=${item.kind}` });
           }
-          if (Array.isArray(item.components) && item.components.length > ART_BUDGET_LIMITS.maxComponentsPerArt) {
-            errors.push({ code: 'art-components-limit', id: aid, msg: `美术物件 ${aid}: components 超出上限 ${ART_BUDGET_LIMITS.maxComponentsPerArt}` });
-          }
-          for (const comp of item.components || []) {
-            if (comp && comp.shape && !COMPONENT_SHAPES.includes(comp.shape)) {
-              errors.push({ code: 'art-shape-invalid', id: aid, msg: `美术物件 ${aid}: 未知几何组件 shape=${comp.shape}` });
-            }
-          }
+          validateComponentList(item.components, aid, `美术物件 ${aid}`, 'art-components-limit', 'art-shape-invalid');
           if (item.scatter && Number.isFinite(item.scatter.count)) {
             if (item.scatter.count > ART_BUDGET_LIMITS.maxScatterInstances) {
               errors.push({ code: 'art-scatter-limit', id: aid, msg: `散布 ${aid}: count=${item.scatter.count} 超出单组上限 ${ART_BUDGET_LIMITS.maxScatterInstances}` });
@@ -15824,6 +16291,34 @@
         if (totalScatter > ART_BUDGET_LIMITS.maxTotalScatterInstances) {
           warnings.push({ code: 'art-total-scatter-high', id: 'art', msg: `总散布实例数 ${totalScatter} 超过性能预算 ${ART_BUDGET_LIMITS.maxTotalScatterInstances}` });
         }
+      }
+    }
+
+    // 1b) Art-styled whitebox object visuals share art component format, safety rules & budgets.
+    if (Array.isArray(data.objects)) {
+      let visualCount = 0;
+      for (const obj of data.objects) {
+        if (!obj || obj.visual === undefined) continue;
+        const oid = obj.id || 'unknown';
+        const vis = obj.visual;
+        if (!vis || typeof vis !== 'object' || Array.isArray(vis)) {
+          errors.push({ code: 'object-visual-invalid', id: oid, msg: `物件 ${oid}: visual 必须是对象` });
+          continue;
+        }
+        visualCount += 1;
+        const badKey = hasForbiddenCodeKey(vis);
+        if (badKey) errors.push({ code: 'object-visual-unsafe-code', id: oid, msg: `物件 ${oid}: visual 禁止包含可执行脚本字段 ${badKey}` });
+        validateComponentList(vis.components, oid, `物件 ${oid} 的 visual`, 'object-visual-components-limit', 'object-visual-shape-invalid');
+        if (vis.fit !== undefined && vis.fit !== 'box' && vis.fit !== false) {
+          errors.push({ code: 'object-visual-fit-invalid', id: oid, msg: `物件 ${oid}: visual.fit 只能是 "box" 或 false（或用 visual.overhang 声明非碰撞外挑）` });
+        }
+        if (vis.overhang !== undefined && typeof vis.overhang !== 'boolean') {
+          errors.push({ code: 'object-visual-overhang-invalid', id: oid, msg: `物件 ${oid}: visual.overhang 必须是布尔值` });
+        }
+      }
+      const artCount = Array.isArray(data.art) ? data.art.length : 0;
+      if (artCount + visualCount > ART_BUDGET_LIMITS.maxArtItems) {
+        warnings.push({ code: 'art-budget-exceeded', id: 'art', msg: `美术外观物件合计 (${artCount} 个 art + ${visualCount} 个 visual) 超过建议上限 ${ART_BUDGET_LIMITS.maxArtItems}` });
       }
     }
 

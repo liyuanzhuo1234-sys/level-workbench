@@ -24,6 +24,42 @@
     return out;
   }
 
+  // Explicit nested component export fields: preserves every rendering parameter used by
+  // buildComponentMesh while excluding notes/memos or arbitrary unknown nested keys.
+  const COMPONENT_EXPORT_KEYS = [
+    'shape', 'offset', 'rotation', 'scale', 'radius', 'radiusTop', 'radiusBottom',
+    'height', 'segments', 'tube', 'width', 'size', 'count', 'points', 'profile',
+    'color', 'emissive', 'emissiveIntensity',
+  ];
+
+  function sanitizeComponents(list) {
+    if (!Array.isArray(list)) return undefined;
+    return list.filter(c => c && typeof c === 'object').map(c => pickKeys(c, COMPONENT_EXPORT_KEYS));
+  }
+
+  function sanitizeMaterial(mat) {
+    if (!mat || typeof mat !== 'object') return undefined;
+    return pickKeys(mat, ['color', 'accent', 'style', 'emissive', 'emissiveIntensity', 'roughness', 'metalness', 'opacity']);
+  }
+
+  // Explicit nested structure for objects[].visual — never allow embedded design notes,
+  // review memos or internal metadata to leak into exported standalone playables.
+  function sanitizeVisual(vis) {
+    if (!vis || typeof vis !== 'object' || Array.isArray(vis)) return undefined;
+    const out = pickKeys(vis, [
+      'preset', 'fit', 'overhang', 'color', 'accent', 'emissive', 'emissiveIntensity',
+      'roughness', 'metalness', 'seed', 'rotationY', 'scale', 'offset',
+    ]) || {};
+    if (out.fit !== undefined && out.fit !== 'box' && out.fit !== false) delete out.fit;
+    if (out.preset !== undefined && typeof out.preset !== 'string') delete out.preset;
+    if (out.overhang !== undefined && typeof out.overhang !== 'boolean') delete out.overhang;
+    if (vis.components !== undefined) {
+      const comps = sanitizeComponents(vis.components);
+      if (comps) out.components = comps;
+    }
+    return out;
+  }
+
   function sanitizeMapForPlaytest(rawMap, { includeReviewMemos = false } = {}) {
     const src = rawMap && typeof rawMap === 'object' ? rawMap : {};
     const clean = {
@@ -35,23 +71,32 @@
         'color', 'points', 'openEdges', 'edgeOverrides',
       ])).filter(Boolean),
       terrain: src.terrain && typeof src.terrain === 'object' ? {
-        surfaces: (src.terrain.surfaces || []).map(s => pickKeys(s, [
-          'id', 'name', 'kind', 'walkable', 'solid', 'layer', 'borderStyle', 'edgeOverrides',
-          'elevation', 'maxSlopeDeg', 'gridStep', 'color', 'opacity', 'material',
-          'points', 'elevationProfile', 'heightfield', 'mesh',
-        ])).filter(Boolean),
+        surfaces: (src.terrain.surfaces || []).map(s => {
+          const out = pickKeys(s, [
+            'id', 'name', 'kind', 'floorId', 'walkable', 'solid', 'layer', 'borderStyle', 'edgeOverrides',
+            'elevation', 'maxSlopeDeg', 'gridStep', 'color', 'opacity',
+            'points', 'elevationProfile', 'heightfield', 'mesh',
+          ]) || {};
+          if (s.material) out.material = sanitizeMaterial(s.material);
+          return out;
+        }).filter(Boolean),
         splines: (src.terrain.splines || []).map(sp => pickKeys(sp, [
           'id', 'name', 'kind', 'width', 'bankWidth', 'depth', 'closed', 'points',
         ])).filter(Boolean),
       } : undefined,
       doors: (src.doors || []).map(d => pickKeys(d, ['id', 'name', 'floorId', 'width', 'height', 'initial', 'points'])).filter(Boolean),
       windows: (src.windows || []).map(w => pickKeys(w, ['id', 'name', 'floorId', 'width', 'height', 'sillHeight', 'frameColor', 'glassColor', 'points'])).filter(Boolean),
-      objects: (src.objects || []).map(o => pickKeys(o, [
-        'id', 'name', 'floorId', 'surfaceId', 'elevation', 'groundSnap', 'kind', 'wallType',
-        'solid', 'walkable', 'climbable', 'height', 'baseHeight', 'slopeDeg', 'color',
-        'points', 'center', 'initialState', 'states', 'movable',
-        'fromFloorId', 'toFloorId', 'mountSide', 'ladderWidth', 'openingSize', 'climbSpeed', 'npcClimbable', 'visual',
-      ])).filter(Boolean),
+      objects: (src.objects || []).map(o => {
+        const out = pickKeys(o, [
+          'id', 'name', 'floorId', 'surfaceId', 'elevation', 'groundSnap', 'kind', 'wallType',
+          'solid', 'walkable', 'climbable', 'height', 'baseHeight', 'slopeDeg', 'color',
+          'points', 'center', 'initialState', 'states', 'movable',
+          'fromFloorId', 'toFloorId', 'mountSide', 'ladderWidth', 'openingSize', 'climbSpeed', 'npcClimbable',
+        ]) || {};
+        const vis = sanitizeVisual(o.visual);
+        if (vis) out.visual = vis;
+        return out;
+      }),
       enemies: (src.enemies || []).map(e => pickKeys(e, [
         'id', 'name', 'floorId', 'roomId', 'surfaceId', 'elevation', 'tier', 'branch',
         'enemyType', 'archetype', 'hp', 'maxHp', 'speed', 'attackDamage', 'attackRange',
@@ -63,10 +108,16 @@
       water: (src.water || []).map(w => pickKeys(w, ['id', 'name', 'floorId', 'elevation', 'color', 'points'])).filter(Boolean),
       links: (src.links || []).map(l => pickKeys(l, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions'])).filter(Boolean),
       events: (src.events || []).map(ev => pickKeys(ev, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions'])).filter(Boolean),
-      art: (src.art || []).map(a => pickKeys(a, [
-        'id', 'name', 'kind', 'position', 'rotation', 'scale', 'groundSnap', 'visible',
-        'seed', 'count', 'radius', 'avoidRouteDist', 'scatter', 'collision', 'material', 'components', 'light', 'animation',
-      ])).filter(Boolean),
+      art: (src.art || []).map(a => {
+        const out = pickKeys(a, [
+          'id', 'name', 'kind', 'position', 'rotation', 'scale', 'groundSnap', 'visible',
+          'seed', 'count', 'radius', 'avoidRouteDist', 'scatter', 'collision', 'light', 'animation',
+        ]) || {};
+        if (a.material) out.material = sanitizeMaterial(a.material);
+        const comps = sanitizeComponents(a.components);
+        if (comps) out.components = comps;
+        return out;
+      }),
       vfx: (src.vfx || []).map(v => pickKeys(v, [
         'id', 'name', 'kind', 'position', 'radius', 'count', 'color', 'secondaryColor',
         'size', 'speed', 'opacity', 'loop', 'active', 'groundSnap',
@@ -99,7 +150,7 @@
 
     return `<!doctype html>
 <!--
-  Level Workbench Standalone Offline Playable Prototype (v2.0.3)
+  Level Workbench Standalone Offline Playable Prototype (v2.0.4)
   Required Attribution & Open-Source Licenses:
   - Adapted from BlockoutBench (Copyright 2026 关卡形态要乐奈, lchm2th@foxmail.com)
     Code: PolyForm Noncommercial 1.0.0 | Docs/Spec: CC BY-NC 4.0

@@ -3498,21 +3498,25 @@
     $('designNotes').innerHTML = notes.length ? notes.map(note => `<p>${esc(note)}</p>`).join('') : '<p>暂无设计说明</p>';
   }
 
+  function setPaceViewMode(mode) {
+    state.paceViewMode = mode === 'stages' ? 'stages' : 'spatial';
+    renderPacing();
+  }
+
   function renderPacing() {
     const data = state.data;
     const panel = $('pacingPanel');
     if (!data || !window.ViewerPacing || !(data.routes || []).length || !(data.enemies || []).length) {
       panel.hidden = true;
+      state.pacing = null;
       return;
     }
-    const weights = {};
-    for (const enemy of data.enemies) {
-      weights[enemy.enemyType] = enemy.tier === 'boss' ? 6 : enemy.tier === 'elite' ? 3 : 1;
-    }
     const pacing = data.meta?.pacing || {};
+    const mode = state.paceViewMode === 'stages' ? 'stages' : 'spatial';
+    // Same unified engine and parameters as Agent analyzeMap -> puciingSummary (spatial mode matches 1:1).
     const m = window.ViewerPacing.compute({
-      routes: data.routes, enemies: data.enemies, rooms: data.rooms || [], doors: data.doors || [], floors: data.floors || [],
-      weights: pacing.weights || weights,
+      data,
+      weights: pacing.weights || undefined,
       lambda: pacing.lambda || 5.5,
       aggro: pacing.aggro || 8,
       step: pacing.step || 1,
@@ -3523,92 +3527,82 @@
       state.pacing = null;
       return;
     }
+    const isStage = mode === 'stages';
+    const curve = isStage ? m.stagePacing : m;
+    const sp = curve.peak || { s: 0, v: 0 };
+    const peakV = Number.isFinite(sp.v) ? sp.v : 0;
     panel.hidden = false;
-    $('pacingSummary').textContent = `主线 ${m.L.toFixed(0)} m · 敌 ${m.mainCount}+${m.optionalCount} · 峰值 ${m.peak.v.toFixed(2)}@${m.peak.s.toFixed(0)}m${state.pacingOcclusion ? ' · 遮挡修正' : ' · 直距'}`;
-    const followsHeight = data.floors?.length > 1 && m.route.some(point => Number.isFinite(point[2]));
-    $('pacingNote').textContent = followsHeight
-      ? `敌情压力按主线路点标高和同层敌人估算（约 0.65 m 内同层${state.pacingOcclusion ? '，隔实墙衰减，门洞不遮挡' : '，未计墙体遮挡'}）。`
-      : `压力按主线附近敌人距离递减${state.pacingOcclusion ? '（已启用墙体遮挡衰减，门洞直通）' : '（直线距离估算）'}。`;
+    const modeBtn = $('paceModeBtn');
+    const zh = (document.documentElement.lang || 'zh-CN').startsWith('zh');
+    if (modeBtn) {
+      modeBtn.textContent = isStage ? (zh ? '查看：空间曲线' : 'View: Spatial') : (zh ? '查看：波次节奏' : 'View: Waves');
+      modeBtn.classList.toggle('active', isStage);
+      modeBtn.setAttribute('aria-pressed', String(isStage));
+    }
+    $('pacingSummary').textContent = isStage
+      ? (zh ? `阶段 ${m.stages.length} · 波次 ${m.stagePacing.waveCount} · 峰值 ${peakV.toFixed(2)}（${m.stages[sp.i]?.label || ''}）· 预测` : `Stages ${m.stages.length} · Waves ${m.stagePacing.waveCount} · Peak ${peakV.toFixed(2)} (predicted)`)
+      : (zh ? `主线 ${m.L.toFixed(0)} m · 初始敌 ${m.mainCount}+${m.optionalCount}${m.waveEnemyCount ? `（待刷 ${m.waveEnemyCount}）` : ''} · 峰值 ${peakV.toFixed(2)}@${sp.s.toFixed(0)}m${state.pacingOcclusion ? ' · 遮挡修正' : ' · 直距'}` : `Main ${m.L.toFixed(0)} m · Initial ${m.mainCount}+${m.optionalCount} · Peak ${peakV.toFixed(2)} @ ${sp.s.toFixed(0)}m (predicted)`);
+    $('pacingNote').textContent = isStage
+      ? (zh ? '预测分析（非试玩日志）：按刷怪/增援/Boss 阶段触发器、过场动作与剧情节点的因果关系排序；未刷出的敌人不计入开局，同点连刷多波在横轴依次展开。悬停查看该阶段，点击定位到地图。' : 'Predicted analysis (not playtest telemetry): stages ordered by causal spawn/kill/boss-phase triggers and story nodes; unspawned enemies are excluded from opening pressure. Hover to inspect, click to locate.')
+      : (zh ? `预测分析（非试玩日志）：沿主线真实地面与层级（含坡面、桥面、室内地面）计算开局已部署敌人的三维压力${state.pacingOcclusion ? '，统一遮挡（房间墙、地形岩壁、独立墙体、实心物件）' : ''}。未刷新波次不叠加进开局。悬停定位，点击查看位置。` : `Predicted analysis (not playtest telemetry): opening pressure along real route ground/layers with unified occlusion. Unspawned waves are excluded from opening.`);
     const W = 1000, H = 150, padL = 42, padR = 12, padT = 18, padB = 22;
     const pw = W - padL - padR, ph = H - padT - padB;
-    const pmax = m.peak.v * 1.16 || 1;
-    const X = value => padL + (value / Math.max(1, m.L)) * pw;
+    const pmax = peakV * 1.16 || 1;
+    const X = value => padL + (value / Math.max(isStage ? 1 : 1, curve.L)) * pw;
     const Y = value => padT + (1 - value / pmax) * ph;
     let svg = '';
-    for (const band of m.bands || []) {
-      const room = (data.rooms || []).find(item => item.id === band.room);
-      svg += `<rect x="${X(band.a).toFixed(1)}" y="${padT}" width="${Math.max(0, X(band.b) - X(band.a)).toFixed(1)}" height="${ph}" fill="${esc(room?.color || '#e9e3d4')}" opacity=".5"/>`;
+    if (!isStage) {
+      for (const band of m.bands || []) {
+        const room = (data.rooms || []).find(item => item.id === band.room);
+        const surf = band.surfaceId ? (data.terrain?.surfaces || []).find(s => s.id === band.surfaceId) : null;
+        svg += `<rect x="${X(band.a).toFixed(1)}" y="${padT}" width="${Math.max(0, X(band.b) - X(band.a)).toFixed(1)}" height="${ph}" fill="${esc(room?.color || surf?.material?.color || surf?.color || '#e9e3d4')}" opacity="${room ? '.5' : '.18'}"/>`;
+      }
+    } else {
+      for (const st of m.stages.slice(1)) {
+        svg += `<line x1="${X(st.index).toFixed(1)}" y1="${padT}" x2="${X(st.index).toFixed(1)}" y2="${H - padB}" stroke="#8a7d66" stroke-width=".7" opacity=".35"/>`;
+      }
     }
-    svg += `<line x1="${padL}" y1="${Y(m.restThreshold).toFixed(1)}" x2="${W - padR}" y2="${Y(m.restThreshold).toFixed(1)}" stroke="#b58a3c" stroke-width="1" stroke-dasharray="5 4"/>`;
-    svg += `<polyline points="${m.samples.map(sample => `${X(sample.s).toFixed(1)},${Y(sample.p).toFixed(1)}`).join(' ')}" class="wb-pace-curve"/>`;
-    const peakX = X(m.peak.s), peakY = Y(m.peak.v);
+    svg += `<line x1="${padL}" y1="${Y(curve.restThreshold || 0).toFixed(1)}" x2="${W - padR}" y2="${Y(curve.restThreshold || 0).toFixed(1)}" stroke="#b58a3c" stroke-width="1" stroke-dasharray="5 4"/>`;
+    svg += `<polyline points="${curve.samples.map(sample => `${X(sample.s).toFixed(1)},${Y(sample.p).toFixed(1)}`).join(' ')}" class="wb-pace-curve"/>`;
+    const peakX = X(sp.s || 0), peakY = Y(peakV);
     svg += `<circle cx="${peakX.toFixed(1)}" cy="${peakY.toFixed(1)}" r="3.2" fill="#a34f40"/>`;
-    svg += `<text class="wb-pace-peak" x="${Math.min(W - 90, peakX + 7).toFixed(1)}" y="${Math.max(12, peakY - 6).toFixed(1)}" font-size="10" fill="#a34f40">峰值 ${m.peak.v.toFixed(2)} @ ${m.peak.s.toFixed(0)}m</text>`;
+    svg += `<text class="wb-pace-peak" x="${Math.min(W - 120, peakX + 7).toFixed(1)}" y="${Math.max(12, peakY - 6).toFixed(1)}" font-size="10" fill="#a34f40">峰值 ${peakV.toFixed(2)}${isStage ? '' : ` @ ${(sp.s || 0).toFixed(0)}m`}</text>`;
     svg += `<line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" class="wb-pace-axis"/>`;
-    svg += `<text x="${padL}" y="${H - 6}" font-size="10" class="wb-pace-tick">0</text><text x="${W - padR}" y="${H - 6}" text-anchor="end" font-size="10" class="wb-pace-tick">${m.L.toFixed(0)} m</text>`;
+    svg += `<text x="${padL}" y="${H - 6}" font-size="10" class="wb-pace-tick">${isStage ? '开局' : '0'}</text><text x="${W - padR}" y="${H - 6}" text-anchor="end" font-size="10" class="wb-pace-tick">${isStage ? `阶段 ${curve.samples.length - 1}` : `${m.L.toFixed(0)} m`}</text>`;
     svg += `<g id="paceHover" pointer-events="none"></g><rect class="wb-pace-hit" x="${padL}" y="0" width="${pw}" height="${H}" fill="transparent"/>`;
     $('pacingChart').innerHTML = svg;
-    state.pacing = { m, X, Y, padL, pw, W, H, padT, padB, aggro: pacing.aggro || 8, profile: routeProfile(data) };
+    state.pacing = { m, curve, mode, X, Y, padL, pw, W, H, padT, padB, aggro: pacing.aggro || 8, profile: routeProfile(data) };
     state.paceCursor = null;
   }
 
-  /* Pressure heatmap: the pacing formula (weight × exp(−d/λ)) evaluated over the whole
-     floor instead of along the route, coloured only inside rooms. Unlike the curve it
-     counts every enemy (main and optional): it answers "where is it dangerous". */
+  /* Unified pressure heatmap: calls the same ViewerPacing pressure engine as the curve,
+     covering walkable rooms AND walkable terrain surfaces (slopes, caves, bridges) with
+     layer separation. Supports optional per-surface selection for 3D draped layers. */
   const HEAT_STOPS = [[255, 236, 160], [244, 170, 70], [214, 84, 52], [128, 28, 46]];
   const heatCache = new Map();
 
-  function heatWeights(data) {
-    const pacing = data.meta?.pacing || {};
-    return enemy => pacing.weights?.[enemy.enemyType] ?? (enemy.tier === 'boss' ? 6 : enemy.tier === 'elite' ? 3 : 1);
-  }
-
-  function heatField(floorId) {
+  function heatField(floorId, surfaceIds = null) {
     const data = state.data;
-    const key = `${state.key}|${floorId}|${state.pacingOcclusion ? 'occ' : 'raw'}|${state.revision}`;
+    const surfKey = Array.isArray(surfaceIds) ? surfaceIds.slice().sort().join(',') : '';
+    const key = `${state.key}|${floorId}|${surfKey}|${state.pacingOcclusion ? 'occ' : 'raw'}|${state.revision}`;
     if (heatCache.has(key)) return heatCache.get(key);
-    const parsedFloors = parseFloorSpec(floorId);
-    const onFloor = entity => !parsedFloors || parsedFloors.includes(entity.floorId);
-    const enemies = (data.enemies || []).filter(enemy => enemy.center && onFloor(enemy));
-    const rooms = (data.rooms || []).filter(room => room.points?.length >= 3 && onFloor(room))
-      .map(room => ({ points: room.points, box: bboxOf(room), floorId: room.floorId }));
-    if (!enemies.length || !rooms.length) {
-      heatCache.set(key, null);
-      return null;
-    }
-    const lambda = data.meta?.pacing?.lambda || 5.5;
-    const weight = heatWeights(data);
-    const wallsByFloor = (state.pacingOcclusion && window.ViewerPacing?.buildFloorWalls)
-      ? window.ViewerPacing.buildFloorWalls(data.rooms || [], data.doors || [], data.floors || [])
-      : null;
-    const b = boundsOf(data, floorId);
-    const cell = Math.max(.4, Math.max(b.maxX - b.minX, b.maxZ - b.minZ) / 180);
-    const nx = Math.ceil((b.maxX - b.minX) / cell), nz = Math.ceil((b.maxZ - b.minZ) / cell);
-    const values = new Float32Array(nx * nz).fill(-1);
-    let max = 0;
-    for (let j = 0; j < nz; j++) {
-      const z = b.maxZ - (j + .5) * cell; // row 0 is the north edge (top of the image)
-      for (let i = 0; i < nx; i++) {
-        const x = b.minX + (i + .5) * cell;
-        if (!rooms.some(room => x >= room.box.minX && x <= room.box.maxX && z >= room.box.minZ && z <= room.box.maxZ && pointInPoly([x, z], room.points))) continue;
-        let p = 0;
-        for (const enemy of enemies) {
-          let factor = 1;
-          if (wallsByFloor && window.ViewerPacing?.occludedFactor) {
-            const walls = wallsByFloor.get(enemy.floorId || 'default');
-            factor = window.ViewerPacing.occludedFactor([x, z], enemy.center, walls);
-          }
-          p += weight(enemy) * Math.exp(-Math.hypot(x - enemy.center[0], z - enemy.center[1]) / lambda) * factor;
-        }
-        values[j * nx + i] = p;
-        if (p > max) max = p;
-      }
-    }
-    const canvas = paintField(values, nx, nz, value => {
-      const t = value < 0 ? 0 : value / (max || 1);
+    if (!window.ViewerPacing?.computeHeat) { heatCache.set(key, null); return null; }
+    const pacing = data.meta?.pacing || {};
+    const res = window.ViewerPacing.computeHeat(data, {
+      floorId: floorId || 'all',
+      surfaceIds,
+      wallOcclusion: state.pacingOcclusion,
+      weights: pacing.weights || undefined,
+      lambda: pacing.lambda || 5.5,
+    });
+    if (!res || !res.max) { heatCache.set(key, null); return null; }
+    const max = res.max;
+    const canvas = paintField(res.values, res.nx, res.nz, value => {
+      const t = value < 0 ? 0 : value / max;
       return t < .04 ? null : rampColor(HEAT_STOPS, t, 255 * (.2 + .55 * t));
     });
-    const field = { canvas, url: canvas.toDataURL(), bounds: { minX: b.minX, maxX: b.minX + nx * cell, minZ: b.maxZ - nz * cell, maxZ: b.maxZ }, max, cell };
+    const field = { canvas, url: canvas.toDataURL(), bounds: res.bounds, max, cell: res.cell };
+    if (heatCache.size > 80) heatCache.clear();
     heatCache.set(key, field);
     return field;
   }
@@ -3827,9 +3821,12 @@
     const pace = state.pacing;
     if (!pace || !chart.getScreenCTM()) return null;
     const local = new DOMPoint(clientX, clientY).matrixTransform(chart.getScreenCTM().inverse());
-    const s = Math.max(0, Math.min(pace.m.L, (local.x - pace.padL) / pace.pw * pace.m.L));
-    let best = pace.m.samples[0];
-    for (const sample of pace.m.samples) if (Math.abs(sample.s - s) < Math.abs(best.s - s)) best = sample;
+    const curve = pace.curve || pace.m;
+    const target = pace.mode === 'stages'
+      ? (curve.samples.length > 1 ? Math.max(0, Math.min(curve.samples.length - 1, Math.round((local.x - pace.padL) / pace.pw * (curve.samples.length - 1)))) : 0)
+      : Math.max(0, Math.min(curve.L, (local.x - pace.padL) / pace.pw * curve.L));
+    let best = curve.samples[0];
+    for (const sample of curve.samples) if (Math.abs(sample.s - target) < Math.abs(best.s - target)) best = sample;
     return best;
   }
 
@@ -3844,7 +3841,9 @@
       else {
         const x = pace.X(c.s), y = pace.Y(c.p);
         const room = c.room ? (state.data.rooms || []).find(item => item.id === c.room) : null;
-        const text = `${c.s.toFixed(0)} m · 压力 ${c.p.toFixed(2)} · ${pace.aggro}m 内 ${c.n} 敌${room ? ` · ${room.short || room.name}` : ''}`;
+        const text = pace.mode === 'stages'
+          ? `阶段 ${c.stageIndex + 1} · ${c.label || ''} · 压力 ${c.p.toFixed(2)} · 在场 ${c.n} 敌`
+          : `${c.s.toFixed(0)} m · 压力 ${c.p.toFixed(2)} · ${pace.aggro}m 内 ${c.n} 敌${room ? ` · ${room.short || room.name}` : ''}`;
         const tx = x > pace.W - 230 ? x - 8 : x + 8;
         hover.innerHTML = `<line x1="${x.toFixed(1)}" y1="${pace.padT}" x2="${x.toFixed(1)}" y2="${pace.H - pace.padB}" class="wb-pace-hover-line"/>`
           + `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4" class="wb-pace-hover-dot"/>`
@@ -3862,7 +3861,7 @@
     const c = state.paceCursor;
     if (!c || !state.data) return;
     const aggro = state.pacing?.aggro || 8;
-    const near = c.nearby.filter(floorMatches);
+    const near = (c.nearby || []).filter(floorMatches);
     const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     g.id = 'wbPaceCursor';
     g.setAttribute('pointer-events', 'none');
@@ -6314,6 +6313,7 @@
     if ($('exportJsonBtn')) $('exportJsonBtn').onclick = () => { closeExport(); exportCurrentJson(); };
     $('exportBtn').onclick = () => { closeExport(); exportSvg(); };
     if ($('paceOcclusionBtn')) $('paceOcclusionBtn').onclick = () => setPacingOcclusion(!state.pacingOcclusion);
+    if ($('paceModeBtn')) $('paceModeBtn').onclick = () => setPaceViewMode(state.paceViewMode === 'stages' ? 'spatial' : 'stages');
     $('compareBtn').onclick = () => toggleComparePop();
     if (desktop) {
       $('fileInput').closest('label')?.addEventListener('click', event => {

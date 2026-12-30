@@ -4,7 +4,7 @@
   assert = require('node:assert/strict');
 (async () => {
   const b = await chromium.launch({
-    channel: 'chrome',
+    channel: process.env.LW_BROWSER_CHANNEL || 'chrome',
     headless: true,
     args: ['--enable-unsafe-swiftshader'],
   });
