@@ -2122,6 +2122,57 @@
     return base;
   }
 
+  // Unified Story <-> Emotion Tag bridge (shared by applyAiPatch, persistMap, offline generator & ViewerPacing).
+  // Every storyNode carries a stable semantic tag `emotion:<nodeId>` + pacing role; the curve's emotion nodes carry
+  // the exact same tag string, so story nodes and emotional curve nodes reference one shared identity.
+  // Time coordinates are NEVER written into map JSON — they are derived live by ViewerPacing.compute().
+  function storyEmotionRole(n, mapData) {
+    if (!n) return 'story';
+    if (n.kind === 'finale') return 'resolution';
+    if (n.kind === 'boss') return 'boss';
+    const objs = Array.isArray(n.objectives) ? n.objectives : [];
+    if (n.kind === 'combat' || objs.some(o => o && o.type === 'kill_enemies' && (o.targetIds || []).length)) return 'combat';
+    if (Array.isArray(n.mechanics) && n.mechanics.length) {
+      const m0 = n.mechanics[0];
+      const key = typeof m0 === 'string' ? m0 : (m0 && (m0.type || m0.kind)) || 'special';
+      return 'mechanic:' + key;
+    }
+    if (n.cutsceneId || n.kind === 'cutscene') return 'cutscene';
+    if (n.kind === 'dialogue') return 'story';
+    if (n.kind === 'interact' || objs.some(o => o && o.type === 'interact')) return 'interact';
+    return 'discover';
+  }
+
+  function emotionPeakHint(role) {
+    if (!role) return 2.7;
+    if (role.startsWith('mechanic:')) {
+      const mk = role.slice(9);
+      const mPeaks = { qte: 8.0, barrage: 7.8, parkour: 7.0, pursuit: 8.0, stealth: 6.4, special: 7.4 };
+      return mPeaks[mk] || 7.2;
+    }
+    const table = { discover: 2.7, interact: 3.1, story: 3.8, cutscene: 5.5, combat: 5.2, boss: 8.0, resolution: 1.5 };
+    return table[role] || 2.7;
+  }
+
+  function storyEmotionTagFor(n, mapData) {
+    const role = storyEmotionRole(n, mapData);
+    return { tag: 'emotion:' + n.id, role, peakHint: emotionPeakHint(role) };
+  }
+
+  function syncStoryEmotionTags(mapData) {
+    if (!mapData || typeof mapData !== 'object') return mapData;
+    const nodes = Array.isArray(mapData.storyNodes) ? mapData.storyNodes : [];
+    for (const n of nodes) {
+      if (!n || !n.id) continue;
+      const et = storyEmotionTagFor(n, mapData);
+      if (!n.emotionTag || n.emotionTag.tag !== et.tag || n.emotionTag.role !== et.role || n.emotionTag.peakHint !== et.peakHint) {
+        n.emotionTag = et;
+      }
+    }
+    return mapData;
+  }
+
+
   function applyAiPatch(baseData, payload, opts = {}) {
     const patch = payload?.patch && typeof payload.patch === 'object' ? payload.patch : payload;
     const next = cloneJson(baseData);
@@ -2285,6 +2336,7 @@
     if (root.WorkbenchNextGen && typeof root.WorkbenchNextGen.invalidateAffectedStoryReviews === 'function') {
       root.WorkbenchNextGen.invalidateAffectedStoryReviews(baseData, res.data, changeLog);
     }
+    if (typeof syncStoryEmotionTags === 'function') syncStoryEmotionTags(res.data);
     return { ...res, changeLog };
   }
 
@@ -10122,6 +10174,7 @@
     OBJECT_HEIGHT, resolveObject, resolveRuntimeObject, proximityGraph,
     mergeEntityFields, ensureBoundsCover, expandRelativeLayout, snapAndClearGeometry, applyAiPatch, buildAiEditContext, buildUeWhiteboxSpec,
     buildBakedWhitebox, buildUnityWhiteboxSpec,
+    syncStoryEmotionTags, storyEmotionRole, storyEmotionTagFor,
     evaluateMapMetrics, gradeBenchmarkCase,
   };
   root.WorkbenchGeometry = api;
@@ -11347,6 +11400,103 @@
   }
 
   // Integrate mechanic tags, barrage corridors, standalone QTE/parkour/pursuit/special beats, extraBeats into one beat list.
+  // Gentle emotional micro-beats for story & interaction triggers (clues like a red scarf, switches, levers,
+  // plates, lore/dialogue). They run on the same timeline & Booth integrator with low amplitude (2.5-3.8 target),
+  // never competing with combat (4-8) or boss climax. Node & rule sources at the same spot merge into one beat.
+  function collectNarrativeBeats({ mapData, eng, routeInfo, existingBeats, rules, nodes, nodeById, enemyById, sourcePos }) {
+    const out = [];
+    const objById = new Map((mapData.objects || []).map(o => [o.id, o]));
+    const objectCenter = id => {
+      const o = objById.get(id);
+      if (!o) return null;
+      if (Array.isArray(o.center) && o.center.length >= 2) return [Number(o.center[0]) || 0, Number(o.center[1]) || 0];
+      if (Array.isArray(o.points) && o.points.length) {
+        return [o.points.reduce((a, p) => a + p[0], 0) / o.points.length, o.points.reduce((a, p) => a + p[1], 0) / o.points.length];
+      }
+      return null;
+    };
+    // Spans already covered by a barrage / hazard corridor (nodes like "躲开红圈" belong to that corridor, not extra bumps)
+    const hazardCorridors = existingBeats
+      .filter(b => (b.kind === 'mechanic' || b.kind === 'hazard') && Number.isFinite(b.sStartSpan) && Number.isFinite(b.sEndSpan) && b.sEndSpan > b.sStartSpan)
+      .map(b => ({ a: b.sStartSpan - 3, b: b.sEndSpan + 1 }));
+    const inHazardCorridor = s => hazardCorridors.some(c => s >= c.a && s <= c.b);
+
+    const NARR_DEFAULTS = {
+      discover: { peakU: 2.7, dur: 4.6 },
+      interact: { peakU: 3.1, dur: 3.6 },
+      story: { peakU: 3.8, dur: 5.5 },
+    };
+
+    // 1) StoryNodes of intro / explore / dialogue / interact / cutscene kinds not bound to an existing combat/mechanic beat
+    for (const n of nodes) {
+      if (n.kind === 'finale' || n.kind === 'boss' || n.kind === 'combat') continue;
+      if (existingBeats.some(b => b.nodeId === n.id)) continue;
+      if (n.mechanics && Array.isArray(n.mechanics) && n.mechanics.length) continue; // handled by mechanic channels
+      const hasKillObj = (n.objectives || []).some(o => o.type === 'kill_enemies' && (o.targetIds || []).length);
+      if (hasKillObj) continue;
+      const intObj = (n.objectives || []).find(o => o.type === 'interact' && (o.targetIds || []).length);
+      let pos = intObj ? objectCenter(intObj.targetIds[0]) : null;
+      if (!pos && Array.isArray(n.position) && n.position.length >= 2 && Number.isFinite(Number(n.position[0])) && Number.isFinite(Number(n.position[1]))) pos = [Number(n.position[0]), Number(n.position[1])];
+      if (!pos) continue;
+
+      const csAct = [...(n.onEnterActions || []), ...(n.onCompleteActions || [])].find(a => a && a.type === 'play_cutscene');
+      const csDur = (csAct && (mapData.cutscenes || []).find(c => c.id === (csAct.cutsceneId || csAct.targetId))?.duration) || 0;
+      let nKind = 'discover';
+      if (n.kind === 'interact' || intObj) nKind = 'interact';
+      if (n.kind === 'dialogue' || n.cutsceneId || n.kind === 'cutscene' || csAct) nKind = 'story';
+      const s = nearestRouteS(routeInfo.routePlan, pos[0], pos[1]);
+      if (nKind !== 'story' && inHazardCorridor(s)) continue;
+      const def = NARR_DEFAULTS[nKind];
+      const po = n.pacingPressure || {};
+      const durUse = csDur >= 3 && nKind === 'story' ? Math.min(14, csDur) : def.dur;
+      out.push({
+        id: `narr_node_${n.id}`, nodeId: n.id, label: n.title || (nKind === 'interact' ? '机关交互' : nKind === 'story' ? '剧情段落' : '线索发现'),
+        kind: 'narrative', narrativeKind: nKind,
+        pos: [pos[0], pos[1]], s, playerS: s,
+        enemyIds: [], candidateSpawn: [], hazards: [], objKillIds: [], prereqs: n.prereqs || [],
+        peakU: Number(po.peak) > 0 ? Math.min(5.5, Number(po.peak)) : def.peakU,
+        mechDur: Number(po.durationSec) > 0 ? Number(po.durationSec) : durUse,
+        order: 3000 + out.length,
+      });
+    }
+
+    // 2) Non-combat interact / pressure_plate rules (levers, winches, door handles, switches) not already in a beat
+    const coveredCutsceneIds = new Set(existingBeats.flatMap(b => b.cutsceneIds || []));
+    for (const r of rules) {
+      if (r.triggerType !== 'interact' && r.triggerType !== 'pressure_plate') continue;
+      if (r.mechanics && Array.isArray(r.mechanics) && r.mechanics.length) continue; // e.g. QTE beats
+      if (existingBeats.some(b => b.ruleId === r.id)) continue;
+      const acts = r.actions || [];
+      if (acts.some(a => a.type === 'spawn_npc' || a.type === 'spawn_wave' || a.type === 'damage_area')) continue;
+      if (acts.some(a => a.type === 'play_cutscene' && coveredCutsceneIds.has(a.cutsceneId || a.targetId))) continue;
+      let pos = null;
+      for (const fid of r.from || []) { pos = objectCenter(fid) || sourcePos(fid); if (pos) break; }
+      if (!pos) continue;
+      pos = [Number(pos[0]) || 0, Number(pos[1]) || 0];
+      const s = nearestRouteS(routeInfo.routePlan, pos[0], pos[1]);
+      if (inHazardCorridor(s)) continue;
+
+      // Merge with an existing narrative beat of the same interaction at the same place (node + event = one bump)
+      const dup = out.find(nb => Math.hypot(nb.pos[0] - pos[0], nb.pos[1] - pos[1]) < 4.5);
+      if (dup) {
+        if (dup.narrativeKind === 'discover') dup.narrativeKind = 'interact';
+        dup.peakU = Math.max(dup.peakU, NARR_DEFAULTS.interact.peakU);
+        dup.mechDur = Math.max(dup.mechDur, NARR_DEFAULTS.interact.dur);
+        continue;
+      }
+      const po = r.pacingPressure || {};
+      out.push({
+        id: `narr_rule_${r.id}`, ruleId: r.id, label: r.name || '交互机关', kind: 'narrative', narrativeKind: 'interact',
+        pos, s, playerS: s, enemyIds: [], candidateSpawn: [], hazards: [], objKillIds: [], prereqs: [],
+        peakU: Number(po.peak) > 0 ? Math.min(5.5, Number(po.peak)) : NARR_DEFAULTS.interact.peakU,
+        mechDur: Number(po.durationSec) > 0 ? Number(po.durationSec) : NARR_DEFAULTS.interact.dur,
+        order: 4000 + out.length,
+      });
+    }
+    return out;
+  }
+
+
   function integrateMechanicBeats({ nonHaz, hazardBeats, rules, mapData, eng, routeInfo, profiles, nodes, nodeById, cutsceneById, sourcePos }) {
     const result = [...nonHaz.map(b => ({ ...b })), ...hazardBeats.map(b => ({ ...b }))];
     const nodeMechCache = new Map(), ruleMechCache = new Map();
@@ -11717,7 +11867,9 @@
       return { id: `hazard_seg_${gi}`, label: bestLabel, hazardRepeatable: items.some(x => x.isRepeatableHazard), kind: 'hazard', pos: [(Math.min(...items.map(x => x.pos[0])) + Math.max(...items.map(x => x.pos[0]))) / 2, (Math.min(...items.map(x => x.pos[1])) + Math.max(...items.map(x => x.pos[1]))) / 2], s: (sMin + sMax) / 2, playerS: (sMin + sMax) / 2, sStartSpan: hMinS, sEndSpan: hMaxS, enemyIds: [], candidateSpawn: [], hazards, objKillIds: [], prereqs: [], order: Math.min(...items.map(x => x.order || 0)) };
     });
 
-    const allBeats = integrateMechanicBeats({ nonHaz, hazardBeats, rules, mapData, eng, routeInfo, profiles, nodes, nodeById, cutsceneById, sourcePos });
+    const baseBeats = integrateMechanicBeats({ nonHaz, hazardBeats, rules, mapData, eng, routeInfo, profiles, nodes, nodeById, cutsceneById, sourcePos });
+    const narrativeBeats = collectNarrativeBeats({ mapData, eng, routeInfo, existingBeats: baseBeats, rules, nodes, nodeById, enemyById, sourcePos });
+    const allBeats = [...baseBeats, ...narrativeBeats];
     // Causal edges for topological ordering (kill_all from wave A -> wave B; storyNode prereqs; boss_phase order inside boss handled separately)
     const idToBeat = new Map(allBeats.map(b => [b.id, b]));
     const edges = new Map(allBeats.map(b => [b.id, new Set()]));
@@ -11791,7 +11943,7 @@
       const rawDestS = enemyS.length ? enemyS.reduce((a, v) => a + v, 0) / enemyS.length : (b.playerS ?? b.s);
       const destS = Number.isFinite(rawDestS) ? Math.max(0, Math.min(routeInfo.L_m, rawDestS)) : prevS;
       b.playerS = destS;
-      let travelT = Math.max(minRest, Math.abs(destS - prevS) / travelSpeed);
+      let travelT = b.kind === 'narrative' ? Math.max(1.0, Math.abs(destS - prevS) / travelSpeed) : Math.max(minRest, Math.abs(destS - prevS) / travelSpeed);
       if (b.kind === 'hazard' && Number.isFinite(b.sStartSpan)) {
         // Entering hazard corridor directly from its start
         const enterT = Math.max(2, Math.abs(b.sStartSpan - prevS) / travelSpeed);
@@ -11840,6 +11992,13 @@
         continue;
       } else {
         fightDur = Math.max(9, Math.min(48, (hpSum / eng.effectiveDPS) * fightFactor));
+      }
+      if (b.kind === 'narrative') {
+        const dur = Math.max(2.2, Math.min(20, Number(b.mechDur) || 4.2));
+        timeline.push({ kind: 'narrative', narrativeKind: b.narrativeKind || 'discover', label: b.label, tStart: t, tEnd: t + dur, sFrom: destS, sTo: destS, beatId: b.id, beat: b, peakU: b.peakU || 2.8 });
+        t += dur;
+        b._dur = dur; b._tStart = beatStart; b._tEnd = t; prevS = destS;
+        continue;
       }
       if (b.kind === 'mechanic') {
         const prof = mechanicProfileFor(b.mechanicType, mapData, b.profileOverrides || {});
@@ -11971,6 +12130,15 @@
         tuUse = Number(prof.tauUpSec) || tauUp;
         thUse = Number(prof.tauHoldSec) || tauHold;
         engaged = env >= 0.08;
+      } else if (seg.kind === 'narrative') {
+        // Gentle story/interaction undulation (bell arch target, integrated via Booth tau -> low smooth bump, never 0)
+        const pkU = Number(seg.peakU) || 2.8;
+        const env = Math.sin(Math.PI * Math.pow(Math.max(0, Math.min(1, prog)), 0.9));
+        U = 0.45 + (pkU - 0.45) * env;
+        tuUse = 1.15; thUse = 3.4;
+        engaged = env > 0.06;
+        const amb = eng.enemies.filter(e => !plan.hiddenAtStart(e)).map(e => resolvedEnemyItem(eng, e));
+        nearbyNow = eng.pressureAt(pos.x, pos.z, pos.y, pos.layer, amb, wallOcclusion).nearby.slice(0, 6);
       }
 
       if (seg.kind === 'cutscene') {
@@ -12038,7 +12206,7 @@
         index: idx, id: b.id, label: b.label, kind: b.kind, tStart: Number(tStart.toFixed(2)), tEnd: Number(tEnd.toFixed(2)), durationSec: Number((tEnd - tStart).toFixed(2)),
         s: Number(midSample.s.toFixed(2)), x: midSample.x, z: midSample.z, y: midSample.y, p: Number(maxP.toFixed(3)), meanP: Number(meanP.toFixed(3)),
         activeCount: (b.enemyIds || []).length, waveCount: (b.candidateSpawn || []).length, hazardCount: (b.hazards || []).length + (b.subPhases ? b.subPhases.reduce((n, sp) => n + (sp.hazards?.length || 0), 0) : 0),
-        beatKind: b.kind, mechanicType: b.mechanicType || null, confinement: b.confinement ?? null, walkableWidthM: b.walkableWidthM ?? null,
+        beatKind: b.kind, narrativeKind: b.narrativeKind || null, mechanicType: b.mechanicType || null, confinement: b.confinement ?? null, walkableWidthM: b.walkableWidthM ?? null,
       };
     });
 
@@ -12201,6 +12369,135 @@
     return { basis: 'measured', scale: '0-10', durationSec: out[out.length - 1].s, samples: out, peak: { i: 0, v: peak.p, s: peak.s, t: peak.t }, meanP: Number((sum / out.length).toFixed(3)) };
   }
 
+  // Map EVERY storyNode to a position on the simulated time-domain curve so clicking a story node chip
+  // jumps the curve cursor and map ring to that node's place in both emotion-time and world space.
+  function buildNodeMarkers(mapData, eng, routeInfo, plan, sim) {
+    const rawNodes = (mapData.storyNodes || []).filter(n => n && n.id);
+    if (!rawNodes.length) return [];
+    const byId = new Map(rawNodes.map(n => [n.id, n]));
+    const depthCache = new Map(), visiting = new Set();
+    const depthOf = n => {
+      if (depthCache.has(n.id)) return depthCache.get(n.id);
+      if (visiting.has(n.id)) return 0;
+      visiting.add(n.id);
+      let d = 0;
+      for (const p of n.prereqs || []) if (byId.has(p)) d = Math.max(d, 1 + depthOf(byId.get(p)));
+      visiting.delete(n.id);
+      depthCache.set(n.id, d);
+      return d;
+    };
+    const ordered = rawNodes.map((n, idx) => ({ n, idx, d: depthOf(n) })).sort((a, b) => a.d - b.d || (a.n.step ?? a.idx + 1) - (b.n.step ?? b.idx + 1) || a.idx - b.idx);
+    const markerById = new Map();
+
+    const posOfNode = n => {
+      if (Array.isArray(n.position) && n.position.length >= 2 && (Number.isFinite(n.position[0]) || Number.isFinite(n.position[1]))) return [Number(n.position[0]) || 0, Number(n.position[1]) || 0];
+      if (Array.isArray(n.center) && n.center.length >= 2) return [n.center[0], n.center[1]];
+      const tIds = (n.objectives || []).flatMap(o => o.targetIds || []);
+      const ts = eng.enemies.filter(e => tIds.includes(e.id));
+      if (ts.length) return [ts.reduce((a, e) => a + e.center[0], 0) / ts.length, ts.reduce((a, e) => a + e.center[1], 0) / ts.length];
+      return [routeInfo.routePlan[0][0], routeInfo.routePlan[0][1]];
+    };
+
+    for (const { n, idx } of ordered) {
+      const [nx, nz] = posOfNode(n);
+      const hintY = Array.isArray(n.position) && Number.isFinite(n.position[2]) ? n.position[2] : 0;
+      const g = eng.groundCached(nx, nz, hintY);
+      const nodeX = Number(nx.toFixed(2)), nodeZ = Number(nz.toFixed(2)), nodeY = Number((g.found ? g.y : hintY).toFixed(2));
+      const sRoute = nearestRouteS(routeInfo.routePlan, nx, nz);
+      const Gtag = eng.G || rootRef().WorkbenchGeometry;
+      const etInfo = Gtag?.storyEmotionTagFor ? Gtag.storyEmotionTagFor(n, mapData) : { tag: n.emotionTag?.tag || ('emotion:' + n.id), role: n.kind || 'story' };
+      const tag = n.emotionTag?.tag || etInfo.tag, role = etInfo.role;
+
+      let prereqMaxT = 0;
+      for (const pid of n.prereqs || []) {
+        const pm = markerById.get(pid);
+        if (pm) prereqMaxT = Math.max(prereqMaxT, pm.tEnd);
+      }
+
+      // Match beat by explicit nodeId, or Boss kill objective targetIds, or cutscene linkage
+      let beat = plan.beats.find(b => b.nodeId === n.id);
+      if (!beat && (n.objectives || []).length) {
+        beat = plan.beats.find(b => b.kind === 'boss' && (n.objectives || []).some(o => (o.targetIds || []).some(id => (b.objKillIds || b.enemyIds || []).includes(id))));
+      }
+      if (!beat && n.cutsceneId) beat = plan.beats.find(b => (b.cutsceneIds || []).includes(n.cutsceneId));
+
+      let t = 0, tStart = 0, tEnd = 1, beatId = null, matchedBeat = false;
+      const st = beat ? sim.stages.find(s => s.id === beat.id) : null;
+      if (beat && st) {
+        beatId = beat.id; matchedBeat = true;
+        const cutSeg = plan.timeline.find(sg => sg.kind === 'cutscene' && sg.beatId === beat.id);
+        if (n.kind === 'cutscene' && cutSeg) {
+          tStart = cutSeg.tStart; tEnd = cutSeg.tEnd;
+        } else {
+          tStart = st.tStart; tEnd = st.tEnd;
+        }
+        // Cursor lands on the intensity peak inside this node's span (highlight shows full span)
+        const inSpan = sim.samples.filter(s => s.s >= tStart - 0.01 && s.s <= tEnd + 0.01);
+        t = beat.kind === 'narrative' ? tStart + (tEnd - tStart) * 0.45 : (inSpan.length ? inSpan.reduce((a, b) => b.p > a.p ? b : a, inSpan[0]).s : (tStart + tEnd) / 2);
+        if (prereqMaxT > 0 && t < prereqMaxT && tEnd < prereqMaxT) { t = Math.min(sim.L, prereqMaxT); }
+      } else {
+        // Corridor-mechanic containment match (e.g. story node "星雨桥·躲开红圈" on a barrage bridge maps onto that barrage segment)
+        const corrBeat = plan.beats
+          .filter(b => (b.kind === 'mechanic' || b.kind === 'hazard') && Number.isFinite(b.sStartSpan) && Number.isFinite(b.sEndSpan) && b.sEndSpan > b.sStartSpan)
+          .map(b => ({ b, st: sim.stages.find(s => s.id === b.id) }))
+          .find(({ b, st }) => st && sRoute >= b.sStartSpan - 4.5 && sRoute <= b.sEndSpan + 1.5 && st.tEnd >= prereqMaxT - 0.5);
+        if (corrBeat) {
+          const { b: cb, st: cst } = corrBeat;
+          beatId = cb.id; matchedBeat = true;
+          tStart = cst.tStart; tEnd = cst.tEnd;
+          const inSpan = sim.samples.filter(s => s.s >= tStart - 0.01 && s.s <= tEnd + 0.01);
+          t = inSpan.length ? inSpan.reduce((a, b) => b.p > a.p ? b : a, inSpan[0]).s : (tStart + tEnd) / 2;
+          const nearSampleC = sim.samples.length ? sim.samples.reduce((a, b) => Math.abs(b.s - t) < Math.abs(a.s - t) ? b : a, sim.samples[0]) : { p: 0 };
+          const markerC = {
+            tag, role, nodeId: n.id, step: n.step || (idx + 1), storyIndex: idx, title: n.title || n.id, kind: n.kind || 'explore',
+            t: Number(t.toFixed(2)), tStart: Number(tStart.toFixed(2)), tEnd: Number(tEnd.toFixed(2)), curveP: Number((nearSampleC.p || 0).toFixed(3)),
+            routeS: Number(sRoute.toFixed(2)), x: nodeX, y: nodeY, z: nodeZ, beatId, matchedBeat: true, nearby: nearSampleC.nearby || [],
+          };
+          markerById.set(n.id, markerC);
+          continue;
+        }
+        // Narrative / exploration node without its own combat beat: interpolate where virtual player passes route position sRoute
+        const candidates = plan.timeline
+          .map(sg => ({ sg, a: Math.min(sg.sFrom, sg.sTo), b: Math.max(sg.sFrom, sg.sTo) }))
+          .filter(c => c.sg.tEnd >= prereqMaxT - 0.5);
+        const pool = candidates.length ? candidates : plan.timeline.map(sg => ({ sg, a: Math.min(sg.sFrom, sg.sTo), b: Math.max(sg.sFrom, sg.sTo) }));
+        const covering = pool.filter(c => sRoute >= c.a - 1.5 && sRoute <= c.b + 1.5);
+        let chosen = null;
+        if (covering.length) {
+          // Prefer tight travel intervals covering sRoute
+          covering.sort((a, b) => ((a.sg.kind === 'travel' ? 0 : 1) - (b.sg.kind === 'travel' ? 0 : 1)) || ((a.b - a.a) - (b.b - b.a)));
+          chosen = covering[0].sg;
+        } else {
+          // Nearest segment interval by route distance (prefer earlier non-travel/stationary if anchored right there)
+          let bestD = Infinity;
+          for (const c of pool) {
+            const d = sRoute < c.a ? c.a - sRoute : (sRoute > c.b ? sRoute - c.b : 0);
+            if (d < bestD - 0.01) { bestD = d; chosen = c.sg; }
+          }
+        }
+        if (chosen) {
+          const den = chosen.sTo - chosen.sFrom;
+          const f = Math.abs(den) > 0.01 ? Math.max(0, Math.min(1, (sRoute - chosen.sFrom) / den)) : 0.35;
+          t = chosen.tStart + f * (chosen.tEnd - chosen.tStart);
+        }
+        t = Math.max(prereqMaxT, Math.max(0, Math.min(sim.L, t)));
+        if (chosen && chosen.kind === 'travel' && chosen.tEnd - chosen.tStart >= 3) { tStart = chosen.tStart; tEnd = chosen.tEnd; }
+        else { tStart = Math.max(0, t - 1.5); tEnd = Math.min(sim.L, t + 2.5); }
+      }
+      t = Math.max(0, Math.min(sim.L, Number(t.toFixed(2))));
+      const nearSample = sim.samples.length ? sim.samples.reduce((a, b) => Math.abs(b.s - t) < Math.abs(a.s - t) ? b : a, sim.samples[0]) : { p: 0 };
+      const marker = {
+        tag, role, nodeId: n.id, step: n.step || (idx + 1), storyIndex: idx, title: n.title || n.id, kind: n.kind || 'explore',
+        t, tStart: Number(tStart.toFixed(2)), tEnd: Number(tEnd.toFixed(2)), curveP: Number((nearSample.p || 0).toFixed(3)),
+        routeS: Number(sRoute.toFixed(2)), x: nodeX, y: nodeY, z: nodeZ, beatId, matchedBeat,
+        nearby: nearSample.nearby || [],
+      };
+      markerById.set(n.id, marker);
+    }
+    return [...markerById.values()].sort((a, b) => a.t - b.t || a.storyIndex - b.storyIndex);
+  }
+
+
   const compute = (options = {}) => {
     const mapData = asMapData(options);
     const main = (mapData.routes || []).find(r => r.kind === 'main') || (mapData.routes || [])[0];
@@ -12222,7 +12519,7 @@
     }).sort((a, b) => a - b);
 
     const profilesC = resolveMechanicProfiles(mapData);
-    const kindColors = { combat: '#b58a3c', wave: '#c16d3a', hazard: '#d99b2b', boss: '#a34f40', boss_phase: '#8a3f68', cutscene: '#6f6fb0', resolution: '#5e8c6a', ...Object.fromEntries(Object.entries(profilesC).map(([k, v]) => ['mech:' + k, v.color])) };
+    const kindColors = { narrative: '#a89968', combat: '#b58a3c', wave: '#c16d3a', hazard: '#d99b2b', boss: '#a34f40', boss_phase: '#8a3f68', cutscene: '#6f6fb0', resolution: '#5e8c6a', ...Object.fromEntries(Object.entries(profilesC).map(([k, v]) => ['mech:' + k, v.color])) };
     const bands = [];
     for (const st of sim.stages) {
       const col = st.mechanicType ? (profilesC[st.mechanicType]?.color || '#6a55b8') : (kindColors[st.kind] || '#b58a3c');
@@ -12267,6 +12564,29 @@
       measured = computeMeasuredTrace(arr, options.measuredOpts);
     }
 
+    const nodeMarkers = buildNodeMarkers(mapData, eng, routeInfo, plan, sim);
+    const stagesOut = sim.stages.map(st => {
+      const linked = nodeMarkers.filter(nm => nm.beatId === st.id);
+      const tags = [...linked.map(nm => nm.tag), 'stage:' + st.kind];
+      const emotionTag = linked.length
+        ? { tag: linked[0].tag, role: st.mechanicType ? ('mechanic:' + st.mechanicType) : st.kind }
+        : { tag: 'emotion:' + st.id, role: st.mechanicType ? ('mechanic:' + st.mechanicType) : (st.narrativeKind ? 'narrative:' + st.narrativeKind : st.kind) };
+      return { ...st, tags: [...new Set(tags)], storyNodeIds: linked.map(nm => nm.nodeId), emotionTag };
+    });
+    const markerBeatIds = new Set(nodeMarkers.map(nm => nm.beatId).filter(Boolean));
+    const emotionNodes = [
+      ...nodeMarkers.map(nm => {
+        const stIdx = stagesOut.findIndex(st => st.id === nm.beatId);
+        const st = stIdx >= 0 ? stagesOut[stIdx] : null;
+        const inSpan = sim.samples.filter(s => s.s >= nm.tStart - 0.01 && s.s <= nm.tEnd + 0.01);
+        const meanP = inSpan.length ? inSpan.reduce((sum, s) => sum + s.p, 0) / inSpan.length : nm.curveP;
+        return { tag: nm.tag, role: nm.role, storyNodeId: nm.nodeId, storyNodeIds: st?.storyNodeIds || [nm.nodeId], stageIndex: stIdx >= 0 ? stIdx : null, label: nm.title, t: nm.t, tStart: nm.tStart, tEnd: nm.tEnd, peak: Number(nm.curveP.toFixed(3)), meanP: Number(meanP.toFixed(3)), x: nm.x, y: nm.y, z: nm.z };
+      }),
+      ...stagesOut.filter(st => !markerBeatIds.has(st.id)).map(st => ({
+        tag: st.emotionTag.tag, role: st.emotionTag.role, storyNodeId: null, storyNodeIds: [], stageIndex: st.index, label: st.label, t: Number(((st.tStart + st.tEnd) / 2).toFixed(2)), tStart: st.tStart, tEnd: st.tEnd, peak: st.p, meanP: st.meanP, x: st.x, y: st.y, z: st.z,
+      })),
+    ].sort((a, b) => a.t - b.t);
+
     return {
       L: Number(sim.L.toFixed(2)), routeLengthM: Number(sim.routeLengthM.toFixed(1)), durationSec: Number(sim.L.toFixed(2)),
       scale: '0-10', basis: 'predicted', samples: sim.samples, peak: sim.peak, concurrentPeak: sim.concurrentPeak,
@@ -12275,7 +12595,7 @@
       offPath: distances.filter(d => d > 7).length,
       mainCount: initMain.length, optionalCount: eng.enemies.filter(e => !plan.hiddenAtStart(e) && e.branch === 'optional').length,
       totalMainCount: mainAll.length, waveEnemyCount: eng.enemies.filter(e => plan.hiddenAtStart(e)).length,
-      stages: sim.stages, stagePacing: sim.stagePacing,
+      stages: stagesOut, stagePacing: sim.stagePacing, nodeMarkers, emotionNodes,
       referenceCurve: REFERENCE_SHAPE.map(([f, v]) => ({ s: Number((f * sim.L).toFixed(2)), p: Number((v * 10).toFixed(2)) })),
       mechanicSegments: sim.stages.filter(st => st.mechanicType || st.kind === 'mechanic').map(st => ({ label: st.label, mechanicType: st.mechanicType || st.kind, tStart: st.tStart, tEnd: st.tEnd, durationSec: st.durationSec, p: st.p, meanP: st.meanP, confinement: st.confinement, walkableWidthM: st.walkableWidthM })),
       diagnostics: diag.diagnostics, healthScore: diag.score, diagnosticTotal: diag.diagnosticTotal,
@@ -14865,7 +15185,10 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
 
   function buildOfflineDraftFromBrief(rawBrief, opts = {}) {
     const built = buildOfflineDraftFromBriefCore(rawBrief, opts);
-    return applyRequestedMechanicsToDraft(built, rawBrief, opts);
+    const out = applyRequestedMechanicsToDraft(built, rawBrief, opts);
+    const G = getDeps().G;
+    if (G?.syncStoryEmotionTags) G.syncStoryEmotionTags(out.data);
+    return out;
   }
 
   function buildGenerationPrompt(brief, designIntent = null) {
@@ -14912,6 +15235,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       '  * Pursuit / escape: initialHidden fast enemies + enter_zone spawn_wave + mechanics:["pursuit"].',
       '  * Custom/new mechanic: declare custom profile in meta.pacing.mechanicProfiles { <key>: { label, base, peak, defaultDurationSec, pulsePeriodSec, keywords:[...] } } and tag entities mechanics:["<key>"]; or use meta.pacing.extraBeats [{ label, mechanic, s, durationSec, peak }].',
       '  * Boss fights: use boss_phase rules with triggerConfig.hpPercent (e.g. 50) so later mechanics escalate inside ONE boss encounter; end with storyNode kind:"finale" for resolution relief.',
+      '- Unified story-emotion tags: EVERY story beat placed at a location MUST be a storyNodes[] entry with position [x,z,y], kind, and playable onEnterActions or trigger interaction/cutscene. Every storyNode is automatically stamped with emotionTag:{ tag:"emotion:<id>", role } on patch/save/generation; ViewerPacing links its curve emotion node by this SAME tag. Do not write times into JSON.',
       '- After generating, validate_and_analyze returns pacingSummary (durationSec, peakAtTimeSec, healthScore, diagnostics such as MISSING_HOOK / FLAT_ZONE / EARLY_CLIMAX / CURIOSITY_GAP) — check it and tune pacing peaks toward the golden-ratio climax window rather than ignoring it.',
       '',
       `Level design brief: ${brief}`,
@@ -14924,6 +15248,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       'Return ONLY a raw JSON object of shape { "patch": { "meta":{}, "upsertRooms":[], "upsertObjects":[], "upsertEnemies":[], "upsertDoors":[], "upsertWindows":[], "upsertRoutes":[], "upsertStairs":[], "upsertWater":[], "upsertLinks":[], "upsertEvents":[], "removeIds":[] } }.',
       'Keep architecture explicit: new/changed rooms carry spaceType + roofCoverage (+ edgeOverrides / windows / roof objects when the structure changes).',
       'Special gameplay (QTE / barrage / parkour / pursuit / custom mechanic) must carry mechanics tags + playable actions so runtime and ViewerPacing curve stay in sync (curve time axis is seconds, scale 0-10).',
+      'Story placements: add/merge storyNodes[] with id, position, kind and playable actions; backend stamps unified emotionTag tags linking each storyNode to its curve emotion node.',
       'Only include entities that must be created, modified, or removed. Never touch unrelated entities. Respect meta.designIntent.',
       '',
       `Edit request: ${brief}`,

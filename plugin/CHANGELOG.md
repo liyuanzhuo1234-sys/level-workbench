@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.1.1] - 2026-12-31
+
+- **Story chip <-> pacing curve <-> map cursor linkage**: clicking a bottom `#ngStoryStrip` story node jumps the curve cursor to that node's linked time span (with persistent highlighted span band and active numbered badge on the curve), moves the 2D map circle cursor and 3D ring onto the node's position (gently centers 2D map only when node is off-screen), and keeps the pin when hovering away from the chart. Clicking numbered curve badges (`1, 2…`) reverse-selects the bottom story pill via `workbench:pace-link-node`. Blank chart click clears pin. Hover tooltip shows nearby story node tag names.
+- **Unified Story–Emotion Tags**: `storyNode.emotionTag = { tag: "emotion:<id>", role, peakHint }` links story nodes to curve `m.emotionNodes` / `m.stages[].emotionTag` by the same string tag (times computed live, never cached into map JSON). Shared `syncStoryEmotionTags` auto-stamps tags idempotently in `applyAiPatch`, `persistMap` (all save/import/patch paths) and `LevelPipeline.buildOfflineDraftFromBrief` without breaking story review fingerprints. LLM generation/patch prompts and manuals updated so stories placed at locations are authored as `storyNodes` with position + playable actions and linked by tag.
+- **Narrative & interaction micro-beats**: non-combat `storyNodes` (`intro`/`explore`/`interact`/`dialogue`/cutscene) and non-combat `interact`/`pressure_plate` rules generate gentle bell-shaped `narrative` curve beats (`discover` ~2.7, `interact` ~3.1, `story` ~3.8 target) integrated through the same Booth integrator (instead of flat ~0 travel baselines). Node and matching trigger rule merge into one beat; hazard corridors are not double-counted. `pacingSummary` exposes `nodeMarkers` and `emotionNodes`.
+
 ## [2.1.0] - 2026-12-30
 
 ### Time-domain Emotional Pacing Rebuild (Plan C)

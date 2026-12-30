@@ -17,6 +17,13 @@
     if (!wb) return;
     const $ = id => document.getElementById(id);
     let selectedStoryNodeId = null;
+    window.addEventListener('workbench:pace-link-node', ev => {
+      const id = ev.detail?.nodeId;
+      if (id && id !== selectedStoryNodeId) {
+        selectedStoryNodeId = id;
+        renderStoryAndNextGenPanel();
+      }
+    });
 
     function getData() { return wb.state?.data || null; }
     function get3d() { return wb.view3d; }
@@ -95,7 +102,7 @@
           const info = REVIEW_LABELS[st] || REVIEW_LABELS.pending;
           const isSel = n.id === selectedStoryNodeId;
           const isDone = doneSet.has(n.id);
-          return `<button type="button" class="ng-pill${isSel ? ' active' : ''}${isDone ? ' done' : ''}" data-node-id="${esc(n.id)}" title="${esc(n.title || n.id)} (${info.label})">`
+          return `<button type="button" class="ng-pill${isSel ? ' active' : ''}${isDone ? ' done' : ''}" data-node-id="${esc(n.id)}" title="${esc(n.title || n.id)} (${info.label}) · 点击联动压力曲线与地图位置">`
             + `<span class="ng-dot" style="background:${info.color}"></span>`
             + `${n.step ? `#${esc(n.step)} ` : ''}${esc(n.title || n.id)}</button>`;
         }).join('');
@@ -103,6 +110,7 @@
           btn.onclick = () => {
             selectedStoryNodeId = btn.dataset.nodeId;
             renderStoryAndNextGenPanel();
+            try { window.__workbench?.linkStoryNodeToPacing?.(btn.dataset.nodeId, { fromChart: false }); } catch (_) {}
           };
         });
       }

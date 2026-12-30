@@ -265,6 +265,27 @@ async function main() {
   const oneShot = await Pipe.runOneShotPipeline({ brief: '带 QTE 与弹幕走廊的洞窟关卡', mode: 'offline' });
   assert(oneShot.pacingSummary && oneShot.pacingSummary.curveUnit === 's' && Number.isFinite(oneShot.pacingSummary.healthScore), 'runOneShotPipeline pacingSummary time-domain fields');
 
+  // ---------- 4.7 Unified Story Emotion Tags & Gentle Narrative/Interaction Micro-Beats ----------
+  const tagMap = clone(fx);
+  Gg ? null : null;
+  const Gpatch = sb.WorkbenchGeometry;
+  tagMap.objects = [...(tagMap.objects || []), { id: 'scarf_box', name: '红围巾线索物', kind: 'interaction', floorId: 'F0', roomId: 'r_start', solid: false, height: 0.5, points: [[3, 4], [3.8, 4], [3.8, 4.8], [3, 4.8]] }];
+  const patchedTags = Gpatch.applyAiPatch(tagMap, {
+    storyNodes: [
+      { id: 'node_scarf_clue', title: '发现红围巾线索', kind: 'interact', floorId: 'F0', roomId: 'r_start', position: [3.4, 4.4, 0], triggerRadius: 3, objectives: [{ type: 'interact', targetIds: ['scarf_box'] }], onEnterActions: [{ type: 'show_message', text: '围巾上还有余温……' }], prereqs: [] },
+    ],
+  }, { autoSnap: false }).data;
+  const stClue = patchedTags.storyNodes.find(n => n.id === 'node_scarf_clue');
+  assert(stClue.emotionTag && stClue.emotionTag.tag === 'emotion:node_scarf_clue' && stClue.emotionTag.role === 'interact', 'applyAiPatch stamps unified emotionTag on new storyNode');
+  assert.equal(stClue.emotionTag.peakHint, 3.1, 'interact role peakHint 3.1');
+  const mTagCurve = VP.compute({ data: patchedTags });
+  const clueEn = mTagCurve.emotionNodes.find(e => e.tag === stClue.emotionTag.tag);
+  assert(clueEn && clueEn.storyNodeId === 'node_scarf_clue', 'curve emotionNodes indexed by exact story emotionTag tag');
+  assert(clueEn.peak > 1.2, `story interaction produces non-zero gentle curve bump (peak ${clueEn.peak})`);
+  assert.equal(mTagCurve.stages.filter(st => (st.storyNodeIds || []).includes('node_scarf_clue')).length, 1, 'exactly one curve stage linked to this story tag');
+  assert(mTagCurve.stages.some(st => st.kind === 'narrative'), 'narrative micro-beats participate in stages');
+  assert(mTagCurve.emotionNodes.every(en => en.tag && Number.isFinite(en.t) && en.tStart <= en.t && en.t <= en.tEnd), 'all emotionNodes carry tag and valid time span');
+
   // ---------- 5. Agent validate_and_analyze consistency & playtestTrace input ----------
   const dataStore = new Map();
   const cindy = {
@@ -430,6 +451,26 @@ async function main() {
     const tracePayload = await page.evaluate(() => window.__workbench.view3d.playtestTrace);
     const agentAfterPlay = await handleTool('validate_and_analyze', { mapJson: clone(fx), compact: true, includeCriticPacket: false, playtestTrace: tracePayload });
     assert(agentAfterPlay.result.pacingSummary.measured && agentAfterPlay.result.pacingSummary.measured.durationSec >= 15, 'Agent consumes real view3d.playtestTrace from session');
+
+    // Story node strip <-> curve tag linkage: click bottom pill moves curve cursor & map circle to node tag position
+    await page.evaluate(mapData => window.__workbench.loadMap('link_test', mapData), clone(patchedTags));
+    await page.waitForTimeout(150);
+    const hasStrip = await page.evaluate(() => document.querySelectorAll('#ngStoryStrip [data-node-id]').length);
+    assert(hasStrip > 0, 'bottom story strip rendered for patched storyNodes');
+    await page.locator('#ngStoryStrip [data-node-id="node_scarf_clue"]').click();
+    const linkState = await page.evaluate(() => {
+      const st = window.__workbench.state;
+      const dot = document.querySelector('#map #wbPaceCursor .wb-pace-dot');
+      const nm = st.pacing.m.nodeMarkers.find(x => x.nodeId === 'node_scarf_clue');
+      return { pinned: st.pacePinnedNodeId, cS: st.paceCursor?.s, targetT: nm?.t, dotCx: dot ? Number(dot.getAttribute('cx')) : null, x: nm?.x, band: !!document.getElementById('pacePinnedBandGroup') };
+    });
+    assert.equal(linkState.pinned, 'node_scarf_clue', 'bottom story click pins node tag on pacing');
+    assert(Math.abs(linkState.cS - linkState.targetT) < 0.05, 'curve cursor moved to story node time');
+    assert(Math.abs(linkState.dotCx - linkState.x) < 0.05 && linkState.band, 'map circle cursor and highlight span moved to story node');
+
+    // Reverse: click curve badge syncs bottom strip active pill
+    await page.locator('#pacingChart .wb-pace-node-badge[data-node-id="node_scarf_clue"]').click();
+    assert.equal(await page.evaluate(() => document.querySelector('#ngStoryStrip .ng-pill.active')?.dataset?.nodeId), 'node_scarf_clue', 'curve badge click syncs bottom pill');
 
     assert.deepEqual(errors, [], `no page errors: ${errors.join('; ')}`);
     console.log('pacing-unified (time-domain Booth + measured telemetry + influence map + fun-curve) PASSED', JSON.stringify({ computeMs, L: Number(m.L.toFixed(1)), peak: Number(m.peak.v.toFixed(2)), health: m.healthScore, measuredSamples: traceInfo.n }));

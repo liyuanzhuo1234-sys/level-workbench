@@ -3508,6 +3508,57 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   }
 
+  function paceNodeCursorSample(nm) {
+    const m = state.pacing?.m;
+    if (!m || !m.samples?.length || !nm) return null;
+    let sample = m.samples[0];
+    for (const s of m.samples) if (Math.abs(s.s - nm.t) < Math.abs(sample.s - nm.t)) sample = s;
+    return {
+      ...sample,
+      s: nm.t,
+      p: sample ? sample.p : nm.curveP,
+      x: nm.x, y: nm.y, z: nm.z,
+      nodeId: nm.nodeId,
+      linkedTitle: `#${nm.step} ${nm.title}`,
+      bandA: nm.tStart, bandB: nm.tEnd,
+    };
+  }
+
+  function applyPaceNodeCursor(nm) {
+    const sample = paceNodeCursorSample(nm);
+    if (sample) setPaceCursor(sample);
+  }
+
+  // Story node <-> pacing curve <-> map ring linkage.
+  // fromChart=false: clicked bottom story chip (we also notify strip if needed). fromChart=true: clicked curve badge (we notify strip).
+  function linkStoryNodeToPacing(nodeId, { fromChart = false, centerMap = true } = {}) {
+    if (!state.data || !window.ViewerPacing) return false;
+    const panel = $('pacingPanel');
+    if (panel && panel.classList.contains('collapsed') && $('pacingToggle')) $('pacingToggle').click();
+    if (!state.pacing || !state.pacing.m) renderPacing();
+    const storyNode = (state.data.storyNodes || []).find(n => n.id === nodeId);
+    const linkTag = storyNode?.emotionTag?.tag || ('emotion:' + nodeId);
+    const nm = (state.pacing?.m?.nodeMarkers || []).find(x => x.tag === linkTag || x.nodeId === nodeId);
+    if (!nm) return false;
+    state.pacePinnedNodeId = nm.nodeId;
+    renderPacing();
+
+    if (centerMap && state.mode !== '3d' && state.view) {
+      const mx = nm.x, my = -nm.z;
+      const v = state.view;
+      if (mx < v.x + v.w * 0.08 || mx > v.x + v.w * 0.92 || my < v.y + v.h * 0.12 || my > v.y + v.h * 0.86) {
+        const from = { ...v };
+        state.view.x = nm.x - v.w / 2;
+        state.view.y = -nm.z - v.h / 2;
+        glideFrom(from);
+      }
+    }
+    if (fromChart) {
+      window.dispatchEvent(new CustomEvent('workbench:pace-link-node', { detail: { nodeId: nm.nodeId, tag: nm.tag, title: nm.title } }));
+    }
+    return true;
+  }
+
   function renderPacing() {
     const data = state.data;
     const panel = $('pacingPanel');
@@ -3569,7 +3620,7 @@
       ? diags.map(d => `【${codeTag[d.code] || d.code}】${d.message}\n建议：${d.suggestion || ''}`).join('\n\n')
       : (zh ? '预测模型：Booth (L4D 2009) 强度积分 + Schell 兴趣曲线参考；诊断规则源自 MIT fun-curve。' : 'Model: Booth (2009) + Schell; diagnostics adapted from MIT fun-curve.');
 
-    const W = 1000, H = 150, padL = 24, padR = 12, padT = 20, padB = 22;
+    const W = 1000, H = 150, padL = 24, padR = 12, padT = 42, padB = 22;
     const pw = W - padL - padR, ph = H - padT - padB;
     const xSpan = Math.max(10, m.L, measured ? measured.durationSec : 0);
     const pmax = 10; // fixed 0-10 emotional intensity scale (never stretched per-curve)
@@ -3593,6 +3644,17 @@
     for (const [a, b] of m.rest || []) {
       const x0 = X(a).toFixed(1), x1 = X(b).toFixed(1);
       svg += `<path class="wb-pace-rest" d="M ${x0} ${padT} H ${x1} V ${H - padB} H ${x0} Z" fill="#5e8c6a"/>`;
+    }
+
+    // Persistent highlighted span for linked/pinned story node
+    const pinnedNode = state.pacePinnedNodeId ? (m.nodeMarkers || []).find(x => x.nodeId === state.pacePinnedNodeId) : null;
+    if (state.pacePinnedNodeId && !pinnedNode) state.pacePinnedNodeId = null;
+    if (pinnedNode) {
+      const x0 = X(pinnedNode.tStart).toFixed(1), x1 = X(pinnedNode.tEnd).toFixed(1), xt = X(pinnedNode.t).toFixed(1);
+      svg += `<g id="pacePinnedBandGroup"><path class="wb-pace-pinned-band" d="M ${x0} ${padT} H ${x1} V ${H - padB} H ${x0} Z"/>`;
+      svg += `<line x1="${x0}" y1="${padT}" x2="${x0}" y2="${H - padB}" class="wb-pace-pinned-edge"/><line x1="${x1}" y1="${padT}" x2="${x1}" y2="${H - padB}" class="wb-pace-pinned-edge"/>`;
+      svg += `<line x1="${xt}" y1="${padT}" x2="${xt}" y2="${H - padB}" class="wb-pace-pinned-cursor"/>`;
+      svg += `</g>`;
     }
 
     // Reference Schell interest-curve shape (dashed purple)
@@ -3644,10 +3706,38 @@
       svg += `<text x="${x}" y="${H - 6}" text-anchor="middle" font-size="9" class="wb-pace-tick">${fmtPaceClock(t)}</text>`;
     }
 
-    svg += `<g id="paceHover" pointer-events="none"></g><rect class="wb-pace-hit" x="${padL}" y="0" width="${pw}" height="${H}" fill="transparent"/>`;
+    svg += `<rect class="wb-pace-hit" x="${padL}" y="${padT}" width="${pw}" height="${H - padT}" fill="transparent"/>`;
+    // Story node number badges along top: stems/dots non-interactive layer so badge <g> hit box is just its pill.
+    const lxLegend = W - padR - 232;
+    const rowLastX = [-Infinity, -Infinity];
+    const badgePos = [];
+    for (const nm of m.nodeMarkers || []) {
+      let bx = Math.max(padL + 11, Math.min(W - padR - 11, X(nm.t)));
+      const row = (bx <= lxLegend - 26 && bx - rowLastX[0] >= 24) ? 0 : 1;
+      if (row === 1 && bx - rowLastX[1] < 23) bx = Math.min(W - padR - 11, rowLastX[1] + 23);
+      rowLastX[row] = bx;
+      badgePos.push({ nm, bx, by: row === 0 ? 11 : 27 });
+    }
+    svg += `<g class="wb-pace-node-stems" pointer-events="none">`;
+    for (const { nm, bx, by } of badgePos) {
+      svg += `<line x1="${bx.toFixed(1)}" y1="${by + 7}" x2="${X(nm.t).toFixed(1)}" y2="${Y(nm.curveP).toFixed(1)}" class="wb-pace-node-stem"/>`;
+      svg += `<circle cx="${X(nm.t).toFixed(1)}" cy="${Y(nm.curveP).toFixed(1)}" r="2.3" class="wb-pace-node-dot"/>`;
+    }
+    svg += `</g><g id="paceNodeBadges">`;
+    for (const { nm, bx, by } of badgePos) {
+      const isAct = pinnedNode && pinnedNode.nodeId === nm.nodeId;
+      const tip = `#${nm.step} ${nm.title} · ${fmtPaceClock(nm.t)} · 强度 ${nm.curveP.toFixed(1)}/10（点击定位到曲线与地图）`;
+      svg += `<g class="wb-pace-node-badge${isAct ? ' active' : ''}" data-node-id="${esc(nm.nodeId)}" style="cursor:pointer">`
+        + `<title>${esc(tip)}</title>`
+        + `<rect class="wb-pace-badge-rect" x="${(bx - 10).toFixed(1)}" y="${by - 8}" width="20" height="16" rx="5"/>`
+        + `<text x="${bx.toFixed(1)}" y="${by + 3.5}" text-anchor="middle" pointer-events="none">${esc(String(nm.step))}</text>`
+        + `</g>`;
+    }
+    svg += `</g><g id="paceHover" pointer-events="none"></g>`;
     $('pacingChart').innerHTML = svg;
-    state.pacing = { m, curve: m, measured, mode, X, Y, padL, pw, W, H, padT, padB, xSpan, aggro: pacing.aggro || 8, profile: routeProfile(data) };
+    state.pacing = { m, curve: m, measured, mode, nodeMarkers: m.nodeMarkers || [], X, Y, padL, pw, W, H, padT, padB, xSpan, aggro: pacing.aggro || 8, profile: routeProfile(data) };
     state.paceCursor = null;
+    if (pinnedNode) applyPaceNodeCursor(pinnedNode);
   }
 
 
@@ -3926,7 +4016,9 @@
             measHtml = `<circle cx="${x.toFixed(1)}" cy="${pace.Y(bestM.p).toFixed(1)}" r="3.2" fill="#2f80ed"/>`;
           }
         }
-        const text = `${fmtPaceClock(c.s)} · 强度 ${c.p.toFixed(1)}/10${measText} · ${phaseZh}${c.label ? ` · ${c.label}` : ''}${c.n ? ` · 交战 ${c.n} 敌` : ''}${room ? ` · ${room.short || room.name}` : ''}`;
+        const nearNm = c.linkedTitle ? null : (pace.nodeMarkers || []).find(nm => c.s >= nm.tStart - 1.5 && c.s <= nm.tEnd + 1.5);
+        const headLabel = c.linkedTitle ? `${c.linkedTitle} · ` : (nearNm ? `节点 #${nearNm.step} 附近 · ` : '');
+        const text = `${headLabel}${fmtPaceClock(c.s)} · 强度 ${c.p.toFixed(1)}/10${measText} · ${phaseZh}${!c.linkedTitle && c.label ? ` · ${c.label}` : ''}${c.n ? ` · 交战 ${c.n} 敌` : ''}${room ? ` · ${room.short || room.name}` : ''}`;
         const tx = x > pace.W - 300 ? x - 8 : x + 8;
         hover.innerHTML = `<line x1="${x.toFixed(1)}" y1="${pace.padT}" x2="${x.toFixed(1)}" y2="${pace.H - pace.padB}" class="wb-pace-hover-line"/>`
           + measHtml
@@ -6314,9 +6406,19 @@
       }
       locate(item.dataset.outlineId);
     });
-    $('pacingChart').addEventListener('pointermove', event => setPaceCursor(paceSampleAt(event.clientX, event.clientY)));
-    $('pacingChart').addEventListener('pointerleave', () => setPaceCursor(null));
+    $('pacingChart').addEventListener('pointermove', event => {
+      if (event.target?.closest?.('.wb-pace-node-badge')) return;
+      setPaceCursor(paceSampleAt(event.clientX, event.clientY));
+    });
+    $('pacingChart').addEventListener('pointerleave', () => {
+      const pinned = state.pacePinnedNodeId && (state.pacing?.nodeMarkers || []).find(x => x.nodeId === state.pacePinnedNodeId);
+      if (pinned) applyPaceNodeCursor(pinned); else setPaceCursor(null);
+    });
     $('pacingChart').addEventListener('click', event => {
+      const badge = event.target?.closest?.('.wb-pace-node-badge');
+      if (badge?.dataset?.nodeId) { linkStoryNodeToPacing(badge.dataset.nodeId, { fromChart: true }); return; }
+      state.pacePinnedNodeId = null;
+      renderPacing();
       setPaceCursor(paceSampleAt(event.clientX, event.clientY));
       centerOnPace();
     });
@@ -7050,6 +7152,8 @@
       buildUnityWhiteboxSpec: () => (state.data ? window.WorkbenchGeometry.buildUnityWhiteboxSpec(state.data) : null),
       buildGlb: (opts = {}) => (state.data && window.MapGlbExporter ? window.MapGlbExporter.buildGlbFromMap(state.data, opts) : null),
       setPacingOcclusion,
+      linkStoryNodeToPacing,
+      setPaceViewMode,
       setTool,
       setPlaceMode,
       setLinkMode,

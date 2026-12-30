@@ -123,8 +123,8 @@
         'size', 'speed', 'opacity', 'loop', 'active', 'groundSnap',
       ])).filter(Boolean),
       storyNodes: (src.storyNodes || []).map(n => pickKeys(n, includeReviewMemos
-        ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'review']
-        : ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure']
+        ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag', 'review']
+        : ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag']
       )).filter(Boolean),
       cutscenes: (src.cutscenes || []).map(cs => pickKeys(cs, [
         'id', 'name', 'duration', 'skippable', 'once', 'returnControl', 'tracks',
