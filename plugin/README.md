@@ -1,4 +1,4 @@
-# Level Workbench v2.0.0
+# Level Workbench v2.0.1
 
 Adapted for Cindy from [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) by **关卡形态要乐奈**. See the [original license](BlockoutBench/LICENSE.md) and [changes](CHANGELOG.md), including large-map rendering improvements in v1.5.10 and v1.5.11.
 

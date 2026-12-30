@@ -1951,46 +1951,16 @@
         }
       }
 
-      // 4) Freeform 3D Terrain surfaces (multi-layer bridges, slopes, caves, hills — unified with WorkbenchTerrain!)
-      const T = window.WorkbenchTerrain;
-      let terrainHit = null;
-      if (T && data.terrain?.surfaces?.length) {
-        terrainHit = T.sampleSurfaceAt(data, planX, planZ, curFootY, { stepHeight: Math.max(stepUp, 0.45), allowDrop });
-      }
-
-      // 5) Room floor plates (respecting stair & ladder floor cutouts!)
-      let bestClose = null, bestCloseDiff = Infinity;
-      let bestBelow = null;
-      for (const [fid, fRooms] of roomsByFloor.entries()) {
-        if (!fRooms.some(r => G.pointInPolygon([planX, planZ], r.points))) continue;
-        const fOpenings = openingsByFloor?.get(fid);
-        if (fOpenings && fOpenings.some(op => op.points?.length >= 3 && G.pointInPolygon([planX, planZ], op.points))) continue;
-        const y = elevationOf(fid);
-        const diff = Math.abs(y - curFootY);
-        if (diff <= stepUp + 0.05 && diff < bestCloseDiff) {
-          bestCloseDiff = diff;
-          bestClose = y;
-        }
-        if (y <= curFootY + stepUp + 0.05 && (bestBelow === null || y > bestBelow)) {
-          bestBelow = y;
-        }
-      }
-      if (terrainHit && terrainHit.walkable) {
-        const tDiff = Math.abs(terrainHit.y - curFootY);
-        const preferTerrain = (bestClose === null && bestBelow === null) ||
-          (bestClose !== null && tDiff < bestCloseDiff && terrainHit.y >= bestClose - 0.1) ||
-          (bestClose === null && bestBelow !== null && terrainHit.y >= bestBelow - 0.1);
-        if (preferTerrain && (bestSurfY === null || terrainHit.y >= bestSurfY - 0.05)) {
-          return { y: terrainHit.y, stair: null, surfaceId: terrainHit.surfaceId, surfaceKind: terrainHit.surfaceKind, slopeDeg: terrainHit.slopeDeg };
-        }
-      }
-      if (bestSurfY !== null && (bestBelow === null || bestSurfY >= bestBelow)) {
+      // Ramps and live platforms have dynamic adapters. All floor and terrain
+      // selection, including overlapping decks, follows navigation's layer query.
+      const ground = window.WorkbenchSpatial.sampleUnifiedGround(data, planX, planZ, curFootY, {
+        openingsByFloor, allowDrop, skipObjects: true, stepHeight: Math.max(stepUp, 0.45),
+      });
+      if (bestSurfY !== null && (!ground?.walkable || bestSurfY >= ground.y - 0.05)) {
         return { y: bestSurfY, stair: null, surfaceId: bestSurfId };
       }
-      if (bestClose !== null) return { y: bestClose, stair: null, surfaceId: 'floor' };
-      if (allowDrop && bestBelow !== null) return { y: bestBelow, stair: null, surfaceId: 'floor' };
-      if (terrainHit && terrainHit.walkable) return { y: terrainHit.y, stair: null, surfaceId: terrainHit.surfaceId, surfaceKind: terrainHit.surfaceKind };
-      return { y: curFootY, stair: null, surfaceId: null };
+      if (ground?.walkable) return { ...ground, stair: null, surfaceId: ground.surfaceId || 'floor' };
+      return { y: curFootY, stair: null, surfaceId: null, blockedBySteep: !!ground?.blockedBySteep };
     }
 
     function segmentNearPoint(a, b, pt, radius) {
@@ -2004,13 +1974,11 @@
       const floors = data.floors || [];
       const pm = activePlayerMetrics();
       const playerH = pm.height;
-      const stepH = pm.stepHeight;
+      const stepH = Math.max(pm.stepHeight, 0.45);
       const overrides = ctx.overrides?.() || {};
       const baseR = walkRadius() + 0.06;
       const segs = [];
 
-      // Determine which single floor owns the player's current horizontal plane
-      let activeFloorId = null;
       if (activeRamp) {
         const t = activeRamp.tAt(gl.cam.x, -gl.cam.z);
         const railMargin = Math.min(baseR, Math.max(0.18, activeRamp.width * 0.32));
@@ -2026,83 +1994,10 @@
           }
           return { segs, effectiveRadius: railMargin };
         }
-        activeFloorId = t >= 0.5 ? activeRamp.upperFloorId : activeRamp.lowFloorId;
-      } else {
-        let bestDiff = Infinity;
-        for (const f of floors) {
-          const elev = elevMap.get(f.id) ?? 0;
-          const diff = Math.abs(footY - elev);
-          if (diff < bestDiff) { bestDiff = diff; activeFloorId = f.id; }
-        }
       }
-
-      if (activeFloorId && !floorBlockers.has(activeFloorId)) {
-        const floor = floors.find(f => f.id === activeFloorId);
-        const fh = floor?.height > 0 ? floor.height : 3;
-        const floorSegments = [];
-        const fRooms = roomsByFloor.get(activeFloorId) || [];
-        const fDoors = (data.doors || []).filter(d => d.floorId === activeFloorId && d.points?.length === 2);
-        const openDoors = fDoors.filter(d => (overrides[d.id] ?? d.initial ?? 'open') !== 'closed');
-        // Same height rule as rendering / export (resolveRoomWallHeight); per-edge types come from
-        // wallRuns (edgeOverrides). Windows are visual only, so they never cut collision.
-        const wallHeightOf = r => G.resolveRoomWallHeight(r, fh);
-        const stairMouthsOnFloor = [];
-        for (const rmp of ramps) {
-          if (rmp.lowFloorId === activeFloorId) stairMouthsOnFloor.push({ pt: rmp.lowEdge, mouth: rmp.lowMouth, width: rmp.width });
-          if (rmp.upperFloorId === activeFloorId) stairMouthsOnFloor.push({ pt: rmp.highEdge, mouth: rmp.highMouth, width: rmp.width });
-        }
-        for (const run of G.wallRuns(fRooms, wallHeightOf, { floorHeight: fh })) {
-          if (run.height <= 0.4) continue;
-          for (const [p, q] of G.wallSpans(run.a, run.b, openDoors)) {
-            const blocksMouth = stairMouthsOnFloor.some(m =>
-              segmentNearPoint(p, q, m.pt, 0.22) && G.segmentDistance(m.mouth, p, q) < 0.65
-            );
-            if (!blocksMouth) floorSegments.push([p, q]);
-          }
-        }
-        for (const d of fDoors) {
-          if ((overrides[d.id] ?? d.initial ?? 'open') === 'closed') floorSegments.push([d.points[0], d.points[1]]);
-        }
-        floorBlockers.set(activeFloorId, floorSegments);
-      }
-      for (const segment of floorBlockers.get(activeFloorId) || []) segs.push(segment);
-
-      // Terrain cliff / steep slope / cave wall colliders + solid procedural art colliders (unified!)
-      if (window.WorkbenchTerrain && data.terrain?.surfaces?.length) {
-        const tSegs = window.WorkbenchTerrain.buildTerrainColliders(data, footY, { stepHeight: Math.max(stepH, 0.45) });
-        for (const ts of tSegs) segs.push(ts);
-      }
-      if (window.WorkbenchProceduralArt && Array.isArray(data.art) && data.art.length) {
-        const aSegs = window.WorkbenchProceduralArt.collectArtColliders(data, footY);
-        for (const as of aSegs) segs.push(as);
-      }
-
-      // Solid blocking static & stateful objects overlapping player's vertical span (using unified runtime state)
-      for (const { obj, rt } of staticObjects) {
-        if (opts.ignoreCrateId && obj.id === opts.ignoreCrateId) continue;
-        if (['floor-finish', 'floor-inlay', 'combat-space', 'roof', 'trigger-zone', 'pressure-plate', 'ladder'].includes(obj.kind)) continue;
-        if (!rt.solid) continue;
-        const objBot = rt.baseY;
-        const objTop = rt.topY;
-        if (objBot >= footY + playerH - 0.12 || objTop <= footY + stepH + 0.04) continue;
-        for (let i = 0; i < rt.points.length; i++) {
-          segs.push([rt.points[i], rt.points[(i + 1) % rt.points.length]]);
-        }
-      }
-
-      // Live movable crates (resolved through getObjectCapabilities — respects states.present/solid!)
-      if (!opts.excludeMovableCrates) {
-        for (const cr of gl.playtest.crates.values()) {
-          if (cr.carried || cr.id === opts.ignoreCrateId) continue;
-          const caps = getLiveObjectCaps(cr.id);
-          if (!caps || !caps.present || !caps.rt.solid || !caps.rt.points?.length) continue;
-          const objBot = caps.rt.baseY;
-          const objTop = caps.rt.topY;
-          if (objBot >= footY + playerH - 0.12 || objTop <= footY + stepH + 0.04) continue;
-          const pts = caps.rt.points;
-          for (let i = 0; i < pts.length; i++) segs.push([pts[i], pts[(i + 1) % pts.length]]);
-        }
-      }
+      segs.push(...window.WorkbenchSpatial.collectUnifiedBlockers(data, footY, {
+        ...opts, overrides, stepHeight: stepH, playerHeight: playerH, liveCrates: gl.playtest.crates,
+      }));
 
       let effectiveRadius = baseR;
       if (gl.playtest.carriedCrateId && !opts.ignoreCrateId) {
@@ -2127,6 +2022,7 @@
       return { segs, effectiveRadius };
     }
 
+    const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     function updateWalkHud() {
       const hintEl = $('gl3dHint');
       if (!hintEl || !isWalk() || !state.data) return;
@@ -2142,18 +2038,18 @@
       const room = (state.data.rooms || []).find(r => (!curFloor || r.floorId === curFloor.id) && r.points?.length >= 3 && G.pointInPolygon([px, pz], r.points));
       if (gl.walkState.ladder) {
         const lad = gl.walkState.ladder;
-        hintEl.innerHTML = `<b>爬梯中 · ${lad.name}</b> · Y=${py.toFixed(2)}m（${lad.bottomY.toFixed(1)}→${lad.topY.toFixed(1)}m）· <b>W/S</b> 上下攀爬 · <b>Space / E</b> 脱离`;
+        hintEl.innerHTML = `<b>爬梯中 · ${esc(lad.name)}</b> · Y=${py.toFixed(2)}m（${lad.bottomY.toFixed(1)}→${lad.topY.toFixed(1)}m）· <b>W/S</b> 上下攀爬 · <b>Space / E</b> 脱离`;
         return;
       }
       const floorTxt = curFloor ? (curFloor.name || curFloor.id) : '1F';
       const roomTxt = gl.walkState.activeStairId
         ? `楼梯 (${gl.walkState.activeStairId})`
         : (room ? (room.name || room.id) : '通道');
-      const carryTxt = gl.playtest.carriedCrateId ? ` · <b>搬运中:${gl.playtest.crates.get(gl.playtest.carriedCrateId)?.name || '箱子'}</b>` : '';
+      const carryTxt = gl.playtest.carriedCrateId ? ` · <b>搬运中:${esc(gl.playtest.crates.get(gl.playtest.carriedCrateId)?.name || '箱子')}</b>` : '';
       const autoTxt = gl.walkState.navPath ? ' · <b>自动寻路中</b>' : '';
       const climbHint = pm.climb.enabled ? ' · <b>E</b> 攀爬' : '';
       const jumpHint = pm.jump.enabled ? ' · <b>Space</b> 跳跃' : '';
-      hintEl.innerHTML = `<b>${floorTxt}</b> · ${roomTxt} · Y=${py.toFixed(2)}m${carryTxt}${autoTxt} · <b>WASD</b> 移动 · <b>F</b> 交互 · <b>G</b> 搬运箱子${climbHint}${jumpHint}`;
+      hintEl.innerHTML = `<b>${esc(floorTxt)}</b> · ${esc(roomTxt)} · Y=${py.toFixed(2)}m${carryTxt}${autoTxt} · <b>WASD</b> 移动 · <b>F</b> 交互 · <b>G</b> 搬运箱子${climbHint}${jumpHint}`;
     }
 
     function stepWalkCapsule(dxWorld, dzWorld) {
@@ -2202,8 +2098,10 @@
         return t >= 0 && t <= 1 && u >= 0 && u <= 1;
       };
 
-      let px = gl.cam.x;
-      let pz = -gl.cam.z;
+      const startPx = Number.isFinite(gl.player?.x) ? gl.player.x : gl.cam.x;
+      const startPz = Number.isFinite(gl.player?.z) ? gl.player.z : -gl.cam.z;
+      let px = startPx;
+      let pz = startPz;
       for (let s = 0; s < subSteps; s++) {
         const prevX = px, prevZ = pz;
         let candX = px + stepDx;
@@ -2295,20 +2193,37 @@
         }
       }
       const pm = activePlayerMetrics();
-      const grounded = groundHeightAt(px, pz, footY, cached);
+      const prevGround = groundHeightAt(startPx, startPz, footY, cached);
+      let grounded = groundHeightAt(px, pz, footY, cached);
+      // Prevent walking or sliding onto unsupported void or unwalkable steep slopes when grounded on a valid surface
+      if (!gl.walkState.airborne && prevGround.surfaceId && (!grounded.surfaceId || grounded.blockedBySteep)) {
+        const tryX = groundHeightAt(px, startPz, footY, cached);
+        const tryZ = groundHeightAt(startPx, pz, footY, cached);
+        if (tryX.surfaceId && !tryX.blockedBySteep && Math.abs(tryX.y - footY) <= pm.stepHeight + 0.65) {
+          pz = startPz;
+          grounded = tryX;
+        } else if (tryZ.surfaceId && !tryZ.blockedBySteep && Math.abs(tryZ.y - footY) <= pm.stepHeight + 0.65) {
+          px = startPx;
+          grounded = tryZ;
+        } else {
+          px = startPx;
+          pz = startPz;
+          grounded = prevGround;
+        }
+      }
       gl.walkState.activeStairId = grounded.stair ? grounded.stair.id : null;
       if (!gl.walkState.airborne && (grounded.stair || Math.abs(grounded.y - footY) <= pm.stepHeight + 0.08)) {
         gl.walkState.footY = grounded.y;
         gl.walkState.grounded = true;
         gl.walkState.vy = 0;
       } else if (!gl.walkState.airborne && grounded.y < footY - pm.stepHeight - 0.08) {
-        // Stepped off a crate/platform edge -> enter gravity fall cleanly!
+        // Stepped off a crate/platform/drop edge -> enter gravity fall cleanly!
         if (pm.jump.enabled) {
           gl.walkState.grounded = false;
           gl.walkState.airborne = true;
           gl.walkState.coyoteTimer = pm.jump.coyoteTimeSec > 0 ? pm.jump.coyoteTimeSec : 0;
         } else {
-          // Even with jump disabled, smooth step-down onto lower floor
+          // Smooth step-down onto lower floor
           gl.walkState.footY = grounded.y;
           gl.walkState.grounded = true;
         }
@@ -2316,6 +2231,9 @@
       gl.cam.x = px;
       gl.cam.z = -pz;
       gl.cam.y = gl.walkState.footY + walkEyeOffset();
+      gl.player.x = px;
+      gl.player.z = pz;
+      gl.player.footY = gl.walkState.footY;
       gl.pivot = [px, gl.walkState.footY + 1.0, -pz];
 
       // Auto-climb mode when enabled in Player Metrics
@@ -2701,8 +2619,11 @@
     }
 
     function resetPlaytest(silent = false, { keepOverrides = false } = {}) {
-      initPlaytest(true);
       if (!keepOverrides) ctx.resetStates?.();
+      initPlaytest(true);
+      gl.player.clickPath = null;
+      gl.player.clickTarget = null;
+      if (!silent && isWalk() && state.data) enterWalkMode();
       hidePlaytestHud();
       if (state.mode === '3d' && gl.renderer) {
         gl.signature = '';
@@ -2770,6 +2691,10 @@
 
     function sourceContainsPlayer(src, px, pz, py, radiusOverride = 1.6) {
       if (!src) return false;
+      if (src._type === 'terrain') {
+        return window.WorkbenchTerrain.sampleAllLayersAt(state.data, px, pz)
+          .some(hit => hit.surfaceId === src.id && Math.abs(hit.y - py) < 0.5);
+      }
       if (src._type === 'room' && src.points?.length >= 3) {
         const elev = elevationOf(src.floorId);
         if (Math.abs(py - elev) > 2.2) return false;
@@ -3323,7 +3248,7 @@
       }
       let best = null;
       const consider = cand => {
-        if (!best || cand.dist < best.dist) best = cand;
+        if (!best || (cand.kind === best.kind && cand.dist < best.dist)) best = cand;
       };
 
       // 1. Interactive switches / objects referenced by interact rules OR stateful objects (like push crates)
@@ -3372,6 +3297,20 @@
         }
       }
       return best;
+    }
+
+    function fireAreaClear(npc, rules) {
+      let fired = false;
+      for (const area of new Set([npc.roomId, npc.surfaceId].filter(Boolean))) {
+        if ([...gl.playtest.npcs.values()].some(n => n.alive && !n.hidden && (n.roomId === area || n.surfaceId === area))) continue;
+        gl.playtest.activated.add(area);
+        for (const rule of rules) {
+          if (rule.triggerType === 'clear_room' && rule.from.includes(area)) {
+            fired = checkRuleConditionAndFire(rule) || fired;
+          }
+        }
+      }
+      return fired;
     }
 
     function tryWalkInteract() {
@@ -3443,23 +3382,7 @@
             if (checkRuleConditionAndFire(rule)) firedAny = true;
           }
         }
-        // Check clear_room triggers for this enemy's room
-        if (npc.roomId) {
-          const remaining = [...gl.playtest.npcs.values()].filter(n => n.roomId === npc.roomId && n.alive && !n.hidden).length;
-          if (remaining === 0) {
-            gl.playtest.activated.add(npc.roomId);
-            for (const rule of rules) {
-              if (rule.triggerType === 'clear_room' && rule.from.includes(npc.roomId)) {
-                if (checkRuleConditionAndFire(rule)) firedAny = true;
-              }
-            }
-          }
-          if (!firedAny) {
-            showPlaytestBanner(`⚔ 已击败 ${npc.name}${remaining > 0 ? `（本房剩余 ${remaining} 名敌人）` : '（本房已清空！）'}`, false);
-          }
-        } else if (!firedAny) {
-          showPlaytestBanner(`⚔ 已击败 ${npc.name}`, false);
-        }
+        if (!fireAreaClear(npc, rules) && !firedAny) showPlaytestBanner(`⚔ 已击败 ${npc.name}`, false);
         stepPlaytest(0);
         request();
         return true;
@@ -3750,7 +3673,7 @@
       gl.walkState.activeStairId = null;
       gl.playtest.log.push({ time: Date.now(), action: 'ladder_mount', targetId: lad.id, dir: mode });
       if (!opts.silent) {
-        showPlaytestBanner(`🪜 ${dir > 0 ? '向上攀爬' : '沿梯向下'} · ${lad.name}（W/S 手动上下 · Space/E 脱离）`, false);
+        showPlaytestBanner(`🪜 ${dir > 0 ? '向上攀爬' : '沿梯向下'} · ${esc(lad.name)}（W/S 手动上下 · Space/E 脱离）`, false);
       }
       if (opts.instant) {
         dismountLadder({ at: dir > 0 ? 'top' : 'bottom' });
@@ -4227,6 +4150,7 @@
       let needsDraw = false;
       if (syncStatefulCratesAfterStateChange()) needsDraw = true;
 
+      const prevPx = gl.player.x, prevPz = gl.player.z;
       // 0. Fixed-timestep physics accumulator (guarantees identical horizontal + vertical jump/climb/fall across 30/60/120fps!)
       const fixedDt = 1 / (pm.jump.fixedTickHz || 60);
       if (dt > 0) {
@@ -4593,9 +4517,9 @@
           promptEl.classList.toggle('is-stealth', prompt.kind === 'stealth');
           if (prompt.progress01 !== undefined) {
             const pct = Math.max(0, Math.min(100, Math.round(prompt.progress01 * 100)));
-            promptEl.innerHTML = `<span>${prompt.label}</span><div class="wb-gl-prog"><i style="width:${pct}%"></i></div>`;
+            promptEl.innerHTML = `<span>${esc(prompt.label)}</span><div class="wb-gl-prog"><i style="width:${pct}%"></i></div>`;
           } else {
-            promptEl.innerHTML = `<span><span class="wb-keycap">${prompt.keycap}</span>${prompt.label}</span>`;
+            promptEl.innerHTML = `<span><span class="wb-keycap">${esc(prompt.keycap)}</span>${esc(prompt.label)}</span>`;
           }
         }
       }
@@ -4615,25 +4539,41 @@
         needsDraw = true;
       } else {
         gl.player.playTimeSec += dt;
-        // Click-to-move steering in Isometric ARPG mode
-        if (gl.playCamMode === 'isometric_arpg' && gl.player.clickTarget && !moveDirWorld && !gl.walkState.climbing && !gl.walkState.ladder) {
-          const ct = gl.player.clickTarget;
-          const dx = ct[0] - gl.cam.x, dz = ct[1] - (-gl.cam.z);
-          const dist = Math.hypot(dx, dz);
-          if (dist < 0.35) {
-            gl.player.clickTarget = null;
-          } else {
-            const spd = walkSpeed() * dt;
-            const step = Math.min(dist, spd);
-            const wx = (dx / dist) * step, wz = -(dz / dist) * step;
-            const preX = gl.cam.x, preZ = -gl.cam.z;
-            stepWalkCapsule(wx, wz);
-            if (Math.hypot(gl.cam.x - preX, (-gl.cam.z) - preZ) < step * 0.15) {
-              gl.player.clickTarget = null; // Blocked by cliff/wall -> stop cleanly
+        // Click-to-move path following in Isometric ARPG mode (uses unified multi-layer A* pathfinding!)
+        if (gl.playCamMode === 'isometric_arpg' && (gl.player.clickPath?.length || gl.player.clickTarget) && !moveDirWorld && !gl.walkState.climbing && !gl.walkState.ladder) {
+          let ct = null;
+          if (Array.isArray(gl.player.clickPath) && gl.player.clickPath.length) {
+            const wp = gl.player.clickPath[0];
+            ct = [wp.x, wp.z];
+          } else if (gl.player.clickTarget) {
+            ct = gl.player.clickTarget;
+          }
+          if (ct) {
+            const dx = ct[0] - gl.cam.x, dz = ct[1] - (-gl.cam.z);
+            const dist = Math.hypot(dx, dz);
+            const reachTol = (gl.player.clickPath && gl.player.clickPath.length > 1) ? 0.52 : 0.35;
+            if (dist < reachTol) {
+              if (gl.player.clickPath?.length) {
+                gl.player.clickPath.shift();
+                if (!gl.player.clickPath.length) { gl.player.clickPath = null; gl.player.clickTarget = null; }
+              } else {
+                gl.player.clickTarget = null;
+              }
             } else {
-              gl.cam.yaw = Math.atan2(dz, -dx);
+              const spd = walkSpeed() * dt;
+              const step = Math.min(dist, spd);
+              const wx = (dx / dist) * step, wz = -(dz / dist) * step;
+              const preX = gl.cam.x, preZ = -gl.cam.z;
+              stepWalkCapsule(wx, wz);
+              if (Math.hypot(gl.cam.x - preX, (-gl.cam.z) - preZ) < step * 0.12) {
+                gl.player.clickTarget = null;
+                gl.player.clickPath = null;
+              } else {
+                gl.cam.yaw = Math.atan2(dz, -dx);
+                gl.player.yaw = gl.cam.yaw;
+              }
+              needsDraw = true;
             }
-            needsDraw = true;
           }
         }
         // Dodge roll dash impulse
@@ -4653,6 +4593,7 @@
 
         if (moveDirWorld && gl.playCamMode === 'isometric_arpg') {
           gl.player.clickTarget = null;
+          gl.player.clickPath = null;
           // Smoothly rotate character facing toward movement direction without rotating the camera!
           const targetYaw = Math.atan2(-moveDirWorld[1], -moveDirWorld[0]);
           let diff = targetYaw - gl.cam.yaw;
@@ -4662,7 +4603,6 @@
         }
 
         // Record walked distance & trajectory sample
-        const prevPx = gl.player.x, prevPz = gl.player.z;
         syncPlayerFromCam();
         const stepDist = Math.hypot(gl.player.x - prevPx, gl.player.z - prevPz);
         gl.player.vx = dt > 1e-4 ? (gl.player.x - prevPx) / dt : 0;
@@ -4698,6 +4638,19 @@
       gl.player.pitch = gl.cam.pitch;
     }
 
+    function syncCamFromPlayer() {
+      const py = Number.isFinite(gl.player.footY) ? gl.player.footY : (Number.isFinite(gl.walkState.footY) ? gl.walkState.footY : 0);
+      gl.walkState.footY = py;
+      gl.cam.x = gl.player.x;
+      gl.cam.z = -gl.player.z;
+      gl.cam.y = py + walkEyeOffset();
+      if (Number.isFinite(gl.player.yaw)) gl.cam.yaw = gl.player.yaw;
+      gl.pivot = [gl.player.x, py + 1.0, -gl.player.z];
+      gl.isoPlay.curLookX = gl.player.x;
+      gl.isoPlay.curLookY = py + 1.0;
+      gl.isoPlay.curLookZ = -gl.player.z;
+    }
+
     function updateTrailMesh() {
       if (!gl.trailLine || gl.player.trail.length < 2) return;
       const arr = new Float32Array(gl.player.trail.length * 3);
@@ -4717,7 +4670,8 @@
       // Continuous switch: NEVER resets player position, HP, enemies, crates, doors, or story progress!
       gl.playCamMode = mode;
       gl.player.clickTarget = null;
-      syncPlayerFromCam();
+      gl.player.clickPath = null;
+      if (!gl.cutscene.active) syncPlayerFromCam();
       if (mode === 'isometric_arpg') {
         gl.isoPlay.curLookX = gl.player.x;
         gl.isoPlay.curLookY = gl.player.footY + 1.0;
@@ -4806,12 +4760,14 @@
       const aimYaw = gl.playCamMode === 'isometric_arpg' ? gl.player.yaw : gl.cam.yaw;
       const fwdX = -Math.cos(aimYaw), fwdZ = Math.sin(aimYaw);
       let hits = 0;
+      const attackBlockers = collectWalkBlockers(gl.player.footY, null, buildStairRamps()).segs;
       const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
       for (const npc of gl.playtest.npcs.values()) {
         if (!npc.alive || npc.hidden) continue;
         const dx = npc.x - gl.player.x, dz = npc.z - gl.player.z;
         const dist = Math.hypot(dx, dz);
-        if (dist > range + 0.55 || Math.abs(npc.y - gl.player.footY) > 2.2) continue;
+        if (dist > range + 0.55 || Math.abs(npc.y - gl.player.footY) > 1.6) continue;
+        if (window.WorkbenchSpatial.segmentBlocked(gl.player.x, gl.player.z, npc.x, npc.z, attackBlockers, 0.05)) continue;
         if (dist > 0.35) {
           const dot = (dx * fwdX + dz * fwdZ) / dist;
           if (Math.acos(Math.max(-1, Math.min(1, dot))) > halfArcRad) continue;
@@ -4825,10 +4781,10 @@
           npc.movePath = null;
           updateDynamicNpcVisual(npc);
           gl.playtest.activated.add(npc.id);
+          fireAreaClear(npc, rules);
           showPlaytestBanner(`⚔ 击败 ${npc.name}！`, false);
           for (const r of rules) {
             if (r.triggerType === 'kill' && (r.from || []).includes(npc.id)) checkRuleConditionAndFire(r);
-            if (r.triggerType === 'clear_room' && ((r.from || []).includes(npc.roomId) || (r.from || []).includes(npc.surfaceId))) checkRuleConditionAndFire(r);
             if (r.triggerType === 'kill_all' && (r.from || []).includes(npc.id)) {
               const allDead = (r.from || []).every(id => { const n = gl.playtest.npcs.get(id); return !n || !n.alive; });
               if (allDead) executeRuleNow(r);
@@ -4872,30 +4828,70 @@
 
     function stepArpgCombat(dt, rules) {
       const px = gl.player.x, pz = gl.player.z, py = gl.player.footY;
+      const S = window.WorkbenchSpatial;
+      const cached = buildStairRamps();
+      const pm = activePlayerMetrics();
+      const stepH = Math.max(pm.stepHeight || 0.35, 0.48);
+      const overrides = ctx.overrides?.() || {};
+      const nowMs = performance.now ? performance.now() : Date.now();
       for (const npc of gl.playtest.npcs.values()) {
         if (!npc.alive || npc.hidden) continue;
         if (npc.attackCd > 0) npc.attackCd = Math.max(0, npc.attackCd - dt);
         const dx = px - npc.x, dz = pz - npc.z;
         const dist = Math.hypot(dx, dz);
-        if (!npc.alerted && dist <= Math.max(8.5, npc.sightRange || 8.5) && Math.abs(npc.y - py) <= 3.5) {
+        const blockers = collectWalkBlockers(npc.y, null, cached).segs;
+        const hasLos = Math.abs(py - npc.y) < 1.6 && !S.segmentBlocked(npc.x, npc.z, px, pz, blockers, 0.2);
+        if (!npc.alerted && dist <= Math.max(8.5, npc.sightRange || 8.5) && Math.abs(npc.y - py) <= 3.5 && hasLos) {
           npc.alerted = true;
         }
         if (!npc.alerted) continue;
-        npc.yaw = Math.atan2(dz, dx);
         const atkRange = npc.attackRange || 2.1;
-        if (dist > atkRange * 0.92 && dist < 24) {
-          // Move toward player along terrain / floor surface
-          const step = Math.min(dist - atkRange * 0.85, (npc.speed || 3.0) * dt);
+        if ((!hasLos || dist > atkRange * 0.92) && dist < 26) {
+          // Use shared blocker check + unified multi-layer A* navigation (NEVER walk through walls, cliffs, or void!)
+          const step = Math.min(hasLos ? dist - atkRange * 0.85 : dist, (npc.speed || 3.0) * dt);
           if (step > 0.01) {
-            const nx = npc.x + (dx / dist) * step;
-            const nz = npc.z + (dz / dist) * step;
-            const g = groundHeightAt(nx, nz, npc.y);
-            if (g.surfaceId) {
-              npc.x = nx; npc.z = nz; npc.y = g.y;
-              updateDynamicNpcVisual(npc);
+            let targetX = px, targetZ = pz;
+            const directBlocked = !hasLos || S.segmentBlocked(npc.x, npc.z, px, pz, blockers, 0.32);
+            if (directBlocked) {
+              if (!npc._chasePath || (nowMs - (npc._chaseAt || 0)) > 450) {
+                const path = G.findNavPath ? G.findNavPath(state.data, { x: npc.x, z: npc.z, y: npc.y }, { x: px, z: pz, y: py }, { overrides }) : null;
+                npc._chasePath = path && path.length > 1 ? path.slice(1) : [];
+                npc._chaseAt = nowMs;
+              }
+              if (npc._chasePath && npc._chasePath.length) {
+                while (npc._chasePath.length && Math.hypot(npc._chasePath[0].x - npc.x, npc._chasePath[0].z - npc.z) < 0.45) {
+                  npc._chasePath.shift();
+                }
+                if (npc._chasePath.length) {
+                  targetX = npc._chasePath[0].x;
+                  targetZ = npc._chasePath[0].z;
+                } else {
+                  targetX = npc.x; targetZ = npc.z;
+                }
+              } else {
+                // Path completely blocked by wall/cliff -> stop cleanly!
+                targetX = npc.x; targetZ = npc.z;
+              }
+            } else {
+              npc._chasePath = null;
+            }
+            const tdx = targetX - npc.x, tdz = targetZ - npc.z;
+            const tDist = Math.hypot(tdx, tdz);
+            if (tDist > 0.02) {
+              npc.yaw = Math.atan2(tdz, tdx);
+              const sLen = Math.min(tDist, step);
+              const nx = npc.x + (tdx / tDist) * sLen;
+              const nz = npc.z + (tdz / tDist) * sLen;
+              const stepBlocked = S?.segmentBlocked ? S.segmentBlocked(npc.x, npc.z, nx, nz, blockers, 0.28) : false;
+              const g = groundHeightAt(nx, nz, npc.y, cached);
+              if (!stepBlocked && g.surfaceId && !g.blockedBySteep && Math.abs(g.y - npc.y) <= stepH + 0.35) {
+                npc.x = nx; npc.z = nz; npc.y = g.y;
+                updateDynamicNpcVisual(npc);
+              }
             }
           }
-        } else if (dist <= atkRange + 0.5 && npc.attackCd <= 0) {
+        } else if (dist <= atkRange + 0.5 && npc.attackCd <= 0 && hasLos) {
+          npc.yaw = Math.atan2(dz, dx);
           npc.attackCd = npc.tier === 'boss' ? 2.4 : (npc.archetype === 'ranged' ? 2.1 : 1.7);
           const tx = npc.archetype === 'ranged' ? px : (npc.x + (dx / (dist || 1)) * Math.min(dist, atkRange));
           const tz = npc.archetype === 'ranged' ? pz : (npc.z + (dz / (dist || 1)) * Math.min(dist, atkRange));
@@ -4923,12 +4919,75 @@
       executeRuleNow({ id: `cs_sig_${gl.cutscene.id}`, name: gl.cutscene.data?.name || '演出事件', triggerType: 'cutscene', actions }, { revert: false });
     }
 
+    function captureCutsceneSnapshot() {
+      const npcs = new Map();
+      for (const [id, npc] of gl.playtest.npcs.entries()) {
+        npcs.set(id, { x: npc.x, z: npc.z, y: npc.y, yaw: npc.yaw });
+      }
+      const art = new Map();
+      if (gl.artRuntime?.itemsById) {
+        for (const [id, obj] of gl.artRuntime.itemsById.entries()) {
+          art.set(id, { pos: obj.position.clone(), rotY: obj.rotation.y, scale: obj.scale.clone() });
+        }
+      }
+      const vfx = new Map();
+      if (gl.vfxRuntime?.entries) {
+        for (const e of gl.vfxRuntime.entries) vfx.set(e.id, Boolean(e.active));
+      }
+      const lights = new Map();
+      if (gl.artRuntime?.lights) {
+        for (const l of gl.artRuntime.lights) lights.set(l.id, l.baseIntensity);
+      }
+      return {
+        player: { x: gl.player.x, z: gl.player.z, footY: gl.player.footY, yaw: gl.player.yaw, pitch: gl.player.pitch },
+        npcs, art, vfx, lights,
+      };
+    }
+
+    function restoreCutsceneSnapshot(snap) {
+      if (!snap) return;
+      gl.player.x = snap.player.x;
+      gl.player.z = snap.player.z;
+      gl.player.footY = snap.player.footY;
+      gl.player.yaw = snap.player.yaw;
+      gl.player.pitch = snap.player.pitch;
+      syncCamFromPlayer();
+      for (const [id, st] of snap.npcs.entries()) {
+        const npc = gl.playtest.npcs.get(id);
+        if (npc) {
+          npc.x = st.x; npc.z = st.z; npc.y = st.y; npc.yaw = st.yaw;
+          updateDynamicNpcVisual(npc);
+        }
+      }
+      if (gl.artRuntime?.itemsById) {
+        for (const [id, st] of snap.art.entries()) {
+          const obj = gl.artRuntime.itemsById.get(id);
+          if (obj) { obj.position.copy(st.pos); obj.rotation.y = st.rotY; obj.scale.copy(st.scale); }
+        }
+      }
+      if (gl.vfxRuntime?.setActive) {
+        for (const [id, act] of snap.vfx.entries()) gl.vfxRuntime.setActive(id, act);
+      }
+      if (gl.artRuntime?.lights) {
+        for (const [id, intensity] of snap.lights.entries()) {
+          const lEntry = gl.artRuntime.lights.find(x => x.id === id);
+          if (lEntry) lEntry.baseIntensity = intensity;
+        }
+      }
+    }
+
     function playCutscene(cutsceneId, { previewOnly = false, force = false } = {}) {
       const cs = (state.data?.cutscenes || []).find(c => c.id === cutsceneId);
-      if (!cs) return false;
+      if (!cs || (gl.cutscene.active && gl.cutscene.id === cutsceneId && !force)) return false;
       if (!previewOnly && !force && cs.once !== false && gl.cutscene.playedOnce.has(cutsceneId)) return false;
+      if (gl.cutscene.active && gl.cutscene.preSnapshot) {
+        restoreCutsceneSnapshot(gl.cutscene.preSnapshot);
+      }
       stopAutoWalk();
       gl.player.clickTarget = null;
+      gl.player.clickPath = null;
+      syncPlayerFromCam();
+      gl.cutscene.preSnapshot = captureCutsceneSnapshot();
       gl.cutscene.active = true;
       gl.cutscene.paused = false;
       gl.cutscene.id = cutsceneId;
@@ -4937,9 +4996,7 @@
       gl.cutscene.duration = Number(cs.duration) || 4.0;
       gl.cutscene.firedSignals = new Set();
       gl.cutscene.previewOnly = Boolean(previewOnly);
-      if (!previewOnly && cs.once !== false) gl.cutscene.playedOnce.add(cutsceneId);
       if (!isWalk()) {
-        // Allow previewing cutscene directly inside 3D view!
         gl.cutscene.prevView = gl.view;
       }
       applyCutsceneFrame(0, 0, true);
@@ -4948,7 +5005,7 @@
       return true;
     }
 
-    function applyCutsceneFrame(prevT, nextT, includeZero = false) {
+    function applyCutsceneFrame(prevT, nextT, includeZero = false, { isSkip = false } = {}) {
       const N = window.WorkbenchNextGen;
       const cs = gl.cutscene.data;
       if (!N || !cs) return;
@@ -4960,6 +5017,7 @@
           gl.player.x = tr.pos[0]; gl.player.z = tr.pos[1];
           if (Number.isFinite(tr.pos[2])) gl.player.footY = tr.pos[2];
           if (Number.isFinite(tr.rotY)) gl.player.yaw = tr.rotY;
+          syncCamFromPlayer();
         } else if (gl.artRuntime?.itemsById?.has(tr.targetId) && Array.isArray(tr.pos)) {
           const obj = gl.artRuntime.itemsById.get(tr.targetId);
           obj.position.set(tr.pos[0], tr.pos[2] ?? obj.position.y, -tr.pos[1]);
@@ -4981,7 +5039,7 @@
         if (lEntry && Number.isFinite(lt.intensity)) lEntry.baseIntensity = lt.intensity;
       }
       if (!gl.cutscene.previewOnly) {
-        const sigs = N.collectCutsceneSignals(cs, prevT, nextT, gl.cutscene.firedSignals, { includeZero });
+        const sigs = N.collectCutsceneSignals(cs, prevT, nextT, gl.cutscene.firedSignals, { includeZero, isSkip });
         for (const s of sigs) {
           gl.cutscene.firedSignals.add(s.trackIndex);
           executeCutsceneActions(s.actions);
@@ -4991,23 +5049,26 @@
 
     function finishCutscene({ skipped = false } = {}) {
       if (!gl.cutscene.active) return;
-      const N = window.WorkbenchNextGen;
       const cs = gl.cutscene.data;
       const cid = gl.cutscene.id;
       const previewOnly = gl.cutscene.previewOnly;
-      if (skipped && !previewOnly && N && cs) {
-        const pending = N.collectCutsceneSignals(cs, gl.cutscene.t, cs.duration, gl.cutscene.firedSignals, { isSkip: true });
-        for (const s of pending) {
-          gl.cutscene.firedSignals.add(s.trackIndex);
-          executeCutsceneActions(s.actions);
-        }
+      const snap = gl.cutscene.preSnapshot;
+      if (previewOnly) {
+        // Preview NEVER pollutes live playtest state!
+        restoreCutsceneSnapshot(snap);
+      } else if (cs) {
+        // Normal finish AND skip ALWAYS commit the EXACT SAME final entity transforms, VFX, lights & onceOnSkip signals!
+        applyCutsceneFrame(gl.cutscene.t, cs.duration, false, { isSkip: skipped });
+        syncCamFromPlayer();
       }
       gl.cutscene.active = false;
       gl.cutscene.paused = false;
       gl.cutscene.camPose = null;
       gl.cutscene.subtitle = null;
+      gl.cutscene.preSnapshot = null;
       applyIsometricVisualOcclusion();
       if (!previewOnly && cid) {
+        gl.cutscene.playedOnce.add(cid);
         const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
         for (const r of rules) {
           if (r.triggerType === 'cutscene_end' && (r.from || []).includes(cid)) executeRuleNow(r);
@@ -5045,10 +5106,13 @@
     }
     function stopCutscene() {
       if (!gl.cutscene.active) return;
+      // Cancelling/stopping restores pre-cutscene snapshot so preview/cancel never pollutes playtest state!
+      if (gl.cutscene.preSnapshot) restoreCutsceneSnapshot(gl.cutscene.preSnapshot);
       gl.cutscene.active = false;
       gl.cutscene.paused = false;
       gl.cutscene.camPose = null;
       gl.cutscene.subtitle = null;
+      gl.cutscene.preSnapshot = null;
       applyIsometricVisualOcclusion();
       window.dispatchEvent(new CustomEvent('workbench:cutscene-state', { detail: getCutsceneState() }));
       request();
@@ -5132,6 +5196,7 @@
         if (gl.story.mode === 'single' && node.id !== gl.story.previewNodeId) continue;
         const prereqsOk = (node.prereqs || []).every(p => gl.story.completed.has(p));
         if (!prereqsOk && node.linearLock) continue;
+        if (Number.isFinite(node.position[2]) && Math.abs(gl.player.footY - node.position[2]) > 1.5) continue;
         const dist = Math.hypot(gl.player.x - node.position[0], gl.player.z - node.position[1]);
         const rad = Number(node.triggerRadius) || 4.5;
         if (!gl.story.entered.has(node.id) && dist <= rad) {
@@ -5170,11 +5235,29 @@
       if (changed) window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
     }
 
+    function setIsometricClickPath(tx, tz, ty) {
+      const overrides = ctx.overrides?.() || {};
+      const path = G.findNavPath
+        ? G.findNavPath(state.data, { x: gl.player.x, z: gl.player.z, y: gl.player.footY }, { x: tx, z: tz, y: ty }, { overrides })
+        : null;
+      if (path && path.length >= 2) {
+        gl.player.clickPath = path.slice(1);
+        gl.player.clickTarget = [tx, tz];
+        gl.vfxRuntime?.spawnHitBurst(tx, tz, ty + 0.08, 0x6ce8ff);
+        return true;
+      }
+      // Unreachable across walls/cliffs -> do NOT walk blindly into the wall!
+      gl.player.clickPath = null;
+      gl.player.clickTarget = null;
+      gl.vfxRuntime?.spawnHitBurst(tx, tz, ty + 0.08, 0xff5a5a);
+      return false;
+    }
+
     function handleIsometricGroundClick(clientX, clientY) {
       if (!isWalk() || gl.playCamMode !== 'isometric_arpg' || gl.cutscene.active || !gl.camera) return false;
       const rc = makeRaycaster(clientX, clientY);
       if (!rc) return false;
-      // 1. Check enemy click -> face & attack if in range, or walk into range
+      // 1. Check enemy click -> face & attack if in range, or pathfind into range
       const enemyMeshes = [...gl.dyn.enemies.values()].filter(m => m.visible);
       if (enemyMeshes.length) {
         const eHits = rc.intersectObjects(enemyMeshes, true);
@@ -5184,12 +5267,12 @@
           if (npc && npc.alive && !npc.hidden) {
             const dx = npc.x - gl.player.x, dz = npc.z - gl.player.z;
             gl.cam.yaw = Math.atan2(dz, -dx);
+            gl.player.yaw = gl.cam.yaw;
             if (Math.hypot(dx, dz) <= (gl.combat.attackRange || 3.0) + 0.6) {
               performPlayerAttack();
-            } else {
-              gl.player.clickTarget = [npc.x, npc.z];
+              return true;
             }
-            return true;
+            return setIsometricClickPath(npc.x, npc.z, npc.y);
           }
         }
       }
@@ -5200,19 +5283,16 @@
         if (ud.isRoof || ud.isOverhang || ud.inspectionOverlay) continue;
         const tx = h.point.x, tz = -h.point.z;
         const g = groundHeightAt(tx, tz, h.point.y);
-        if (g.surfaceId) {
-          gl.player.clickTarget = [tx, tz];
-          gl.vfxRuntime?.spawnHitBurst(tx, tz, g.y + 0.08, 0x6ce8ff);
-          return true;
+        if (g.surfaceId && !g.blockedBySteep) {
+          return setIsometricClickPath(tx, tz, g.y);
         }
       }
       // Fallback: intersect current player horizontal plane
       const fallback = raycastFloorPlane(clientX, clientY, gl.walkState.footY);
       if (fallback) {
         const g = groundHeightAt(fallback[0], fallback[1], gl.walkState.footY);
-        if (g.surfaceId) {
-          gl.player.clickTarget = [fallback[0], fallback[1]];
-          return true;
+        if (g.surfaceId && !g.blockedBySteep) {
+          return setIsometricClickPath(fallback[0], fallback[1], g.y);
         }
       }
       return false;
@@ -6865,6 +6945,7 @@
         pauseCutscene,
         resumeCutscene,
         seekCutscene,
+        stepCutscene,
         skipCutscene,
         stopCutscene,
         getCutsceneState,
@@ -6873,6 +6954,7 @@
         previewStoryNode,
         getStorySnapshot,
         handleIsometricGroundClick,
+        setIsometricClickPath,
         get sightCones() {
           return [...gl.dyn.cones.entries()].map(([id, c]) => ({
             id,

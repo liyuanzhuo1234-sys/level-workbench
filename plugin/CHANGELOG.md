@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.0.1] - 2026-12-30
+
+- Add freeform surfaces to the editor selection, placement, inspector, undo and review workflow. Polygon handles and brushes edit the map data used by the 3D view.
+- Share layer selection and blocker queries across walking, click movement and enemy pursuit. Track explicit edges, support gaps, overrides and geometry changes in terrain navigation. Report search limits separately from replay verification.
+- Separate offline spatial intent from the three reference maps. Report unsupported requests and preserve noncombat intent.
+- Restore previews and cancelled sequences, synchronize the player at handoff, and fix reset position and travel distance.
+- Whitelist playable data, escape map labels, preserve trigger types and refresh changed doors in offline HTML. Omit unrelated map builders and editing pipeline modules.
+- See tests/refactor-acceptance.cjs and tests/browser-acceptance.cjs in the repository for the mixed-level regression and offline WebGL checks.
+
 ## [2.0.0] - 2026-12-30
 
 ### Major Upgrade — Unified 3D Terrain, Isometric ARPG, Procedural Art/VFX, Real-Time Cutscenes & Standalone Offline Playable HTML Export

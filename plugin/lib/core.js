@@ -611,7 +611,23 @@
       if (!hasStateBaseH && Number.isFinite(movable.initialPosition[2])) baseHeight = movable.initialPosition[2];
       if (!hasStateHeight && object.kind !== 'wall') height = movable.height;
     }
-    const baseY = opts.overrideBaseY !== undefined ? opts.overrideBaseY : (floorElev + baseHeight);
+    let effectiveFloorElev = floorElev;
+    if (opts.overrideBaseY === undefined && data?.terrain?.surfaces?.length && box && object.groundSnap !== false && root.WorkbenchTerrain?.sampleSurfaceAt) {
+      const cx = (box.minX + box.maxX) * 0.5, cz = (box.minZ + box.maxZ) * 0.5;
+      const inRoom = (data.rooms || []).some(r => (!floorId || r.floorId === floorId) && Array.isArray(r.points) && r.points.length >= 3 && pointInPolygon([cx, cz], r.points));
+      if (!inRoom) {
+        const bound = object.surfaceId && root.WorkbenchTerrain.sampleAllLayersAt(data, cx, cz).find(h => h.surfaceId === object.surfaceId);
+        if (bound) {
+          effectiveFloorElev = bound.y;
+        } else if (Number.isFinite(object.elevation)) {
+          effectiveFloorElev = object.elevation;
+        } else if (baseHeight === 0 || object.surfaceId) {
+          const hit = root.WorkbenchTerrain.sampleSurfaceAt(data, cx, cz, floorElev + 6, { stepHeight: 16, allowDrop: true });
+          if (hit && hit.walkable) effectiveFloorElev = hit.y;
+        }
+      }
+    }
+    const baseY = opts.overrideBaseY !== undefined ? opts.overrideBaseY : (effectiveFloorElev + baseHeight);
     const solid = object.kind === 'wall' && height === 0 ? false : hasStateSolid
       ? activeStateObj.solid !== false
       : (resolved.solid !== undefined ? resolved.solid : (movable.enabled ? movable.solid : object.solid));
@@ -2263,6 +2279,9 @@
     }
     const expanded = ensureBoundsCover(expandRelativeLayout(next));
     const res = opts.autoSnap === false ? { data: expanded, fixes: [] } : snapAndClearGeometry(expanded, opts);
+    if (res.data.terrain?.surfaces?.length && JSON.stringify(baseData.terrain) !== JSON.stringify(res.data.terrain)) {
+      root.WorkbenchTerrain.regroundEntitiesOnTerrain(res.data);
+    }
     if (root.WorkbenchNextGen && typeof root.WorkbenchNextGen.invalidateAffectedStoryReviews === 'function') {
       root.WorkbenchNextGen.invalidateAffectedStoryReviews(baseData, res.data, changeLog);
     }
@@ -4714,6 +4733,9 @@
   // Returns array of 3D waypoints [{ x, z, y, floorId, via }] or null if unreachable.
   function findNavPath(data, start, goal, opts = {}) {
     if (!data || !start || !goal) return null;
+    if (data.terrain?.surfaces?.length && root.WorkbenchSpatial?.findUnifiedMultiLayerNavPath) {
+      return root.WorkbenchSpatial.findUnifiedMultiLayerNavPath(data, start, goal, opts);
+    }
     const overrides = opts.overrides || {};
     const floors = data.floors || [];
     const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
@@ -6616,7 +6638,12 @@
       const coveredByGoalObj = goals.some(g =>
         g.floorId === endFloorId && Array.isArray(g.point) && Math.hypot(g.point[0] - endPt[0], g.point[1] - endPt[1]) <= 3.5
       );
-      if (!coveredByGoalObj && endRoomId) {
+      let endSurfaceHit = null;
+      if (!endRoomId && data?.terrain?.surfaces?.length && root.WorkbenchTerrain?.sampleSurfaceAt) {
+        const hintY = ep.length >= 3 && Number.isFinite(Number(ep[2])) ? Number(ep[2]) : (floorElev(endFloorId) ?? 0);
+        endSurfaceHit = root.WorkbenchTerrain.sampleSurfaceAt(data, endPt[0], endPt[1], hintY, { stepHeight: 3.0, allowDrop: true });
+      }
+      if (!coveredByGoalObj && (endRoomId || (endSurfaceHit && endSurfaceHit.walkable))) {
         goals.push({
           id: 'goal:main_route_end',
           kind: 'route_end',
@@ -6626,10 +6653,30 @@
           targetId: null,
           requiredState: null,
           requiresRuleIds: [],
-          roomId: endRoomId,
+          roomId: endRoomId || null,
+          surfaceId: endSurfaceHit?.surfaceId || null,
           floorId: endFloorId,
           point: endPt,
-          targetY: floorElev(endFloorId),
+          targetY: endSurfaceHit?.walkable ? endSurfaceHit.y : (ep.length >= 3 && Number.isFinite(Number(ep[2])) ? Number(ep[2]) : floorElev(endFloorId)),
+        });
+      }
+    }
+    if (!goals.length && Array.isArray(data?.storyNodes) && data.storyNodes.length) {
+      const lastNode = data.storyNodes[data.storyNodes.length - 1];
+      if (Array.isArray(lastNode?.position) && lastNode.position.length >= 2) {
+        goals.push({
+          id: `goal:${lastNode.id}`,
+          kind: 'story_finale',
+          label: lastNode.title || lastNode.id,
+          required: true,
+          order: 0,
+          targetId: lastNode.id,
+          requiredState: null,
+          requiresRuleIds: [],
+          roomId: roomOfPt([lastNode.position[0], lastNode.position[1]], null),
+          floorId: floors[0]?.id ?? null,
+          point: [lastNode.position[0], lastNode.position[1]],
+          targetY: Number.isFinite(lastNode.position[2]) ? lastNode.position[2] : 0,
         });
       }
     }
@@ -6988,6 +7035,9 @@
 
   // === v1.5.3 Unified Capability-, Goal- & Spatial-Region-Aware Dynamic Reachability Analyzer ===
   function analyzeDynamicReachability(data, opts = {}) {
+    if (data?.terrain?.surfaces?.length && root.WorkbenchSpatial?.analyzeUnifiedTerrainReachability) {
+      return root.WorkbenchSpatial.analyzeUnifiedTerrainReachability(data, opts);
+    }
     const startTime = Date.now();
     const maxStates = Number.isFinite(opts.maxStates) ? Math.max(50, opts.maxStates) : 1600;
     const rawRoomCount = Array.isArray(data?.rooms) ? data.rooms.length : 0;
@@ -10074,8 +10124,8 @@
     buildBakedWhitebox, buildUnityWhiteboxSpec,
     evaluateMapMetrics, gradeBenchmarkCase,
   };
+  root.WorkbenchGeometry = api;
   if (typeof module === 'object' && module.exports) module.exports = api;
-  else root.WorkbenchGeometry = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 
 
@@ -11849,16 +11899,56 @@
     };
   }
 
-  // === Next-Gen Action-Graph & Terrain-First Generators (Forest Valley / Winding Cave / Narrative Courtyard) ===
+  // === Next-Gen Action-Graph, Spatial Program & Compositional Terrain+Architecture Generator ===
+  // Reference archetypes (forest_valley / winding_cave / narrative_courtyard) are kept ONLY for explicit reference matches;
+  // general natural/ARPG/narrative/biome requests (coastal cliffs, desert cities/ruins, frozen castles, volcanic passes, etc.)
+  // are composed dynamically from spatial program + biome + topology rather than reskinning one template!
   function detectNextGenArchetype(rawBrief, opts = {}) {
     if (opts.archetype) return opts.archetype;
     const t = String(rawBrief || '').toLowerCase();
-    const isClassicArchOnly = /(潜入医院|仓库|大型神殿|线性教堂|教堂阳台)/.test(t) && !/(洞穴|溪谷|森林|山谷|斜俯视|暗黑|剧情关卡|过场|演出|arpg|isometric)/.test(t);
+    const isClassicArchOnly = /(潜入医院|仓库|大型神殿|线性教堂|教堂阳台)/.test(t) && !/(洞穴|溪谷|森林|山谷|海岸|海边|悬崖|沙漠|冰封|城堡|火山|沼泽|斜俯视|暗黑|剧情关卡|过场|演出|arpg|isometric)/.test(t);
     if (isClassicArchOnly) return null;
-    if (/(森林|溪谷|峡谷|河谷|山谷|溪流|野外|荒野|forest|valley|creek|river|wilderness|woods)/.test(t)) return 'forest_valley';
-    if (/(洞穴|洞窟|地穴|溶洞|矿洞|地下关卡|地下洞|cave|cavern|underground|grotto|chasm)/.test(t)) return 'winding_cave';
-    if (/(庭院.*室内|室内.*庭院|庭院.*剧情|剧情.*庭院|剧情关卡|斜俯视|暗黑|isometric|arpg|courtyard.*story|story.*courtyard|narrative.*arpg)/.test(t)) return 'narrative_courtyard';
+    // Named reference archetypes (kept for regression & reference, NOT catch-all templates!)
+    if (/(森林.*溪谷|溪谷.*森林|自然森林溪谷|forest.*valley|creek.*valley)/.test(t)) return 'forest_valley';
+    if (/(曲折洞穴|地下洞穴|地下关卡.*洞|晶窟|winding.*cave|cavern.*chasm)/.test(t)) return 'winding_cave';
+    if (/(庭院.*室内|室内.*庭院|庭院.*圣殿|修道院.*庭院|narrative.*courtyard|courtyard.*sanctum)/.test(t)) return 'narrative_courtyard';
+    // Any other terrain / biome / oblique ARPG / narrative cutscene brief goes to the compositional spatial-program builder!
+    if (/(海边|海岸|悬崖|礁石|灯塔|沙漠|沙丘|绿洲|古城|废墟|遗迹|冰封|冰川|雪原|城堡|堡垒|要塞|火山|熔岩|沼泽|湿地|山谷|溪谷|森林|洞穴|洞窟|垭口|栈道|自由地形|自然地形|斜俯视|暗黑|剧情关卡|过场|演出|isometric|arpg|coastal|cliff|desert|ruins|oasis|frozen|glacier|castle|citadel|volcanic|swamp|marsh|valley|cave|canyon)/.test(t)) {
+      return 'composed';
+    }
     return null;
+  }
+
+  function parseNextGenSpatialProgram(rawBrief, seed = 1337) {
+    const t = String(rawBrief || '').trim();
+    const low = t.toLowerCase();
+    let biome = 'frontier_ridge';
+    if (/(海边|海岸|海崖|悬崖|礁石|灯塔|港口|coastal|sea[- ]?cliff|shore|lighthouse)/.test(low)) biome = 'coastal_cliff';
+    else if (/(沙漠|沙丘|绿洲|砂岩|古城|荒漠|desert|dune|oasis|sandstone)/.test(low)) biome = 'desert_ruins';
+    else if (/(冰封|冰川|雪原|寒冰|冰霜|雪山|城堡|堡垒|要塞|frozen|glacier|ice|snow|castle|fortress|citadel)/.test(low)) biome = 'frozen_castle';
+    else if (/(火山|熔岩|岩浆|黑曜石|volcan|lava|magma|caldera)/.test(low)) biome = 'volcanic_caldera';
+    else if (/(沼泽|湿地|泥潭|毒雾|swamp|marsh|bog|mire)/.test(low)) biome = 'mist_marsh';
+    else if (/(山谷|峡谷|森林|溪流|valley|canyon|forest|gorge)/.test(low)) biome = 'highland_valley';
+    else if (/(洞穴|洞窟|矿洞|地下|cave|cavern|mine|catacomb)/.test(low)) biome = 'deep_cavern';
+
+    const hasCastleOrCity = /(城市|古城|城堡|堡垒|要塞|神殿|圣殿|室内|大厅|教堂|遗迹|城墙|city|castle|fortress|citadel|keep|ruins|temple|indoor|hall)/.test(low);
+    const hasWaterOrChasm = /(海|海岸|河|溪|绿洲|湖|沼泽|熔岩|裂谷|深渊|桥|sea|ocean|river|oasis|marsh|lava|chasm|bridge)/.test(low) || ['coastal_cliff', 'desert_ruins', 'frozen_castle', 'volcanic_caldera', 'mist_marsh'].includes(biome);
+    const isLinear = /(线性|单主线|单线|linear)/i.test(low) && !/(分支|回环|支线|开放|hub|branch|loop|open)/i.test(low);
+    const topology = isLinear
+      ? 'linear_ascent'
+      : (biome === 'desert_ruins' ? 'radial_hub_ruins' : (biome === 'frozen_castle' ? 'tiered_fortress' : (biome === 'coastal_cliff' ? 'coastal_ridge_loop' : 'branching_frontier')));
+    const wantsCutscene = /(过场|演出|剧情|对峙|首领|boss|cutscene|cinematic|story|narrative)/.test(low) || hasCastleOrCity;
+    const wantsCombat = !/(无战斗|纯探索|步行模拟|zero[- ]?combat|no[- ]?combat)/.test(low);
+    const defaultCam = /(第一人称|fps|first[- ]?person)/i.test(low) && !/(斜俯视|暗黑|isometric|arpg)/i.test(low) ? 'first_person' : 'isometric_arpg';
+
+    // Detect bespoke demands beyond offline deterministic composer and report honestly instead of faking!
+    const offlineLimitations = [];
+    if (!['desert_ruins','frozen_castle','coastal_cliff'].includes(biome)) offlineLimitations.push('离线版只能提供基础地貌和探索路线，专属地貌、建筑、分支与剧情需在线共创。');
+    if (/(昼夜循环|动态天气|降雨物理|dynamic weather|day[- ]?night cycle)/i.test(low)) offlineLimitations.push('动态天气/昼夜循环系统需在线共创或引擎端实现，离线生成器仅提供静态氛围光照与粒子原型');
+    if (/(多派系|好感度|分支对话树|dialogue tree|faction reputation)/i.test(low)) offlineLimitations.push('复杂多派系分支对话树超出离线生成器范围，建议使用在线 AI 共创定制剧情节点与事件');
+    if (/(载具|骑马|驾驶|水下游泳|vehicle|mount|underwater swim)/i.test(low)) offlineLimitations.push('载具/骑乘/水下物理不在当前白盒控制器范围内，需结合引擎端扩展');
+
+    return { biome, topology, hasCastleOrCity, hasWaterOrChasm, isLinear, wantsCutscene, wantsCombat, defaultCam, offlineLimitations, seed, brief: t };
   }
 
   function buildNaturalTerrainArchetype(archetype, rawBrief, opts = {}) {
@@ -11947,21 +12037,21 @@
       };
 
       const bridgePts = [
-        [r2(bridgeX - 5.2), r2(bridgeZ - 2.1), 1.05],
-        [r2(bridgeX), r2(bridgeZ - 2.1), 1.55],
-        [r2(bridgeX + 5.2), r2(bridgeZ - 2.1), 1.45],
-        [r2(bridgeX + 5.2), r2(bridgeZ + 2.1), 1.45],
-        [r2(bridgeX), r2(bridgeZ + 2.1), 1.55],
-        [r2(bridgeX - 5.2), r2(bridgeZ + 2.1), 1.05],
+        [r2(bridgeX - 5.6), r2(bridgeZ - 2.2), 1.0],
+        [r2(bridgeX), r2(bridgeZ - 2.2), 1.55],
+        [r2(bridgeX + 7.2), r2(bridgeZ - 2.2), 1.45],
+        [r2(bridgeX + 7.2), r2(bridgeZ + 2.2), 1.45],
+        [r2(bridgeX), r2(bridgeZ + 2.2), 1.55],
+        [r2(bridgeX - 5.6), r2(bridgeZ + 2.2), 1.0],
       ];
       const bridgeMesh = {
         vertices: [
-          [r2(bridgeX - 5.4), 0.95, r2(bridgeZ - 2.2)],
+          [r2(bridgeX - 5.6), 0.95, r2(bridgeZ - 2.2)],
           [r2(bridgeX), 1.55, r2(bridgeZ - 2.2)],
-          [r2(bridgeX + 5.4), 1.45, r2(bridgeZ - 2.2)],
-          [r2(bridgeX - 5.4), 0.95, r2(bridgeZ + 2.2)],
+          [r2(bridgeX + 7.2), 1.45, r2(bridgeZ - 2.2)],
+          [r2(bridgeX - 5.6), 0.95, r2(bridgeZ + 2.2)],
           [r2(bridgeX), 1.55, r2(bridgeZ + 2.2)],
-          [r2(bridgeX + 5.4), 1.45, r2(bridgeZ + 2.2)],
+          [r2(bridgeX + 7.2), 1.45, r2(bridgeZ + 2.2)],
         ],
         triangles: [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]],
       };
@@ -12049,7 +12139,7 @@
           { id: 'e_guardian_boss', name: '古林守护者', surfaceId: 'ts_valley_floor', floorId: '1F', tier: 'boss', branch: 'main', enemyType: 'boss', archetype: 'boss', hp: 220, speed: 3.1, attackDamage: 22, attackRange: 3.2, telegraphSec: 1.05, aoeRadius: 3.6, center: [46.5, 16.5], initialHidden: true },
         ],
         routes: [
-          { id: 'rt_main', name: '溪谷主探索线', kind: 'main', floorId: '1F', points: [[3, 2, 0.2], [12, 5, 0.6], [bridgeX, bridgeZ, 1.55], [36, 12, 1.85], [48.5, 17, 2.9]] },
+          { id: 'rt_main', name: '溪谷主探索线', kind: 'main', floorId: '1F', points: [[3, 2, 0.2], [12, 5, 0.6], [bridgeX, bridgeZ, 1.55], [36, 12, 1.85], [46.5, 17, 2.9]] },
           ...(hasBranch ? [{ id: 'rt_overlook', name: '北岸高台支线', kind: 'optional', floorId: '1F', points: [[11, 5, 0.6], [14, 15, 1.1], [14, 21, 1.35]] }] : []),
         ],
         stairs: [],
@@ -12126,24 +12216,24 @@
         [52, 12 - bend * 0.25, -3.2],
       ];
       const sampledSpine = T.sampleCatmullRom(spineCtrl, 5, false);
-      const tunnelPoly = ribbonAroundPath(sampledSpine.slice(0, -4), 4.2, (x, z, i, total) => {
+      const tunnelPoly = ribbonAroundPath(sampledSpine.slice(0, -1), 4.4, (x, z, i, total) => {
         const frac = i / Math.max(1, total - 1);
-        return -2.8 * frac + (T.valueNoise2D(x * 0.12, z * 0.12, seed + 17) - 0.5) * 0.28;
+        return -3.1 * frac + (T.valueNoise2D(x * 0.12, z * 0.12, seed + 17) - 0.5) * 0.22;
       }, { noisy: true, seedOff: 29 });
 
       const bossCenter = [52, r2(12 - bend * 0.25)];
       const bossChamberPoly = organicDisc(bossCenter[0], bossCenter[1], 11.5, 10.2, 16, -3.2, 0.2, 83);
       // Lower chasm floor under a suspended stone bridge (multi-layer overlapping geometry!)
-      const bridgeCenter = [29, r2(1 + bend * 0.1)];
+      const bridgeCenter = [29, r2(0.2 + bend * 0.1)];
       const chasmFloorPoly = organicDisc(bridgeCenter[0], bridgeCenter[1], 7.5, 9.5, 12, -5.2, 0.18, 97);
       const stoneBridgeMesh = {
         vertices: [
-          [bridgeCenter[0] - 6.5, -2.15, bridgeCenter[1] - 2.3],
-          [bridgeCenter[0], -2.25, bridgeCenter[1] - 2.3],
-          [bridgeCenter[0] + 6.5, -2.55, bridgeCenter[1] - 2.3],
-          [bridgeCenter[0] - 6.5, -2.15, bridgeCenter[1] + 2.3],
-          [bridgeCenter[0], -2.25, bridgeCenter[1] + 2.3],
-          [bridgeCenter[0] + 6.5, -2.55, bridgeCenter[1] + 2.3],
+          [bridgeCenter[0] - 6.8, -1.65, bridgeCenter[1] - 2.8],
+          [bridgeCenter[0], -2.15, bridgeCenter[1] - 2.8],
+          [bridgeCenter[0] + 6.8, -2.5, bridgeCenter[1] - 2.8],
+          [bridgeCenter[0] - 6.8, -1.65, bridgeCenter[1] + 2.8],
+          [bridgeCenter[0], -2.15, bridgeCenter[1] + 2.8],
+          [bridgeCenter[0] + 6.8, -2.5, bridgeCenter[1] + 2.8],
         ],
         triangles: [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]],
       };
@@ -12158,14 +12248,29 @@
         triangles: [[0, 2, 1], [0, 3, 2]],
       };
 
+      // Explicitly open cave_wall edges ONLY where tunnel connects to boss chamber / alcove (never erase walls implicitly!)
+      const openSeamOverrides = (poly, targets) => {
+        const ov = {};
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i], b = poly[(i + 1) % poly.length];
+          const mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+          if (targets.some(tp => tp && G.pointInPolygon(mid, tp))) ov[String(i)] = { kind: 'open' };
+        }
+        return ov;
+      };
+      const alcovePoly = hasBranch ? organicDisc(22, r2(-11 - bend * 0.25), 5.6, 5.2, 12, -2.1, 0.2, 113) : null;
+      const tunnelOv = openSeamOverrides(tunnelPoly, [bossChamberPoly, alcovePoly]);
+      const bossOv = openSeamOverrides(bossChamberPoly, [tunnelPoly]);
+      const alcoveOv = alcovePoly ? openSeamOverrides(alcovePoly, [tunnelPoly]) : {};
+
       const surfaces = [
-        { id: 'ts_cave_tunnel', name: '曲折下坡溶洞通道', kind: 'cave_floor', walkable: true, solid: true, layer: 0, borderStyle: 'cave_wall', maxSlopeDeg: 42, points: tunnelPoly, material: { color: '#5f5b58', style: 'cavern_rock' } },
+        { id: 'ts_cave_tunnel', name: '曲折下坡溶洞通道', kind: 'cave_floor', walkable: true, solid: true, layer: 0, borderStyle: 'cave_wall', edgeOverrides: tunnelOv, maxSlopeDeg: 42, points: tunnelPoly, material: { color: '#5f5b58', style: 'cavern_rock' } },
         { id: 'ts_cave_chasm_under', name: '裂谷底层深渊', kind: 'riverbed', walkable: false, solid: true, layer: -1, borderStyle: 'cliff', points: chasmFloorPoly, material: { color: '#2b2d36', style: 'abyss' } },
         { id: 'ts_cave_bridge', name: '地底裂谷石桥', kind: 'bridge', walkable: true, solid: true, layer: 1, borderStyle: 'railing', mesh: stoneBridgeMesh, points: [[bridgeCenter[0] - 6.5, bridgeCenter[1] - 2.3, -2.15], [bridgeCenter[0] + 6.5, bridgeCenter[1] - 2.3, -2.55], [bridgeCenter[0] + 6.5, bridgeCenter[1] + 2.3, -2.55], [bridgeCenter[0] - 6.5, bridgeCenter[1] + 2.3, -2.15]], material: { color: '#787169', style: 'cut_stone' } },
-        { id: 'ts_cave_boss', name: '晶簇深窟首领厅', kind: 'cave_floor', walkable: true, solid: true, layer: 0, borderStyle: 'cave_wall', maxSlopeDeg: 38, points: bossChamberPoly, material: { color: '#55525a', style: 'crystal_stone' } },
+        { id: 'ts_cave_boss', name: '晶簇深窟首领厅', kind: 'cave_floor', walkable: true, solid: true, layer: 0, borderStyle: 'cave_wall', edgeOverrides: bossOv, maxSlopeDeg: 38, points: bossChamberPoly, material: { color: '#55525a', style: 'crystal_stone' } },
         { id: 'ts_cave_overhang', name: '岩穹悬挑顶盖', kind: 'overhang', walkable: false, solid: true, layer: 2, borderStyle: 'open', mesh: overhangMesh, material: { color: '#3f3c3a', opacity: 0.9 } },
       ];
-      if (hasBranch) {
+      if (alcovePoly) {
         surfaces.push({
           id: 'ts_cave_alcove',
           name: '支线晶石侧窟',
@@ -12174,7 +12279,8 @@
           solid: true,
           layer: 0,
           borderStyle: 'cave_wall',
-          points: organicDisc(22, r2(-11 - bend * 0.25), 5.6, 5.2, 12, -2.1, 0.2, 113),
+          edgeOverrides: alcoveOv,
+          points: alcovePoly,
           material: { color: '#585a68' },
         });
       }
@@ -12214,7 +12320,7 @@
           { id: 'e_boss_add_1', name: '晶裂召唤仆从', surfaceId: 'ts_cave_boss', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'ranged', archetype: 'ranged', hp: 65, speed: 3.0, attackDamage: 12, attackRange: 9.0, telegraphSec: 0.8, center: [bossCenter[0] - 4.0, bossCenter[1] + 4.5], initialHidden: true },
         ],
         routes: [
-          { id: 'rt_main', name: '深窟主行进线', kind: 'main', floorId: '1F', points: [[2, 2, 0], [13, r2(6 + bend * 0.4), -0.8], [24, r2(-1.5 - bend * 0.25), -2.0], [bridgeCenter[0], bridgeCenter[1], -2.25], [38, r2(4.5 + bend * 0.3), -2.6], [bossCenter[0], bossCenter[1], -3.2]] },
+          { id: 'rt_main', name: '深窟主行进线', kind: 'main', floorId: '1F', points: [[4.5, 2.5, -0.15], [13, r2(6 + bend * 0.4), -0.8], [24, r2(-1.5 - bend * 0.25), -2.0], [bridgeCenter[0], bridgeCenter[1], -2.25], [38, r2(4.5 + bend * 0.3), -2.6], [bossCenter[0], bossCenter[1], -3.2]] },
         ],
         stairs: [],
         water: [],
@@ -12382,6 +12488,25 @@
       };
     }
 
+    if (!parseNextGenSpatialProgram(text, seed).wantsCombat) {
+      const actors = new Set(draft.enemies.map(e => e.id));
+      const keep = action => !actors.has(action.targetId) && action.type !== 'show_message';
+      draft.meta.combat = { ...draft.meta.combat, enabled: false };
+      draft.enemies = [];
+      draft.events = draft.events.filter(e => !e.from.some(id => actors.has(id)))
+        .map(e => ({ ...e, actions: e.actions.filter(keep) })).filter(e => e.actions.length);
+      for (const cs of draft.cutscenes) {
+        cs.tracks = cs.tracks.filter(t => !actors.has(t.targetId) && t.mood !== 'alert');
+        for (const track of cs.tracks) if (track.actions) track.actions = track.actions.filter(keep);
+      }
+      for (const node of draft.storyNodes) {
+        if (!['combat', 'boss'].includes(node.kind)) continue;
+        node.kind = 'explore';
+        node.title = node.cutsceneId ? '调查终点地标' : '探索沿途区域';
+        node.description = node.cutsceneId ? '靠近地标，观察附近的交互提示。' : '沿路径探索并寻找下一处地标。';
+        node.objectives = [{ type: 'enter_zone' }];
+      }
+    }
     T.regroundEntitiesOnTerrain(draft);
     G.ensureBoundsCover(draft);
     const validation = V.validate(draft);
@@ -12389,8 +12514,346 @@
     return { data: draft, fixes: [], validation, eventErrors, archetype, seed };
   }
 
+  // Compositional spatial-program generator: synthesizes genuinely distinct biomes, topologies, landforms,
+  // hybrid architecture, procedural art/VFX, combat, and story beats from the parsed brief (NO single-template fallback!).
+  function composeProceduralLevelFromBrief(rawBrief, opts = {}) {
+    const { G, V } = getDeps();
+    const T = root.WorkbenchTerrain;
+    const text = String(rawBrief || '').trim();
+    const seed = opts.seed !== undefined ? T.hashSeed(opts.seed) : T.hashSeed(text || 'composed');
+    const rng = T.mulberry32(seed);
+    const prog = parseNextGenSpatialProgram(text, seed);
+    const today = new Date().toISOString().slice(0, 10);
+    const r2 = n => Number(Number(n).toFixed(2));
+
+    const BIOME_PALETTES = {
+      coastal_cliff: { name: '海崖灯塔残道', ground: '#8c8a72', accent: '#627c7a', water: '#2a6f8a', artCol: '#7b786e', vfxCol: '#b8e8ff', glow: '#5ee8ff', enemies: ['海崖斥候', '潮汐弓手', '灯塔堕落守望'] },
+      desert_ruins: { name: '沙海绿洲古城', ground: '#c8a976', accent: '#b38954', water: '#3b9b96', artCol: '#c4a16e', vfxCol: '#ffe194', glow: '#ffbe4f', enemies: ['沙匪掠夺者', '遗迹弩手', '沙暴碑灵'] },
+      frozen_castle: { name: '冰封霜牙要塞', ground: '#8ea2b3', accent: '#667a8f', water: '#4c7e9e', artCol: '#697c8f', vfxCol: '#bfe6ff', glow: '#78d4ff', enemies: ['寒霜步兵', '冰矛射手', '霜牙堡主'] },
+      volcanic_caldera: { name: '黑曜熔岩山口', ground: '#4a4343', accent: '#693d35', water: '#d94d1a', artCol: '#383232', vfxCol: '#ff7a33', glow: '#ff551a', enemies: ['灰烬狂徒', '焰晶术士', '熔核巨像'] },
+      mist_marsh: { name: '沉雾幽沼古道', ground: '#596b56', accent: '#485c51', water: '#3f5e56', artCol: '#4c5749', vfxCol: '#9de0b5', glow: '#6ff0a8', enemies: ['沼泽潜行者', '毒孢猎手', '深沼树魔'] },
+      highland_valley: { name: '高地裂谷行道', ground: '#788f5e', accent: '#6e7657', water: '#48849b', artCol: '#6c685c', vfxCol: '#c9f0b8', glow: '#6fe6b5', enemies: ['峡谷游骑', '高地猎手', '古碑守卫'] },
+      deep_cavern: { name: '深渊晶矿回廊', ground: '#5d595b', accent: '#4a4654', water: '#2c334a', artCol: '#595369', vfxCol: '#c69bff', glow: '#a96eff', enemies: ['岩穴潜伏者', '晶簇射手', '地心魔像'] },
+      frontier_ridge: { name: '荒原高脊古迹', ground: '#858a6b', accent: '#6c725e', water: '#4f7f8e', artCol: '#736d62', vfxCol: '#e8d7a8', glow: '#ffd670', enemies: ['边境游匪', '荒原弓手', '高脊领主'] },
+    };
+    const pal = BIOME_PALETTES[prog.biome] || BIOME_PALETTES.frontier_ridge;
+    const shift = (rng() - 0.5) * 4;
+
+    const surfaces = [];
+    const splines = [];
+    const rooms = [];
+    const doors = [];
+    const windows = [];
+    const objects = [];
+    const enemies = [];
+    const routes = [];
+    const water = [];
+    const links = [];
+    const events = [];
+    const art = [];
+    const vfx = [];
+    const storyNodes = [];
+    const cutscenes = [];
+    const floors = [{ id: '1F', name: '1F 主地貌层', elevation: 0, height: 4.4 }];
+
+    if (prog.biome === 'coastal_cliff') {
+      // TERRACED COASTAL CLIFF: south ocean drop-off, stepped rocky headland, tidal chasm bridge, elevated lighthouse promontory
+      const cliffPoly = T.noisyPolygon([
+        [-10, -4], [22, -6 + shift * 0.3], [26, 12], [18, 22], [-8, 18],
+      ], { levels: 2, amplitude: 0.12, seed: seed + 13 });
+      const headlandPoly = T.noisyPolygon([
+        [34, -4 + shift * 0.2], [62, 0], [60, 22], [36, 20],
+      ], { levels: 2, amplitude: 0.13, seed: seed + 29 });
+      const bridgeMesh = {
+        vertices: [
+          [23.5, 1.35, 3.0], [29.5, 1.75, 3.0], [36.5, 1.65, 3.0],
+          [23.5, 1.35, 7.6], [29.5, 1.75, 7.6], [36.5, 1.65, 7.6],
+        ],
+        triangles: [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]],
+      };
+      const openNearX = (poly, xMin, xMax, zMin, zMax) => {
+        const ov = {};
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i], b = poly[(i + 1) % poly.length];
+          const mx = (a[0] + b[0]) * 0.5, mz = (a[1] + b[1]) * 0.5;
+          if (mx >= xMin && mx <= xMax && mz >= zMin && mz <= zMax) ov[String(i)] = { kind: 'open' };
+        }
+        return ov;
+      };
+      surfaces.push(
+        {
+          id: 'ts_west_cliff', name: '西侧海崖台地', kind: 'slope', walkable: true, solid: true, layer: 0, borderStyle: 'cliff',
+          edgeOverrides: openNearX(cliffPoly, 18, 28, -2, 14), maxSlopeDeg: 38, gridStep: 2.5,
+          points: cliffPoly,
+          elevationProfile: { baseY: 0.3, slopeX: 0.045, slopeZ: 0.02, originX: -6, originZ: 2, noiseAmp: 0.55, noiseFreq: 0.06, octaves: 3, seed: seed + 5, flatZones: [{ at: [-2, 6], radius: 5, blendRadius: 9, y: 0.3 }, { at: [22, 5.3], radius: 5.5, blendRadius: 9, y: 1.35 }] },
+          material: { color: pal.ground },
+        },
+        {
+          id: 'ts_tidal_bridge', name: '跨潮石拱桥', kind: 'bridge', walkable: true, solid: true, layer: 1, borderStyle: 'railing', maxSlopeDeg: 34,
+          mesh: bridgeMesh,
+          points: [[23.5, 3.0, 1.35], [36.5, 3.0, 1.65], [36.5, 7.6, 1.65], [23.5, 7.6, 1.35]],
+          material: { color: pal.accent },
+        },
+        {
+          id: 'ts_east_headland', name: '东岬灯塔高地', kind: 'ground', walkable: true, solid: true, layer: 0, borderStyle: 'cliff',
+          edgeOverrides: openNearX(headlandPoly, 32, 40, -2, 14), maxSlopeDeg: 38, gridStep: 2.5,
+          points: headlandPoly,
+          elevationProfile: { baseY: 1.7, slopeX: 0.05, slopeZ: 0.01, originX: 36, originZ: 6, noiseAmp: 0.65, noiseFreq: 0.06, octaves: 3, seed: seed + 17, flatZones: [{ at: [37, 5.3], radius: 5.5, blendRadius: 9, y: 1.65 }, { at: [52, 10], radius: 6, blendRadius: 10, y: 2.6 }] },
+          material: { color: pal.ground },
+        }
+      );
+      splines.push({ id: 'sp_coast_trail', name: '海崖栈道', kind: 'road', width: 3.4, points: [[-2, 6, 0.3], [11, 8, 0.9], [29.5, 5.3, 1.75], [44, 8, 2.1], [52, 10, 2.6]] });
+      water.push({ id: 'w_ocean', name: '南侧惊涛海湾', floorId: '1F', elevation: -2.4, color: pal.water, points: [[-18, -18], [72, -18], [72, 2], [-18, 2]] });
+      routes.push({ id: 'rt_main', name: '海崖推进线', kind: 'main', floorId: '1F', points: [[-2, 6, 0.3], [12, 8, 0.9], [29.5, 5.3, 1.75], [44, 8, 2.1], [51, 10, 2.6]] });
+      objects.push({ id: 'o_beacon_switch', name: '灯塔烽火开关', kind: 'interaction', floorId: '1F', surfaceId: 'ts_east_headland', solid: true, height: 1.5, baseHeight: 0, color: '#39b8a8', points: [[53.5, 9.3], [54.9, 9.3], [54.9, 10.7], [53.5, 10.7]] });
+      art.push(
+        { id: 'art_lighthouse_spire', name: '古海崖灯塔残柱', kind: 'altar', position: [55, 10, 2.6], groundSnap: true, collision: { solid: true, radius: 1.4, height: 4.5 }, material: { color: pal.artCol, emissive: pal.glow, emissiveIntensity: 0.7 }, components: [{ shape: 'cylinder', radius: 1.5, height: 4.2, offset: [0, 2.1, 0] }, { shape: 'glow_core', radius: 0.7, offset: [0, 4.6, 0] }], light: { type: 'point', color: pal.glow, intensity: 1.8, distance: 16, flicker: 0.12 } },
+        { id: 'art_cliff_rocks', name: '海崖风化岩群', kind: 'scatter', position: [8, 12, 1.0], count: 14, radius: 16, avoidRouteDist: 3.0, seed: seed + 41, collision: { solid: false }, material: { color: '#6b6a64' } }
+      );
+      vfx.push(
+        { id: 'vfx_sea_spray', name: '海风雾霭', kind: 'fog_patch', position: [29, 4, 0.8], radius: 16, count: 40, color: pal.vfxCol, size: 2.0, speed: 0.35, opacity: 0.28, loop: true, active: true },
+        { id: 'vfx_beacon_ring', name: '灯塔共鸣光环', kind: 'magic_circle', position: [55, 10, 2.75], radius: 3.8, count: 40, color: pal.glow, speed: 1.1, opacity: 0.85, loop: true, active: false }
+      );
+      if (prog.wantsCombat) {
+        enemies.push(
+          { id: 'e_coast_1', name: `${pal.enemies[0]} A`, surfaceId: 'ts_west_cliff', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'swarmer', archetype: 'swarmer', hp: 65, speed: 3.8, attackDamage: 10, attackRange: 1.9, center: [12, 10] },
+          { id: 'e_coast_2', name: `${pal.enemies[1]}`, surfaceId: 'ts_east_headland', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'ranged', archetype: 'ranged', hp: 75, speed: 2.8, attackDamage: 14, attackRange: 9.0, center: [44, 12] },
+          { id: 'e_coast_boss', name: `${pal.enemies[2]}`, surfaceId: 'ts_east_headland', floorId: '1F', tier: 'boss', branch: 'main', enemyType: 'boss', archetype: 'boss', hp: 210, speed: 3.0, attackDamage: 20, attackRange: 3.0, aoeRadius: 3.4, center: [49.5, 9.5] }
+        );
+      }
+      storyNodes.push(
+        { id: 'sn_cliff_start', step: 1, title: '踏上海崖台地', kind: 'intro', branch: 'main', description: '沿南侧绝壁远眺灯塔高地与跨潮石桥。', position: [-2, 6, 0.3], surfaceId: 'ts_west_cliff', triggerRadius: 4.5, prereqs: [], review: { status: 'pending', memo: '' } },
+        { id: 'sn_tidal_cross', step: 2, title: '强渡跨潮石桥', kind: 'explore', branch: 'main', description: '横跨海浪裂谷石桥进入东岬高地。', position: [29.5, 5.3, 1.75], surfaceId: 'ts_tidal_bridge', triggerRadius: 4.5, prereqs: ['sn_cliff_start'], review: { status: 'pending', memo: '' } },
+        { id: 'sn_beacon_finale', step: 3, title: '点亮东岬古灯塔', kind: 'boss', branch: 'main', description: '击败灯塔守望并点燃烽火装置。', position: [51, 10, 2.6], surfaceId: 'ts_east_headland', triggerRadius: 5.5, prereqs: ['sn_tidal_cross'], cutsceneId: 'cs_composed_climax', review: { status: 'pending', memo: '' } }
+      );
+      cutscenes.push({
+        id: 'cs_composed_climax', name: '古灯塔烽火重燃', duration: 4.5, skippable: true, once: true, returnControl: true,
+        tracks: [
+          { type: 'camera', keyframes: [{ t: 0, pos: [43, 3, 7.5], lookAt: [55, 10, 4.5], fov: 44 }, { t: 4.5, pos: [46, 17, 10], lookAt: [55, 10, 4.2], fov: 38, ease: 'easeInOut' }] },
+          { type: 'vfx', targetId: 'vfx_beacon_ring', t: 0.4, endT: 4.5, action: 'start' },
+          { type: 'subtitle', t: 0.4, endT: 4.2, speaker: '灯塔回响', text: '潮汐迷雾散去，东岬古灯塔重新照亮了海岸航道。' },
+        ],
+      });
+      events.push({ id: 'ev_beacon_act', name: '点燃灯塔触发演出', triggerType: 'interact', from: ['o_beacon_switch'], actions: [{ type: 'set_vfx', targetId: 'vfx_beacon_ring', active: true }, { type: 'play_cutscene', cutsceneId: 'cs_composed_climax' }] });
+    } else if (prog.biome === 'desert_ruins') {
+      // RADIAL OASIS & DESERT RUINED CITY: undulating sand dunes -> central ruined sandstone bazaar hub -> flanking ruined alleys + buried vault room
+      const dunePoly = T.noisyPolygon([
+        [-16, -14], [48, -16 + shift * 0.3], [52, 24], [18, 28], [-14, 22],
+      ], { levels: 2, amplitude: 0.14, seed: seed + 31 });
+      surfaces.push({
+        id: 'ts_desert_dunes', name: '沙海起伏遗迹地表', kind: 'ground', walkable: true, solid: true, layer: 0, borderStyle: 'cliff', maxSlopeDeg: 38, gridStep: 2.5,
+        points: dunePoly,
+        elevationProfile: { baseY: 0.2, slopeX: 0.015, slopeZ: 0.01, originX: 0, originZ: 0, noiseAmp: 0.8, noiseFreq: 0.055, octaves: 3, seed: seed + 19, flatZones: [{ at: [-8, 4], radius: 5, blendRadius: 9, y: 0.4 }, { at: [14, 4], radius: 11, blendRadius: 15, y: 0 }, { at: [36, 4], radius: 9, blendRadius: 13, y: 0 }] },
+        material: { color: pal.ground },
+      });
+      splines.push({ id: 'sp_caravan_road', name: '商队沙道', kind: 'road', width: 3.8, points: [[-8, 4, 0.4], [4, 4, 0], [14, 1.5, 0], [26, 4, 0], [36, 4, 0]] });
+      // Ruined sandstone vault room embedded into east plaza (hybrid terrain + architecture)
+      rooms.push({
+        id: 'r_oasis_vault', name: '砂岩古城密殿', floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered', wallHeight: 4.2, ceilingHeight: 4.0,
+        color: '#d9c095', points: [[30, -3], [44, -3], [44, 11], [30, 11]],
+      });
+      doors.push({ id: 'd_vault_gate', name: '古城石门', floorId: '1F', width: 2.8, height: 3.0, initial: 'open', points: [[30, 2.6], [30, 5.4]] });
+      // Freestanding ruined sandstone walls on terrain forming radial alleys & sightline cover!
+      objects.push(
+        { id: 'o_ruin_wall_n', name: '北侧断壁', kind: 'wall', floorId: '1F', surfaceId: 'ts_desert_dunes', solid: true, height: 2.8, baseHeight: 0, wallType: 'wall', color: pal.artCol, points: [[10, 9.5], [19, 9.5], [19, 10.3], [10, 10.3]] },
+        { id: 'o_ruin_wall_s', name: '南侧残垣', kind: 'wall', floorId: '1F', surfaceId: 'ts_desert_dunes', solid: true, height: 2.8, baseHeight: 0, wallType: 'wall', color: pal.artCol, points: [[10, -2.3], [19, -2.3], [19, -1.5], [10, -1.5]] },
+        { id: 'o_vault_roof', name: '砂岩密殿屋顶', kind: 'roof', floorId: '1F', solid: false, walkable: false, baseHeight: 4.0, height: 0.4, color: '#9e825a', points: [[30, -3], [44, -3], [44, 11], [30, 11]] },
+        { id: 'o_oasis_obelisk_zone', name: '古城密殿触发区', kind: 'trigger-zone', floorId: '1F', solid: false, height: 0.1, baseHeight: 0, points: [[32, 0], [41, 0], [41, 8], [32, 8]] }
+      );
+      water.push({ id: 'w_oasis_pool', name: '绿洲泉池', floorId: '1F', elevation: -0.35, color: pal.water, points: [[11, 13], [19, 12], [20, 19], [12, 20]] });
+      routes.push(
+        { id: 'rt_main', name: '沙城中轴主线', kind: 'main', floorId: '1F', points: [[-8, 4, 0.4], [14, 1.5, 0], [26, 4, 0], [37, 4, 0]] },
+        { id: 'rt_oasis_flank', name: '北侧绿洲迂回线', kind: 'optional', floorId: '1F', points: [[4, 4, 0], [6, 14, 0.3], [22, 14, 0.2], [27, 4, 0]] }
+      );
+      art.push(
+        { id: 'art_obelisk', name: '太阳神石碑', kind: 'altar', position: [14, 4, 0], groundSnap: true, collision: { solid: true, radius: 1.1, height: 4.0 }, material: { color: pal.artCol, emissive: pal.glow, emissiveIntensity: 0.6 }, components: [{ shape: 'box', size: [1.3, 4.2, 1.3], offset: [0, 2.1, 0] }, { shape: 'crystal_spire', radius: 0.45, height: 1.4, offset: [0, 4.6, 0] }], light: { type: 'point', color: pal.glow, intensity: 1.5, distance: 12 } },
+        { id: 'art_dune_ruins', name: '风蚀柱础散布', kind: 'scatter', position: [14, 4, 0], count: 14, radius: 22, avoidRouteDist: 3.4, seed: seed + 53, collision: { solid: false }, material: { color: pal.artCol } }
+      );
+      vfx.push(
+        { id: 'vfx_sand_embers', name: '扬沙金尘', kind: 'embers', position: [14, 4, 1.2], radius: 18, count: 80, color: pal.vfxCol, size: 0.16, speed: 0.65, opacity: 0.72, loop: true, active: true },
+        { id: 'vfx_vault_seal', name: '密殿烈日符阵', kind: 'magic_circle', position: [37, 4, 0.08], radius: 4.0, count: 44, color: pal.glow, speed: 1.2, opacity: 0.85, loop: true, active: false }
+      );
+      if (prog.wantsCombat) {
+        enemies.push(
+          { id: 'e_des_1', name: `${pal.enemies[0]} A`, surfaceId: 'ts_desert_dunes', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'swarmer', archetype: 'swarmer', hp: 65, speed: 4.0, attackDamage: 10, attackRange: 1.9, center: [12, 6.5] },
+          { id: 'e_des_2', name: `${pal.enemies[1]}`, surfaceId: 'ts_desert_dunes', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'ranged', archetype: 'ranged', hp: 75, speed: 2.8, attackDamage: 14, attackRange: 9.0, center: [22, 1.5] },
+          { id: 'e_des_boss', name: `${pal.enemies[2]}`, roomId: 'r_oasis_vault', floorId: '1F', tier: 'boss', branch: 'main', enemyType: 'boss', archetype: 'boss', hp: 220, speed: 3.0, attackDamage: 22, attackRange: 3.1, aoeRadius: 3.5, center: [39, 4] }
+        );
+      }
+      storyNodes.push(
+        { id: 'sn_dune_entry', step: 1, title: '步入沙海古城', kind: 'intro', branch: 'main', description: '沿商队沙道望见中央太阳石碑与两侧残垣。', position: [-8, 4, 0.4], surfaceId: 'ts_desert_dunes', triggerRadius: 4.5, prereqs: [], review: { status: 'pending', memo: '' } },
+        { id: 'sn_plaza_hub', step: 2, title: '穿越石碑广场', kind: 'combat', branch: 'main', description: '可正面迎敌或从北侧绿洲迂回绕后。', position: [14, 1.5, 0], surfaceId: 'ts_desert_dunes', triggerRadius: 6.0, prereqs: ['sn_dune_entry'], review: { status: 'pending', memo: '' } },
+        { id: 'sn_vault_boss', step: 3, title: '深入砂岩密殿', kind: 'boss', branch: 'main', description: '踏入有顶密殿触发烈日符阵演出并击败沙暴碑灵。', position: [37, 4, 0], roomId: 'r_oasis_vault', triggerRadius: 5.5, prereqs: ['sn_plaza_hub'], cutsceneId: 'cs_composed_climax', review: { status: 'pending', memo: '' } }
+      );
+      cutscenes.push({
+        id: 'cs_composed_climax', name: '砂岩密殿烈日苏醒', duration: 4.6, skippable: true, once: true, returnControl: true,
+        tracks: [
+          { type: 'camera', keyframes: [{ t: 0, pos: [31, 4, 4.5], lookAt: [39, 4, 1.8], fov: 44 }, { t: 4.6, pos: [34, 9, 5.5], lookAt: [38, 4, 1.6], fov: 38, ease: 'easeInOut' }] },
+          { type: 'vfx', targetId: 'vfx_vault_seal', t: 0.3, endT: 4.6, action: 'start' },
+          { type: 'subtitle', t: 0.3, endT: 4.2, speaker: '碑灵低语', text: '“沙海埋葬了王朝，但烈日契约仍在此殿回响。”' },
+        ],
+      });
+      events.push({ id: 'ev_vault_cs', name: '进入砂岩密殿触发演出', triggerType: 'enter_zone', from: ['o_oasis_obelisk_zone'], actions: [{ type: 'set_vfx', targetId: 'vfx_vault_seal', active: true }, { type: 'play_cutscene', cutsceneId: 'cs_composed_climax' }] });
+    } else if (prog.biome === 'frozen_castle') {
+      // MULTI-TIER FROZEN CASTLE / FORTRESS: glacial approach valley -> ice bridge over chasm -> fortified outer bailey (wall + gatehouse) -> elevated inner keep hall!
+      floors.push({ id: '2F', name: '2F 内堡高台', elevation: 2.0, height: 4.6 });
+      const glacierPoly = T.noisyPolygon([[-16, -10], [8, -12], [10, 14], [-14, 12]], { levels: 2, amplitude: 0.12, seed: seed + 7 });
+      const iceBridge = {
+        vertices: [[7.0, 0.2, -1.6], [14.0, 0.45, -1.6], [21.5, 0.0, -1.6], [7.0, 0.2, 4.4], [14.0, 0.45, 4.4], [21.5, 0.0, 4.4]],
+        triangles: [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]],
+      };
+      const glacierOv = {};
+      for (let i = 0; i < glacierPoly.length; i++) {
+        const a = glacierPoly[i], b = glacierPoly[(i + 1) % glacierPoly.length];
+        const mx = (a[0] + b[0]) * 0.5, mz = (a[1] + b[1]) * 0.5;
+        if (mx >= 5 && mz >= -6 && mz <= 8) glacierOv[String(i)] = { kind: 'open' };
+      }
+      surfaces.push(
+        {
+          id: 'ts_glacial_approach', name: '霜牙冰原引道', kind: 'slope', walkable: true, solid: true, layer: 0, borderStyle: 'cliff', edgeOverrides: glacierOv, maxSlopeDeg: 38, gridStep: 2.5,
+          points: glacierPoly,
+          elevationProfile: { baseY: -0.6, slopeX: 0.035, slopeZ: 0.005, originX: -12, originZ: 1, noiseAmp: 0.45, noiseFreq: 0.06, octaves: 3, seed: seed + 11, flatZones: [{ at: [-10, 1.4], radius: 4.5, blendRadius: 8, y: -0.6 }, { at: [7.5, 1.4], radius: 5.5, blendRadius: 9, y: 0.2 }] },
+          material: { color: pal.ground },
+        },
+        {
+          id: 'ts_ice_causeway', name: '冰裂悬桥', kind: 'bridge', walkable: true, solid: true, layer: 1, borderStyle: 'railing', maxSlopeDeg: 32,
+          mesh: iceBridge,
+          points: [[7.0, -1.6, 0.2], [21.5, -1.6, 0.0], [21.5, 4.4, 0.0], [7.0, 4.4, 0.2]],
+          material: { color: '#9cc0d6' },
+        },
+        {
+          id: 'ts_bailey_ramp', name: '内堡石阶坡道', kind: 'slope', walkable: true, solid: true, layer: 0, borderStyle: 'railing',
+          edgeOverrides: { '1': { kind: 'open' }, '3': { kind: 'open' } }, maxSlopeDeg: 36,
+          points: [[33, -0.5, 0], [41, -0.5, 2.0], [41, 3.5, 2.0], [33, 3.5, 0]],
+          material: { color: '#7b8c9e' },
+        }
+      );
+      rooms.push(
+        { id: 'r_outer_bailey', name: '冰封外堡校场', floorId: '1F', status: 'planned', spaceType: 'outdoor', roofCoverage: 'open', wallHeight: 2.6, edgeOverrides: [{ edgeIndex: 3, type: 'open' }, { edgeIndex: 1, type: 'open' }], color: '#a8bac9', points: [[20, -8], [34, -8], [34, 11], [20, 11]] },
+        { id: 'r_inner_keep', name: '霜牙主堡王座厅', floorId: '2F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered', wallHeight: 4.6, ceilingHeight: 4.4, color: '#8fa4b8', points: [[40, -6], [56, -6], [56, 9], [40, 9]] }
+      );
+      doors.push({ id: 'd_keep_gate', name: '王座厅冰铁门', floorId: '2F', width: 2.8, height: 3.2, initial: 'closed', points: [[40, 0.1], [40, 2.9]] });
+      objects.push(
+        { id: 'o_bailey_winch', name: '校场吊闸绞盘', kind: 'interaction', floorId: '1F', solid: true, height: 1.4, baseHeight: 0, color: '#5ce0ff', points: [[26.5, 7.0], [27.9, 7.0], [27.9, 8.4], [26.5, 8.4]] },
+        { id: 'o_keep_roof', name: '主堡穹顶', kind: 'roof', floorId: '2F', solid: false, walkable: false, baseHeight: 4.4, height: 0.45, color: '#53687d', points: [[40, -6], [56, -6], [56, 9], [40, 9]] },
+        { id: 'o_keep_zone', name: '王座厅演出触发区', kind: 'trigger-zone', floorId: '2F', solid: false, height: 0.1, baseHeight: 0, points: [[42, -3], [53, -3], [53, 6], [42, 6]] }
+      );
+      links.push({ id: 'lk_keep_winch', name: '开启主堡冰铁门', from: ['o_bailey_winch'], to: [{ id: 'd_keep_gate', state: 'open' }], triggerType: 'interact', actions: [{ type: 'show_message', text: '外堡绞盘转动，上方王座厅冰铁门已开启！' }] });
+      water.push({ id: 'w_frozen_chasm', name: '冰裂深涧', floorId: '1F', elevation: -3.2, color: pal.water, points: [[8, -14], [21, -14], [21, 16], [8, 16]] });
+      splines.push({ id: 'sp_castle_road', name: '冰堡御道', kind: 'road', width: 3.4, points: [[-10, 1.4, -0.6], [14, 1.4, 0.45], [27, 1.4, 0], [37, 1.5, 1.0], [48, 1.5, 2.0]] });
+      routes.push({ id: 'rt_main', name: '攻克霜牙堡主线', kind: 'main', floorId: '1F', points: [[-10, 1.4, -0.6], [14, 1.4, 0.45], [27, 1.4, 0], [37, 1.5, 1.0], [48, 1.5, 2.0]] });
+      art.push(
+        { id: 'art_frost_throne', name: '冰封王座晶柱', kind: 'crystal', position: [52, 1.5, 2.0], groundSnap: true, collision: { solid: true, radius: 1.3, height: 3.6 }, material: { color: '#9cd8ff', emissive: pal.glow, emissiveIntensity: 0.75 }, light: { type: 'point', color: pal.glow, intensity: 1.6, distance: 14 } },
+        { id: 'art_ice_spires', name: '冰川尖岩散布', kind: 'scatter', position: [-4, 1, -0.2], count: 12, radius: 14, avoidRouteDist: 3.2, seed: seed + 61, collision: { solid: false }, material: { color: '#7a95ad' } }
+      );
+      vfx.push(
+        { id: 'vfx_snowfall', name: '风雪微粒', kind: 'embers', position: [22, 1, 2.5], radius: 22, count: 95, color: '#e6f6ff', size: 0.17, speed: 0.7, opacity: 0.75, loop: true, active: true },
+        { id: 'vfx_frost_aura', name: '王座寒霜符阵', kind: 'magic_circle', position: [49, 1.5, 2.08], radius: 4.2, count: 44, color: pal.glow, speed: 1.0, opacity: 0.85, loop: true, active: false }
+      );
+      if (prog.wantsCombat) {
+        enemies.push(
+          { id: 'e_ice_1', name: `${pal.enemies[0]} A`, roomId: 'r_outer_bailey', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'melee', archetype: 'melee', hp: 75, speed: 3.4, attackDamage: 12, attackRange: 2.0, center: [25, -2] },
+          { id: 'e_ice_2', name: `${pal.enemies[1]}`, roomId: 'r_outer_bailey', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'ranged', archetype: 'ranged', hp: 70, speed: 2.8, attackDamage: 14, attackRange: 9.0, center: [31, 6] },
+          { id: 'e_ice_boss', name: `${pal.enemies[2]}`, roomId: 'r_inner_keep', floorId: '2F', tier: 'boss', branch: 'main', enemyType: 'boss', archetype: 'boss', hp: 240, speed: 3.0, attackDamage: 24, attackRange: 3.2, aoeRadius: 3.8, center: [50, 1.5] }
+        );
+      }
+      storyNodes.push(
+        { id: 'sn_ice_entry', step: 1, title: '穿越霜牙冰原', kind: 'intro', branch: 'main', description: '沿冰原引道跨越冰裂悬桥逼近外堡。', position: [-10, 1.4, -0.6], surfaceId: 'ts_glacial_approach', triggerRadius: 4.5, prereqs: [], review: { status: 'pending', memo: '' } },
+        { id: 'sn_bailey_winch', step: 2, title: '拉动外堡吊闸绞盘', kind: 'interact', branch: 'main', description: '清理校场守军并与北侧绞盘交互，开启上方王座厅冰铁门。', position: [27, 5.5, 0], roomId: 'r_outer_bailey', triggerRadius: 5.5, prereqs: ['sn_ice_entry'], review: { status: 'pending', memo: '' } },
+        { id: 'sn_keep_boss', step: 3, title: '登阶决战霜牙堡主', kind: 'boss', branch: 'main', description: '沿石阶登上 2F 王座厅触发演出并击败霜牙堡主。', position: [48, 1.5, 2.0], roomId: 'r_inner_keep', triggerRadius: 5.5, prereqs: ['sn_bailey_winch'], cutsceneId: 'cs_composed_climax', review: { status: 'pending', memo: '' } }
+      );
+      cutscenes.push({
+        id: 'cs_composed_climax', name: '霜牙王座寒冰苏醒', duration: 4.8, skippable: true, once: true, returnControl: true,
+        tracks: [
+          { type: 'camera', keyframes: [{ t: 0, pos: [41, 1.5, 6.2], lookAt: [51, 1.5, 3.8], fov: 44 }, { t: 4.8, pos: [44, 7, 7.2], lookAt: [50, 1.5, 3.6], fov: 38, ease: 'easeInOut' }] },
+          { type: 'vfx', targetId: 'vfx_frost_aura', t: 0.4, endT: 4.8, action: 'start' },
+          { type: 'subtitle', t: 0.4, endT: 4.4, speaker: '霜牙堡主', text: '“跨越冰裂悬桥的人很多，但无人能走出这片永冻王座。”' },
+        ],
+      });
+      events.push({ id: 'ev_keep_cs', name: '踏入王座厅触发演出', triggerType: 'enter_zone', from: ['o_keep_zone'], actions: [{ type: 'set_vfx', targetId: 'vfx_frost_aura', active: true }, { type: 'play_cutscene', cutsceneId: 'cs_composed_climax' }] });
+    } else {
+      // GENERAL COMPOSITIONAL FRONTIER (volcanic caldera, mist marsh, highland valley, deep cavern, or custom biome!)
+      const hull = T.noisyPolygon([[-12, -14], [48, -12 + shift * 0.3], [52, 22], [18, 26], [-10, 18]], { levels: 2, amplitude: 0.15, seed: seed + 43 });
+      surfaces.push({
+        id: 'ts_main_landform', name: `${pal.name}主地貌`, kind: prog.biome === 'deep_cavern' ? 'cave_floor' : 'ground', walkable: true, solid: true, layer: 0,
+        borderStyle: prog.biome === 'deep_cavern' ? 'cave_wall' : 'cliff', maxSlopeDeg: 40, gridStep: 2.5,
+        points: hull,
+        elevationProfile: { baseY: 0.2, slopeX: 0.04, slopeZ: 0.015, originX: -6, originZ: 2, noiseAmp: 0.9, noiseFreq: 0.055, octaves: 3, seed: seed + 23, flatZones: [{ at: [-4, 4], radius: 5, blendRadius: 9, y: 0.2 }, { at: [20, 8], radius: 7, blendRadius: 11, y: 1.2 }, { at: [40, 12], radius: 7, blendRadius: 11, y: 2.2 }] },
+        material: { color: pal.ground },
+      });
+      splines.push({ id: 'sp_main_path', name: '探索主道', kind: 'road', width: 3.6, points: [[-4, 4, 0.2], [10, 6, 0.7], [20, 8, 1.2], [32, 10, 1.7], [40, 12, 2.2]] });
+      routes.push({ id: 'rt_main', name: `${pal.name}主线`, kind: 'main', floorId: '1F', points: [[-4, 4, 0.2], [20, 8, 1.2], [38, 12, 2.2]] });
+      art.push(
+        { id: 'art_landmark', name: `${pal.name}核心地标`, kind: 'altar', position: [42, 12, 2.2], groundSnap: true, collision: { solid: true, radius: 1.3, height: 3.2 }, material: { color: pal.artCol, emissive: pal.glow, emissiveIntensity: 0.65 }, light: { type: 'point', color: pal.glow, intensity: 1.5, distance: 13 } },
+        { id: 'art_env_scatter', name: '地貌散布物件', kind: 'scatter', position: [18, 6, 1.0], count: 16, radius: 22, avoidRouteDist: 3.2, seed: seed + 79, collision: { solid: false }, material: { color: pal.artCol } }
+      );
+      vfx.push({ id: 'vfx_env_atm', name: '环境氛围粒子', kind: 'embers', position: [20, 8, 1.8], radius: 18, count: 80, color: pal.vfxCol, size: 0.18, speed: 0.55, opacity: 0.72, loop: true, active: true });
+      if (prog.wantsCombat) {
+        enemies.push(
+          { id: 'e_gen_1', name: `${pal.enemies[0]}`, surfaceId: 'ts_main_landform', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'swarmer', archetype: 'swarmer', hp: 65, speed: 3.9, attackDamage: 10, attackRange: 1.9, center: [18, 10] },
+          { id: 'e_gen_2', name: `${pal.enemies[1]}`, surfaceId: 'ts_main_landform', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'ranged', archetype: 'ranged', hp: 75, speed: 2.8, attackDamage: 14, attackRange: 9.0, center: [24, 6] },
+          { id: 'e_gen_boss', name: `${pal.enemies[2]}`, surfaceId: 'ts_main_landform', floorId: '1F', tier: 'boss', branch: 'main', enemyType: 'boss', archetype: 'boss', hp: 210, speed: 3.0, attackDamage: 20, attackRange: 3.1, aoeRadius: 3.4, center: [38, 13.5] }
+        );
+      }
+      storyNodes.push(
+        { id: 'sn_gen_1', step: 1, title: `踏入${pal.name}`, kind: 'intro', branch: 'main', description: '沿自然地势观察远景地标与前行路径。', position: [-4, 4, 0.2], surfaceId: 'ts_main_landform', triggerRadius: 4.5, prereqs: [], review: { status: 'pending', memo: '' } },
+        { id: 'sn_gen_2', step: 2, title: '中段遭遇区', kind: 'combat', branch: 'main', description: '应对近远搭配敌群。', position: [20, 8, 1.2], surfaceId: 'ts_main_landform', triggerRadius: 6.0, prereqs: ['sn_gen_1'], review: { status: 'pending', memo: '' } },
+        { id: 'sn_gen_3', step: 3, title: '抵达核心地标', kind: 'boss', branch: 'main', description: '抵达高处地标完成最终决战。', position: [38, 12, 2.2], surfaceId: 'ts_main_landform', triggerRadius: 5.5, prereqs: ['sn_gen_2'], review: { status: 'pending', memo: '' } }
+      );
+    }
+
+    if (prog.isLinear) {
+      for (let i = routes.length - 1; i >= 0; i--) if (routes[i].kind !== 'main') routes.splice(i, 1);
+      for (const node of storyNodes) node.linearLock = true;
+    }
+    const draft = {
+      schemaVersion: 1,
+      meta: {
+        title: text.slice(0, 34) || `${pal.name} · 组合式三维原型`,
+        subtitle: `种子 ${seed} · ${prog.biome} / ${prog.topology}`,
+        units: 'm',
+        bounds: { minX: -20, maxX: 70, minZ: -20, maxZ: 34 },
+        provenance: {
+          kind: 'design',
+          label: 'LevelWorkbench Compositional 2.0',
+          source: 'spatial-program-composer',
+          biome: prog.biome,
+          topology: prog.topology,
+          seed,
+          generatedAt: today,
+          ...(prog.offlineLimitations.length ? { partialOfflineDraft: true, offlineLimitations: prog.offlineLimitations } : {}),
+        },
+        player: { radius: 0.35, height: 1.8, walkSpeed: 4.6, sprintSpeed: 6.8, rollDistance: 3.4, rollDuration: 0.28, interactionRange: 2.4 },
+        camera: { defaultPlayMode: prog.defaultCam, isometric: { pitchDeg: 52, yawDeg: 42, distance: 19, projection: 'perspective', fov: 38, followSmooth: 9, occlusionFade: true, roofCutaway: true } },
+        combat: { enabled: prog.wantsCombat, playerMaxHp: 120, attackDamage: 36, attackRange: 3.0, attackArcDeg: 120, attackCooldown: 0.4, dodgeDistance: 3.5, dodgeDuration: 0.28, dodgeCooldown: 0.85, dodgeInvulnSec: 0.24 },
+        designIntent: G.normalizeDesignIntent ? G.normalizeDesignIntent({ genre: prog.defaultCam === 'isometric_arpg' ? 'isometric-arpg' : 'narrative-exploration', topology: prog.topology }, text) : undefined,
+        designNotes: [
+          `按需求解析空间纲领：地貌 ${prog.biome} · 拓扑 ${prog.topology} · 种子 ${seed}。`,
+          ...(prog.offlineLimitations.length ? prog.offlineLimitations.map(x => `⚠ 离线生成边界提示：${x}`) : []),
+        ],
+      },
+      floors, rooms, terrain: { surfaces, splines }, doors, windows, objects, enemies, routes, stairs: [], water, links, events, art, vfx, storyNodes, cutscenes,
+    };
+
+    T.regroundEntitiesOnTerrain(draft);
+    G.ensureBoundsCover(draft);
+    const validation = V.validate(draft);
+    const eventErrors = G.validateTriggerRules ? G.validateTriggerRules(draft) : [];
+    return {
+      data: draft,
+      fixes: [],
+      validation,
+      eventErrors,
+      archetype: `composed:${prog.biome}:${prog.topology}`,
+      spatialProgram: prog,
+      offlineLimitations: prog.offlineLimitations,
+      seed,
+    };
+  }
+
   function buildOfflineDraftFromBrief(rawBrief, opts = {}) {
     const archetype = detectNextGenArchetype(rawBrief, opts);
+    if (archetype === 'composed') return composeProceduralLevelFromBrief(rawBrief, opts);
     if (archetype) return buildNaturalTerrainArchetype(archetype, rawBrief, opts);
     const { G, V } = getDeps();
     const intent = parseBrief(rawBrief);
@@ -12974,7 +13437,9 @@
   'use strict';
 
   const SURFACE_KINDS = ['ground', 'slope', 'bridge', 'cave_floor', 'cave_ceiling', 'cliff', 'riverbed', 'overhang', 'platform', 'road', 'water_bank'];
-  const BORDER_STYLES = ['open', 'cliff', 'wall', 'railing', 'cave_wall'];
+  const BORDER_STYLES = ['open', 'cliff', 'wall', 'railing', 'cave_wall', 'hedge', 'drop', 'cliff_drop'];
+  const SOLID_BORDER_STYLES = new Set(['wall', 'cave_wall', 'railing', 'cliff', 'hedge']);
+  const DROP_BORDER_STYLES = new Set(['drop', 'cliff_drop']);
   const DEFAULT_SURFACE_COLORS = {
     ground: '#7e9368',
     slope: '#8d966c',
@@ -13369,11 +13834,52 @@
         vertices = pts.map(p => [Number(p[0]), Number.isFinite(p[2]) ? Number(p[2]) : baseElev, Number(p[1])]);
         triangles = triangulatePolygon2D(pts);
       }
+      let signedArea = 0;
       for (let i = 0; i < pts.length; i++) {
         const a = pts[i], b = pts[(i + 1) % pts.length];
+        signedArea += a[0] * b[1] - b[0] * a[1];
+      }
+      const isCCW = signedArea >= 0;
+      // For bridge decks without explicit edgeOverrides, keep railings on the two long sides and open on the entry/exit ends
+      const edgeLens = pts.map((a, i) => {
+        const b = pts[(i + 1) % pts.length];
+        return Math.hypot(b[0] - a[0], b[1] - a[1]);
+      });
+      const maxEdgeLen = edgeLens.length ? Math.max(...edgeLens) : 0;
+      const rawOv = surface.edgeOverrides || null;
+      const getEdgeOv = idx => {
+        if (!rawOv) return null;
+        if (Array.isArray(rawOv)) return rawOv.find(o => o && Number(o.edgeIndex ?? o.edge ?? o.index) === idx) || rawOv[idx] || null;
+        return rawOv[idx] || rawOv[String(idx)] || null;
+      };
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        const dx = b[0] - a[0], dz = b[1] - a[1];
+        const len = Math.hypot(dx, dz) || 1;
+        // Outward normal: right-hand normal for CCW polygon, left-hand for CW
+        const outNormal = isCCW ? [dz / len, -dx / len] : [-dz / len, dx / len];
         const yA = Number.isFinite(a[2]) ? a[2] : (surface.elevationProfile ? evalElevationProfile(a[0], a[1], surface.elevationProfile, splines) : (Number(surface.elevation) || 0));
         const yB = Number.isFinite(b[2]) ? b[2] : (surface.elevationProfile ? evalElevationProfile(b[0], b[1], surface.elevationProfile, splines) : (Number(surface.elevation) || 0));
-        boundaryEdges.push({ a: [a[0], a[1]], b: [b[0], b[1]], yA, yB, edgeIndex: i });
+        const ov = getEdgeOv(i);
+        let style = borderStyle;
+        if (ov && typeof ov === 'object' && BORDER_STYLES.includes(ov.kind || ov.style)) {
+          style = ov.kind || ov.style;
+        } else if (typeof ov === 'string' && BORDER_STYLES.includes(ov)) {
+          style = ov;
+        } else if (kind === 'bridge' && borderStyle === 'railing' && pts.length === 4 && maxEdgeLen > 0.5 && edgeLens[i] < maxEdgeLen * 0.72) {
+          style = 'open';
+        }
+        const dropAllowed = Boolean((ov && ov.dropAllowed) || DROP_BORDER_STYLES.has(style));
+        boundaryEdges.push({
+          a: [a[0], a[1]],
+          b: [b[0], b[1]],
+          yA, yB,
+          edgeIndex: i,
+          outNormal,
+          style,
+          dropAllowed,
+          height: Number.isFinite(ov?.height) ? ov.height : null,
+        });
       }
     }
 
@@ -13382,17 +13888,52 @@
       const edgeCount = new Map();
       const keyOf = (u, v) => (u < v ? `${u}:${v}` : `${v}:${u}`);
       for (const [i, j, k] of triangles) {
-        for (const [u, v] of [[i, j], [j, k], [k, i]]) {
+        for (const [u, v, opp] of [[i, j, k], [j, k, i], [k, i, j]]) {
           const key = keyOf(u, v);
           const cur = edgeCount.get(key);
           if (cur) cur.count += 1;
-          else edgeCount.set(key, { u, v, count: 1 });
+          else edgeCount.set(key, { u, v, opp, count: 1 });
         }
       }
+      // Compute bounding span for bridge end-cap detection on mesh bridges
+      let mMinX = Infinity, mMaxX = -Infinity, mMinZ = Infinity, mMaxZ = -Infinity;
+      for (const v of vertices) {
+        if (v[0] < mMinX) mMinX = v[0]; if (v[0] > mMaxX) mMaxX = v[0];
+        if (v[2] < mMinZ) mMinZ = v[2]; if (v[2] > mMaxZ) mMaxZ = v[2];
+      }
+      const bridgeLongX = (mMaxX - mMinX) >= (mMaxZ - mMinZ);
+      let mEdgeIdx = 0;
       for (const e of edgeCount.values()) {
         if (e.count === 1) {
-          const va = vertices[e.u], vb = vertices[e.v];
-          boundaryEdges.push({ a: [va[0], va[2]], b: [vb[0], vb[2]], yA: va[1], yB: vb[1] });
+          const va = vertices[e.u], vb = vertices[e.v], vOpp = vertices[e.opp];
+          const dx = vb[0] - va[0], dz = vb[2] - va[2];
+          const len = Math.hypot(dx, dz) || 1;
+          let ox = dz / len, oz = -dx / len;
+          if (vOpp) {
+            const mx = (va[0] + vb[0]) * 0.5, mz = (va[2] + vb[2]) * 0.5;
+            if ((vOpp[0] - mx) * ox + (vOpp[2] - mz) * oz > 0) { ox = -ox; oz = -oz; }
+          }
+          // On a bridge mesh without per-edge overrides, keep railings on the two long sides and open on the entry/exit ends
+          let style = borderStyle;
+          if (kind === 'bridge' && borderStyle === 'railing') {
+            const isEndCap = bridgeLongX ? (Math.abs(ox) > 0.72) : (Math.abs(oz) > 0.72);
+            if (isEndCap) style = 'open';
+          }
+          const raw = surface.edgeOverrides;
+          const ov = Array.isArray(raw) ? raw.find((v, i) => (v?.edgeIndex ?? i) === mEdgeIdx) : raw?.[mEdgeIdx];
+          const specified = typeof ov === 'string' ? ov : ov?.kind || ov?.style;
+          if (BORDER_STYLES.includes(specified)) style = specified;
+          boundaryEdges.push({
+            height: Number.isFinite(ov?.height) ? ov.height : null,
+            a: [va[0], va[2]],
+            b: [vb[0], vb[2]],
+            yA: va[1],
+            yB: vb[1],
+            edgeIndex: mEdgeIdx++,
+            outNormal: [ox, oz],
+            style,
+            dropAllowed: DROP_BORDER_STYLES.has(style),
+          });
         }
       }
     }
@@ -13437,6 +13978,7 @@
       solid,
       layer,
       borderStyle,
+      edgeOverrides: surface.edgeOverrides || null,
       maxSlopeDeg,
       color,
       opacity,
@@ -13457,7 +13999,14 @@
     if (!terrain || typeof terrain !== 'object' || !Array.isArray(terrain.surfaces) || !terrain.surfaces.length) {
       return { surfaces: [], splines: [], triCount: 0 };
     }
-    const sig = JSON.stringify({ s: terrain.surfaces.length, sp: (terrain.splines || []).length, h: terrain.surfaces.map(x => [x.id, x.points?.length, x.elevation, x.heightfield?.heights?.length, x.mesh?.vertices?.length, x.borderStyle, x.walkable]) });
+    const sig = JSON.stringify({
+      s: terrain.surfaces.map(x => [
+        x?.id, x?.kind, x?.points, x?.elevation, x?.elevationProfile,
+        x?.heightfield, x?.mesh, x?.gridStep, x?.material, x?.color, x?.opacity,
+        x?.borderStyle, x?.edgeOverrides, x?.walkable, x?.solid, x?.layer, x?.maxSlopeDeg,
+      ]),
+      sp: (terrain.splines || []).map(sp => [sp?.id, sp?.kind, sp?.width, sp?.depth, sp?.points]),
+    });
     const cached = !force && compileCache.get(terrain);
     if (cached && cached.sig === sig) return cached.compiled;
     const splines = (terrain.splines || []).map(sp => ({ ...sp, _sampled: Array.isArray(sp.points) && sp.points.length >= 2 ? sampleCatmullRom(sp.points, 6, Boolean(sp.closed)) : [] }));
@@ -13484,6 +14033,28 @@
     return l1 * a[1] + l2 * b[1] + l3 * c[1];
   }
 
+  // Return all walkable terrain height layers at (x, z), sorted low-to-high (bridges, caves, multi-layer).
+  function sampleAllLayersAt(data, x, z, opts = {}) {
+    const compiled = opts.compiled || compileTerrain(data);
+    if (!compiled.surfaces.length) return [];
+    const excludeId = opts.excludeSurfaceId || null;
+    const hits = [];
+    for (const s of compiled.surfaces) {
+      if (!s.bbox || (excludeId && s.id === excludeId)) continue;
+      if (x < s.bbox.minX - 0.02 || x > s.bbox.maxX + 0.02 || z < s.bbox.minZ - 0.02 || z > s.bbox.maxZ + 0.02) continue;
+      for (const td of s.triData) {
+        if (!td.walkable) continue;
+        if (x < td.minX - 0.01 || x > td.maxX + 0.01 || z < td.minZ - 0.01 || z > td.maxZ + 0.01) continue;
+        const y = barycentricY(x, z, td.a, td.b, td.c);
+        if (y === null) continue;
+        hits.push({ y, normal: td.normal, slopeDeg: td.slopeDeg, walkable: true, surfaceId: td.surfaceId, surfaceKind: td.surfaceKind, layer: td.layer });
+        break;
+      }
+    }
+    hits.sort((a, b) => a.y - b.y);
+    return hits;
+  }
+
   // Authoritative unified terrain height & walkability query (supports multi-layer bridges/caves/overhangs!)
   function sampleSurfaceAt(data, x, z, curFootY = 0, opts = {}) {
     const compiled = opts.compiled || compileTerrain(data);
@@ -13491,13 +14062,14 @@
     const stepUp = Number.isFinite(opts.stepHeight) ? opts.stepHeight : 0.45;
     const allowDrop = opts.allowDrop !== false;
     const maxDrop = Number.isFinite(opts.maxDrop) ? opts.maxDrop : Infinity;
+    const excludeId = opts.excludeSurfaceId || null;
     let bestWalk = null;
     let bestWalkDiff = Infinity;
     let bestBelow = null;
     let blockedBySteep = false;
 
     for (const s of compiled.surfaces) {
-      if (!s.bbox) continue;
+      if (!s.bbox || (excludeId && s.id === excludeId)) continue;
       if (x < s.bbox.minX - 0.02 || x > s.bbox.maxX + 0.02 || z < s.bbox.minZ - 0.02 || z > s.bbox.maxZ + 0.02) continue;
       for (const td of s.triData) {
         if (x < td.minX - 0.01 || x > td.maxX + 0.01 || z < td.minZ - 0.01 || z > td.maxZ + 0.01) continue;
@@ -13526,68 +14098,186 @@
     return null;
   }
 
-  // Extract 2D collision segments for cliffs, cave walls, railings, and steep drops matching visual geometry.
+  // Cut a 2D boundary segment [a, b] by open doors overlapping it (same opening semantics as room walls).
+  function cutSegmentByOpenDoors(a, b, openDoors) {
+    if (!openDoors.length) return [[a, b]];
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) return [];
+    const ux = dx / len, uz = dz / len;
+    const cuts = [];
+    for (const d of openDoors) {
+      const p0 = d.points[0], p1 = d.points[1];
+      const midX = (p0[0] + p1[0]) * 0.5, midZ = (p0[1] + p1[1]) * 0.5;
+      const t = (midX - a[0]) * ux + (midZ - a[1]) * uz;
+      if (t < -0.5 || t > len + 0.5) continue;
+      const perp = Math.abs((midX - a[0]) * (-uz) + (midZ - a[1]) * ux);
+      if (perp > 0.55) continue;
+      const halfW = Math.max(0.4, Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) * 0.5 + 0.08);
+      cuts.push([Math.max(0, t - halfW), Math.min(len, t + halfW)]);
+    }
+    if (!cuts.length) return [[a, b]];
+    cuts.sort((u, v) => u[0] - v[0]);
+    const spans = [];
+    let cur = 0;
+    for (const [s0, s1] of cuts) {
+      if (s0 > cur + 0.08) spans.push([[a[0] + ux * cur, a[1] + uz * cur], [a[0] + ux * s0, a[1] + uz * s0]]);
+      cur = Math.max(cur, s1);
+    }
+    if (cur < len - 0.08) spans.push([[a[0] + ux * cur, a[1] + uz * cur], [b[0], b[1]]]);
+    return spans;
+  }
+
+  // Extract 2D collision segments for explicit walls, cliffs, railings, void boundaries, and steep slopes.
+  // Rules:
+  // 1) Explicit solid borders (wall/cave_wall/railing/cliff/hedge) ALWAYS block (even against adjacent equal-height terrain),
+  //    split only by explicit open doors on that edge.
+  // 2) Open borders check ONLY the outside side (excluding self) for walkable support (other terrain, rooms, stairs)
+  //    within reachable elevation; if outside is void or unsteppable drop/rise, emit a boundary blocker.
+  // 3) Explicit drop borders (drop/cliff_drop or dropAllowed) allow stepping off ONLY when lower walkable landing exists;
+  //    pure void below still blocks.
   function buildTerrainColliders(data, footY = 0, opts = {}) {
     const compiled = opts.compiled || compileTerrain(data);
     if (!compiled.surfaces.length) return [];
     const stepH = Number.isFinite(opts.stepHeight) ? opts.stepHeight : 0.45;
-    const cliffDrop = Number.isFinite(opts.cliffDrop) ? opts.cliffDrop : 1.15;
+    const cliffDrop = Number.isFinite(opts.cliffDrop) ? opts.cliffDrop : 0.95;
+    const overrides = opts.overrides || {};
     const rooms = data?.rooms || [];
+    const stairs = data?.stairs || [];
     const floors = new Map((data?.floors || []).map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
-    const hasWalkableOutside = (mx, mz, nx, nz, edgeY) => {
-      const px = mx + nx * 0.45, pz = mz + nz * 0.45;
-      const hit = sampleSurfaceAt(data, px, pz, edgeY, { compiled, stepHeight: stepH, allowDrop: true, maxDrop: cliffDrop });
-      if (hit && hit.walkable && Math.abs(hit.y - edgeY) <= cliffDrop) return true;
+    const openDoors = (data?.doors || []).filter(d =>
+      d?.points?.length === 2 &&
+      (overrides[d.id] ?? d.initial ?? 'open') !== 'closed' &&
+      Math.abs((floors.get(d.floorId) ?? 0) - footY) <= 1.8
+    );
+
+    const hasExternalWalkableAt = (px, pz, edgeY, selfId, { anyDepthBelow = false } = {}) => {
+      // 1) Other terrain surfaces (strictly excluding self!)
+      const maxDrop = anyDepthBelow ? 50 : cliffDrop;
+      const hit = sampleSurfaceAt(data, px, pz, edgeY, {
+        compiled,
+        stepHeight: anyDepthBelow ? 0 : stepH,
+        allowDrop: true,
+        maxDrop,
+        excludeSurfaceId: selfId,
+      });
+      if (hit && hit.walkable) {
+        if (anyDepthBelow) {
+          if (hit.y < edgeY - 0.15) return true;
+        } else if (hit.y <= edgeY + stepH + 0.08 && hit.y >= edgeY - cliffDrop - 0.08) {
+          return true;
+        }
+      }
+      // 2) Room floors at compatible elevation
       for (const r of rooms) {
         if (!Array.isArray(r.points) || r.points.length < 3) continue;
         const ry = floors.get(r.floorId) ?? 0;
-        if (Math.abs(ry - edgeY) <= cliffDrop && pointInPoly2D([px, pz], r.points)) return true;
+        const okY = anyDepthBelow
+          ? (ry < edgeY - 0.15)
+          : (ry <= edgeY + stepH + 0.08 && ry >= edgeY - cliffDrop - 0.08);
+        if (okY && pointInPoly2D([px, pz], r.points)) return true;
+      }
+      // 3) Stairs connecting at this elevation
+      for (const st of stairs) {
+        if (!Array.isArray(st.points) || st.points.length < 3) continue;
+        if (pointInPoly2D([px, pz], st.points)) return true;
       }
       return false;
     };
 
     const segs = [];
+    const playerH = Number.isFinite(opts.playerHeight) ? opts.playerHeight : 1.8;
     for (const s of compiled.surfaces) {
       if (!s.bbox || s.kind === 'cave_ceiling' || s.kind === 'overhang') continue;
-      if (footY < s.bbox.minY - 1.6 || footY > s.bbox.maxY + 1.6) continue;
+      if (footY > s.bbox.maxY + 3.6 || footY + playerH < s.bbox.minY - 2.4) continue;
       if (!s.walkable && s.solid) {
         for (const e of s.boundaryEdges) {
           const avgY = (e.yA + e.yB) * 0.5;
-          if (Math.abs(avgY - footY) <= 1.8) segs.push([e.a, e.b]);
+          if (Math.abs(avgY - footY) <= 1.2) {
+            for (const sp of cutSegmentByOpenDoors(e.a, e.b, openDoors)) segs.push(sp);
+          }
         }
         continue;
       }
       for (const e of s.boundaryEdges) {
         const avgY = (e.yA + e.yB) * 0.5;
-        if (Math.abs(avgY - footY) > 1.8) continue;
         const dx = e.b[0] - e.a[0], dz = e.b[1] - e.a[1];
         const len = Math.hypot(dx, dz);
-        if (len < 0.15) continue;
-        const mx = (e.a[0] + e.b[0]) * 0.5, mz = (e.a[1] + e.b[1]) * 0.5;
-        const nx = dz / len, nz = -dx / len;
-        if (s.borderStyle === 'wall' || s.borderStyle === 'cave_wall' || s.borderStyle === 'railing') {
-          if (!hasWalkableOutside(mx, mz, nx, nz, avgY) || !hasWalkableOutside(mx, mz, -nx, -nz, avgY)) {
-            segs.push([e.a, e.b]);
-          }
-        } else if (s.borderStyle === 'cliff') {
-          const outA = hasWalkableOutside(mx, mz, nx, nz, avgY);
-          const outB = hasWalkableOutside(mx, mz, -nx, -nz, avgY);
-          if (!outA || !outB) segs.push([e.a, e.b]);
+        if (len < 0.12) continue;
+        const edgeStyle = e.style || s.borderStyle || 'open';
+
+        // Exact vertical span check per physical border semantic (critical for multi-layer bridges over riverbeds!):
+        if (edgeStyle === 'cliff') {
+          // Cliff skirt drops downward from avgY; blocks entities on this surface or below the cliff face, NOT bridges overhead!
+          if (footY > avgY + 0.55 || footY + playerH < avgY - 2.4) continue;
+        } else if (SOLID_BORDER_STYLES.has(edgeStyle)) {
+          // Upward wall / cave_wall / railing / hedge rises from avgY to avgY + wallH
+          const wallH = Number.isFinite(e.height) ? e.height : (edgeStyle === 'cave_wall' ? 3.8 : (edgeStyle === 'wall' ? 2.8 : (edgeStyle === 'railing' ? 1.05 : 1.5)));
+          if (footY >= avgY + wallH - 0.1 || footY + playerH <= avgY + 0.1) continue;
         } else {
-          // Even on 'open' borders, prevent walking into empty void off a high cliff edge
-          const outA = hasWalkableOutside(mx, mz, nx, nz, avgY);
-          const outB = hasWalkableOutside(mx, mz, -nx, -nz, avgY);
-          if (!outA && !outB) segs.push([e.a, e.b]);
+          // Open / void / drop edge belongs strictly to its own height layer (never blocks a bridge overhead!)
+          if (Math.abs(avgY - footY) > 0.85) continue;
+        }
+
+        // 1) Explicit solid boundary: ALWAYS blocks (never erased by equal-height neighbor!), only cut by open doors
+        if (SOLID_BORDER_STYLES.has(edgeStyle)) {
+          for (const sp of cutSegmentByOpenDoors(e.a, e.b, openDoors)) segs.push(sp);
+          continue;
+        }
+
+        // Compute outward unit normal pointing strictly outside surface s
+        let ox = e.outNormal ? e.outNormal[0] : (dz / len);
+        let oz = e.outNormal ? e.outNormal[1] : (-dx / len);
+        const mx = (e.a[0] + e.b[0]) * 0.5, mz = (e.a[1] + e.b[1]) * 0.5;
+        if (!e.outNormal && Array.isArray(s.points) && s.points.length >= 3) {
+          if (pointInPoly2D([mx + ox * 0.25, mz + oz * 0.25], s.points)) { ox = -ox; oz = -oz; }
+        }
+
+        // Sample 3 points along long edges (25%, 50%, 75%) so partially connected edges block the unconnected portions
+        const subCount = len > 4.0 ? Math.min(6, Math.ceil(len / 2.5)) : 1;
+        for (let si = 0; si < subCount; si++) {
+          const t0 = si / subCount, t1 = (si + 1) / subCount;
+          const tm = (t0 + t1) * 0.5;
+          const sx = e.a[0] + dx * tm, sz = e.a[1] + dz * tm;
+          const subY = e.yA + (e.yB - e.yA) * tm;
+          const outX = sx + ox * 0.42, outZ = sz + oz * 0.42;
+          let passable = false;
+          if (e.dropAllowed || DROP_BORDER_STYLES.has(edgeStyle)) {
+            passable = hasExternalWalkableAt(outX, outZ, subY, s.id, { anyDepthBelow: true })
+              || hasExternalWalkableAt(outX, outZ, subY, s.id, { anyDepthBelow: false });
+          } else {
+            passable = hasExternalWalkableAt(outX, outZ, subY, s.id, { anyDepthBelow: false });
+          }
+          if (!passable) {
+            const pa = [e.a[0] + dx * t0, e.a[1] + dz * t0];
+            const pb = [e.a[0] + dx * t1, e.a[1] + dz * t1];
+            for (const sp of cutSegmentByOpenDoors(pa, pb, openDoors)) segs.push(sp);
+          }
         }
       }
-      // Steep non-walkable triangle boundaries inside a walkable heightfield
-      for (const td of s.triData) {
-        if (td.walkable) continue;
-        const avgY = (td.a[1] + td.b[1] + td.c[1]) / 3;
-        if (Math.abs(avgY - footY) > 1.4) continue;
-        segs.push([[td.a[0], td.a[2]], [td.b[0], td.b[2]]]);
-        segs.push([[td.b[0], td.b[2]], [td.c[0], td.c[2]]]);
-        segs.push([[td.c[0], td.c[2]], [td.a[0], td.a[2]]]);
+
+      // Steep non-walkable triangle boundaries inside a walkable heightfield (emit ONLY boundary edges vs walkable tris)
+      if (s.triData.some(td => !td.walkable)) {
+        const edgeMap = new Map();
+        const vKey = v => `${Math.round(v[0] * 100)},${Math.round(v[2] * 100)}`;
+        const eKey = (u, v) => { const a = vKey(u), b = vKey(v); return a < b ? `${a}|${b}` : `${b}|${a}`; };
+        for (const td of s.triData) {
+          for (const [u, v] of [[td.a, td.b], [td.b, td.c], [td.c, td.a]]) {
+            const k = eKey(u, v);
+            let rec = edgeMap.get(k);
+            if (!rec) { rec = { a: u, b: v, walkCount: 0, steepCount: 0 }; edgeMap.set(k, rec); }
+            if (td.walkable) rec.walkCount++;
+            else rec.steepCount++;
+          }
+        }
+        for (const rec of edgeMap.values()) {
+          if (rec.steepCount > 0 && rec.walkCount > 0) {
+            const avgY = (rec.a[1] + rec.b[1]) * 0.5;
+            if (Math.abs(avgY - footY) <= 1.5) {
+              segs.push([[rec.a[0], rec.a[2]], [rec.b[0], rec.b[2]]]);
+            }
+          }
+        }
       }
     }
     return segs;
@@ -13608,6 +14298,12 @@
         const y = snapPt(p[0], p[1], Number.isFinite(p[2]) ? p[2] : 0);
         if (p.length >= 3) p[2] = y;
       }
+    }
+    for (const obj of data.objects || []) {
+      if (!obj.surfaceId || obj.groundSnap === false || !obj.points?.length) continue;
+      const b = root.WorkbenchGeometry.boxOf(obj.points);
+      const hit = sampleAllLayersAt(data, (b.minX + b.maxX) / 2, (b.minZ + b.maxZ) / 2, { compiled }).find(h => h.surfaceId === obj.surfaceId);
+      if (hit) obj.elevation = Number(hit.y.toFixed(3));
     }
     for (const item of data.art || []) {
       if (item?.groundSnap === false || !Array.isArray(item?.position)) continue;
@@ -13631,6 +14327,20 @@
   }
 
   // Interactive & AI terrain editing with automatic route/entity re-grounding
+  function remapTerrainEdges(surface, sourceIndices) {
+    const prev = surface.edgeOverrides;
+    if (!prev) return;
+    const byIndex = Array.isArray(prev)
+      ? Object.fromEntries(prev.map((v, i) => [v?.edgeIndex ?? v?.edge ?? v?.index ?? i, v]))
+      : prev;
+    const next = {};
+    sourceIndices.forEach((old, i) => {
+      const v = byIndex[old];
+      if (v) next[i] = typeof v === 'string' ? v : { ...v, edgeIndex: i };
+    });
+    surface.edgeOverrides = next;
+  }
+
   function applyTerrainEdit(data, op) {
     if (!data || !op || typeof op !== 'object') return { ok: false, message: 'Invalid terrain edit op' };
     if (!data.terrain || typeof data.terrain !== 'object') data.terrain = { surfaces: [], splines: [] };
@@ -13650,14 +14360,63 @@
     } else if (op.type === 'move_vertex' && op.id && Number.isInteger(op.vertexIndex) && Array.isArray(op.point)) {
       const s = findS(op.id);
       if (!s || !Array.isArray(s.points) || !s.points[op.vertexIndex]) return { ok: false, message: 'Vertex not found' };
+      const prev = s.points[op.vertexIndex];
+      for (const v of s.mesh?.vertices || []) {
+        if (Math.hypot(v[0] - prev[0], v[2] - prev[1]) < 0.001) {
+          v[0] = op.point[0]; v[2] = op.point[1];
+          if (Number.isFinite(op.point[2])) v[1] = op.point[2];
+        }
+      }
       s.points[op.vertexIndex] = op.point.slice();
+    } else if (op.type === 'insert_vertex' && op.id && Number.isInteger(op.edgeIndex) && Array.isArray(op.point)) {
+      const s = findS(op.id);
+      if (!s || !Array.isArray(s.points) || s.points.length < 3) return { ok: false, message: 'Polygon surface not found' };
+      const idx = ((op.edgeIndex % s.points.length) + s.points.length) % s.points.length;
+      const a = s.points[idx], b = s.points[(idx + 1) % s.points.length];
+      const point = op.point.slice();
+      if (point.length === 2 && (Number.isFinite(a[2]) || Number.isFinite(b[2]))) {
+        point.push(((a[2] ?? s.elevation ?? 0) + (b[2] ?? s.elevation ?? 0)) / 2);
+      }
+      s.points.splice(idx + 1, 0, point);
+      remapTerrainEdges(s, s.points.map((_, i) => i > idx ? i - 1 : i));
+    } else if (op.type === 'delete_vertex' && op.id && Number.isInteger(op.vertexIndex)) {
+      const s = findS(op.id);
+      if (!s || !Array.isArray(s.points) || s.points.length <= 3) return { ok: false, message: 'Polygon needs at least 3 vertices' };
+      if (op.vertexIndex < 0 || op.vertexIndex >= s.points.length) return { ok: false, message: 'Vertex out of range' };
+      s.points.splice(op.vertexIndex, 1);
+      remapTerrainEdges(s, s.points.map((_, i) => i >= op.vertexIndex ? i + 1 : i));
+    } else if (op.type === 'transform_surface' && op.id) {
+      const s = findS(op.id);
+      if (!s) return { ok: false, message: `Terrain surface not found: ${op.id}` };
+      transformSurface(s, op);
+    } else if (op.type === 'brush_modify' && op.id && Array.isArray(op.at)) {
+      const s = findS(op.id);
+      if (!s || !Array.isArray(s.points) || s.points.length < 3) return { ok: false, message: 'Polygon surface not found' };
+      brushModifySurface(s, { x: op.at[0], z: op.at[1], radius: op.radius || 3.0, mode: op.mode || 'add' });
+    } else if (op.type === 'set_edge_override' && op.id && Number.isInteger(op.edgeIndex)) {
+      const s = findS(op.id);
+      if (!s) return { ok: false, message: `Terrain surface not found: ${op.id}` };
+      if (!s.edgeOverrides || Array.isArray(s.edgeOverrides)) {
+        const map = {};
+        if (Array.isArray(s.edgeOverrides)) {
+          s.edgeOverrides.forEach((ov, idx) => { if (ov) map[String(ov.edgeIndex ?? idx)] = ov; });
+        }
+        s.edgeOverrides = map;
+      }
+      if (!op.override) delete s.edgeOverrides[String(op.edgeIndex)];
+      else s.edgeOverrides[String(op.edgeIndex)] = { ...op.override };
     } else if (op.type === 'sculpt_elevation' && Array.isArray(op.at)) {
       const [cx, cz] = op.at;
       const radius = Math.max(1, Number(op.radius) || 5);
       const delta = Number(op.delta) || 0;
       const targetS = op.id ? [findS(op.id)].filter(Boolean) : surfaces;
       for (const s of targetS) {
-        if (s.heightfield && Array.isArray(s.heightfield.heights)) {
+        if (s.mesh?.vertices) {
+          for (const v of s.mesh.vertices) {
+            const d = Math.hypot(v[0] - cx, v[2] - cz);
+            if (d < radius) v[1] += delta * Math.cos(d / radius * Math.PI / 2) ** 2;
+          }
+        } else if (s.heightfield && Array.isArray(s.heightfield.heights)) {
           const hf = s.heightfield;
           const ox = hf.origin?.[0] || 0, oz = hf.origin?.[1] || 0, cs = hf.cellSize || 2;
           for (let r = 0; r < hf.rows; r++) {
@@ -13669,7 +14428,8 @@
               }
             }
           }
-        } else if (s.elevationProfile) {
+        } else if (s.elevationProfile || s.points?.every(p => !Number.isFinite(p[2]))) {
+          s.elevationProfile ||= { baseY: s.elevation || 0, noiseAmp: 0 };
           if (!Array.isArray(s.elevationProfile.bumps)) s.elevationProfile.bumps = [];
           s.elevationProfile.bumps.push({ at: [cx, cz], radius, height: delta });
         } else if (Array.isArray(s.points)) {
@@ -13776,16 +14536,1133 @@
     return { errors, warnings };
   }
 
+  function transformSurface(surface, { dx = 0, dz = 0, dy = 0, rotateDeg = 0, pivot = null } = {}) {
+    if (!surface) return surface;
+    const rad = (Number(rotateDeg) || 0) * Math.PI / 180;
+    const cos = Math.cos(rad), sin = Math.sin(rad);
+    const hasRot = Math.abs(rad) > 1e-6;
+    let px = 0, pz = 0;
+    if (Array.isArray(pivot) && pivot.length >= 2) {
+      px = Number(pivot[0]) || 0; pz = Number(pivot[1]) || 0;
+    } else if (Array.isArray(surface.points) && surface.points.length) {
+      px = surface.points.reduce((s, p) => s + p[0], 0) / surface.points.length;
+      pz = surface.points.reduce((s, p) => s + p[1], 0) / surface.points.length;
+    } else if (surface.mesh?.vertices?.length) {
+      px = surface.mesh.vertices.reduce((s, v) => s + v[0], 0) / surface.mesh.vertices.length;
+      pz = surface.mesh.vertices.reduce((s, v) => s + v[2], 0) / surface.mesh.vertices.length;
+    }
+    const xform2 = (x, z) => {
+      let rx = x, rz = z;
+      if (hasRot) {
+        const lx = x - px, lz = z - pz;
+        rx = px + lx * cos - lz * sin;
+        rz = pz + lx * sin + lz * cos;
+      }
+      return [Number((rx + dx).toFixed(3)), Number((rz + dz).toFixed(3))];
+    };
+    if (Array.isArray(surface.points)) {
+      surface.points = surface.points.map(p => {
+        const [nx, nz] = xform2(p[0], p[1]);
+        return p.length >= 3 && Number.isFinite(p[2]) ? [nx, nz, Number((p[2] + dy).toFixed(3))] : [nx, nz];
+      });
+    }
+    if (Number.isFinite(surface.elevation) && dy) {
+      surface.elevation = Number((surface.elevation + dy).toFixed(3));
+    }
+    if (surface.elevationProfile && typeof surface.elevationProfile === 'object') {
+      const prof = surface.elevationProfile;
+      if (dy) prof.baseY = Number(((Number(prof.baseY) || 0) + dy).toFixed(3));
+      [prof.originX, prof.originZ] = xform2(prof.originX || 0, prof.originZ || 0);
+      if (hasRot) {
+        const sx = prof.slopeX || 0, sz = prof.slopeZ || 0;
+        prof.slopeX = sx * cos - sz * sin;
+        prof.slopeZ = sx * sin + sz * cos;
+      }
+      if (Array.isArray(prof.origin) && (dx || dz)) prof.origin = xform2(prof.origin[0], prof.origin[1]);
+      if (Array.isArray(prof.bumps)) {
+        for (const b of prof.bumps) {
+          if (Array.isArray(b?.at)) b.at = xform2(b.at[0], b.at[1]);
+        }
+      }
+      if (Array.isArray(prof.flatZones)) {
+        for (const fz of prof.flatZones) {
+          if (Array.isArray(fz?.at)) fz.at = xform2(...fz.at);
+          if (dy) fz.y = (fz.y || 0) + dy;
+          if (Array.isArray(fz?.center)) fz.center = xform2(fz.center[0], fz.center[1]);
+          if (dy && Number.isFinite(fz?.elevation)) fz.elevation = Number((fz.elevation + dy).toFixed(3));
+        }
+      }
+    }
+    if (surface.heightfield && Array.isArray(surface.heightfield.heights)) {
+      if (!surface.heightfield.origin) surface.heightfield.origin = [0, 0];
+      if (Array.isArray(surface.heightfield.origin)) {
+        surface.heightfield.origin = [
+          Number(((surface.heightfield.origin[0] || 0) + dx).toFixed(3)),
+          Number(((surface.heightfield.origin[1] || 0) + dz).toFixed(3)),
+        ];
+      }
+      if (dy) {
+        surface.heightfield.heights = surface.heightfield.heights.map(h => Number(((Number(h) || 0) + dy).toFixed(3)));
+      }
+    }
+    if (surface.mesh && Array.isArray(surface.mesh.vertices)) {
+      surface.mesh.vertices = surface.mesh.vertices.map(v => {
+        const [nx, nz] = xform2(v[0], v[2]);
+        return [nx, Number(((Number(v[1]) || 0) + dy).toFixed(3)), nz];
+      });
+    }
+    return surface;
+  }
+
+  // Brush-style organic shape expansion ('add') or carving ('erase') on a freeform terrain polygon.
+  // Subdivides nearby edges so the contour smoothly wraps around the circular brush radius without self-intersections.
+  function brushModifySurface(surface, { x, z, radius = 3.0, mode = 'add' } = {}) {
+    if (!surface || !Array.isArray(surface.points) || surface.points.length < 3) return surface;
+    const R = Math.max(0.8, Math.min(24, Number(radius) || 3.0));
+    const maxSeg = Math.max(0.8, Math.min(2.2, R * 0.65));
+    // 1) Subdivide any edge near the brush so vertices have enough resolution to sculpt organically
+    const dense = [], sources = [];
+    const pts = surface.points;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      dense.push(a.slice()); sources.push(i);
+      const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const d = distToPolyline2D(x, z, [a, b]);
+      if (d < R * 1.6 && segLen > maxSeg) {
+        const steps = Math.min(8, Math.ceil(segLen / maxSeg));
+        for (let k = 1; k < steps; k++) {
+          const t = k / steps;
+          const np = [
+            Number((a[0] + (b[0] - a[0]) * t).toFixed(3)),
+            Number((a[1] + (b[1] - a[1]) * t).toFixed(3)),
+          ];
+          if (Number.isFinite(a[2]) && Number.isFinite(b[2])) np.push(Number((a[2] + (b[2] - a[2]) * t).toFixed(3)));
+          dense.push(np); sources.push(i);
+        }
+      }
+    }
+    // 2) Compute signed area for outward direction & polygon centroid fallback
+    let area2 = 0, cx = 0, cz = 0;
+    for (let i = 0; i < dense.length; i++) {
+      const a = dense[i], b = dense[(i + 1) % dense.length];
+      area2 += a[0] * b[1] - b[0] * a[1];
+      cx += a[0]; cz += a[1];
+    }
+    cx /= dense.length; cz /= dense.length;
+    const isCCW = area2 >= 0;
+
+    // 3) Displace vertices inside the brush radius radially outward ('add') or inward ('erase')
+    const out = dense.map((p, i) => {
+      const dx = p[0] - x, dz = p[1] - z;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= R * 1.15) return p;
+      const prev = dense[(i - 1 + dense.length) % dense.length];
+      const next = dense[(i + 1) % dense.length];
+      const tx = next[0] - prev[0], tz = next[1] - prev[1];
+      const tLen = Math.hypot(tx, tz) || 1;
+      // Local outward normal at vertex i
+      let nx = isCCW ? (tz / tLen) : (-tz / tLen);
+      let nz = isCCW ? (-tx / tLen) : (tx / tLen);
+      const strength = Math.cos(Math.min(1, dist / (R * 1.15)) * Math.PI * 0.5);
+      const pushDist = R * 0.45 * strength;
+      let mx, mz;
+      if (mode === 'erase') {
+        // Push away from brush center toward polygon interior
+        const inX = cx - p[0], inZ = cz - p[1];
+        const inLen = Math.hypot(inX, inZ) || 1;
+        let dirX = -nx * 0.65 + (inX / inLen) * 0.35;
+        let dirZ = -nz * 0.65 + (inZ / inLen) * 0.35;
+        const dLen = Math.hypot(dirX, dirZ) || 1;
+        mx = p[0] + (dirX / dLen) * pushDist;
+        mz = p[1] + (dirZ / dLen) * pushDist;
+      } else {
+        // Push outward toward brush perimeter when brush center is outside, or along outward normal
+        let dirX = nx, dirZ = nz;
+        if (!pointInPoly2D([x, z], dense) && dist > 0.05) {
+          const toBrushX = (x - p[0]) / dist, toBrushZ = (z - p[1]) / dist;
+          dirX = nx * 0.45 + toBrushX * 0.55;
+          dirZ = nz * 0.45 + toBrushZ * 0.55;
+          const dLen = Math.hypot(dirX, dirZ) || 1;
+          dirX /= dLen; dirZ /= dLen;
+        }
+        mx = p[0] + dirX * pushDist;
+        mz = p[1] + dirZ * pushDist;
+      }
+      const res = [Number(mx.toFixed(3)), Number(mz.toFixed(3))];
+      if (Number.isFinite(p[2])) res.push(p[2]);
+      return res;
+    });
+
+    // 4) Lightly decimate overly close consecutive points while keeping >= 4 vertices and <= 64 vertices
+    const minSpacing = Math.max(0.45, R * 0.22);
+    const cleaned = [];
+    for (const p of out) {
+      if (!cleaned.length || Math.hypot(p[0] - cleaned[cleaned.length - 1][0], p[1] - cleaned[cleaned.length - 1][1]) >= minSpacing) {
+        cleaned.push(p);
+      }
+    }
+    if (cleaned.length >= 3) {
+      if (Math.hypot(cleaned[0][0] - cleaned[cleaned.length - 1][0], cleaned[0][1] - cleaned[cleaned.length - 1][1]) < minSpacing && cleaned.length > 3) {
+        cleaned.pop();
+      }
+      if (cleaned.length > 80) return surface;
+      remapTerrainEdges(surface, cleaned.map(p => sources[out.indexOf(p)]));
+      surface.points = cleaned;
+    }
+    return surface;
+  }
+
   const terrainApi = {
-    SURFACE_KINDS, BORDER_STYLES, DEFAULT_SURFACE_COLORS,
+    SURFACE_KINDS, BORDER_STYLES, SOLID_BORDER_STYLES, DROP_BORDER_STYLES, DEFAULT_SURFACE_COLORS,
     hashSeed, mulberry32, valueNoise2D, fbm2D,
     subdivideNoisyEdge, noisyPolygon, sampleCatmullRom,
     triangulatePolygon2D, evalElevationProfile,
-    compileTerrain, sampleSurfaceAt, buildTerrainColliders,
-    regroundEntitiesOnTerrain, applyTerrainEdit, validateTerrain,
+    compileTerrain, sampleSurfaceAt, sampleAllLayersAt, buildTerrainColliders,
+    regroundEntitiesOnTerrain, applyTerrainEdit, transformSurface, brushModifySurface, validateTerrain,
   };
+  root.WorkbenchTerrain = terrainApi;
   if (typeof module === 'object' && module.exports) module.exports = terrainApi;
-  else root.WorkbenchTerrain = terrainApi;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+
+/* === unified-spatial.js === */
+/* Authoritative shared spatial surface, blocker, multi-layer navigation (A*), and
+   terrain+room dynamic reachability engine. Single source of truth for First-Person,
+   Isometric ARPG, NPC pathing, Design Critic, and Standalone HTML playtest. */
+(root => {
+  'use strict';
+
+  function polyCenter2D(pts) {
+    if (!Array.isArray(pts) || !pts.length) return [0, 0];
+    let sx = 0, sz = 0;
+    for (const p of pts) { sx += p[0]; sz += p[1]; }
+    return [sx / pts.length, sz / pts.length];
+  }
+
+  function segDist2D(px, pz, ax, az, bx, bz) {
+    const abx = bx - ax, abz = bz - az;
+    const lenSq = abx * abx + abz * abz;
+    if (lenSq < 1e-10) return Math.hypot(px - ax, pz - az);
+    const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+    return Math.hypot(px - (ax + abx * t), pz - (az + abz * t));
+  }
+
+  function segCross2D(a, b, c, d) {
+    const ccw = (p, q, r) => (r[1] - p[1]) * (q[0] - p[0]) > (q[1] - p[1]) * (r[0] - p[0]);
+    return ccw(a, c, d) !== ccw(b, c, d) && ccw(a, b, c) !== ccw(a, b, d);
+  }
+
+  function segToSegDist2D(a, b, c, d) {
+    if (segCross2D(a, b, c, d)) return 0;
+    return Math.min(
+      segDist2D(a[0], a[1], c[0], c[1], d[0], d[1]),
+      segDist2D(b[0], b[1], c[0], c[1], d[0], d[1]),
+      segDist2D(c[0], c[1], a[0], a[1], b[0], b[1]),
+      segDist2D(d[0], d[1], a[0], a[1], b[0], b[1])
+    );
+  }
+
+  function segmentBlocked(ax, az, bx, bz, blockers, radius = 0.28) {
+    const a = [ax, az], b = [bx, bz];
+    const minX = Math.min(ax, bx) - radius - 0.05;
+    const maxX = Math.max(ax, bx) + radius + 0.05;
+    const minZ = Math.min(az, bz) - radius - 0.05;
+    const maxZ = Math.max(az, bz) + radius + 0.05;
+    for (let i = 0; i < blockers.length; i++) {
+      const seg = blockers[i];
+      const p = seg[0], q = seg[1];
+      if (Math.max(p[0], q[0]) < minX || Math.min(p[0], q[0]) > maxX ||
+          Math.max(p[1], q[1]) < minZ || Math.min(p[1], q[1]) > maxZ) continue;
+      if (segToSegDist2D(a, b, p, q) < radius) return true;
+    }
+    return false;
+  }
+
+  // Return ALL distinct walkable height layers at (x, z) across BOTH rooms and terrain surfaces.
+  function sampleAllWalkableLayersAt(data, x, z, opts = {}) {
+    const G = root.WorkbenchGeometry;
+    const T = root.WorkbenchTerrain;
+    const layers = [];
+    const floors = data?.floors || [];
+    const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const compiled = opts.compiled || (T && data?.terrain?.surfaces?.length ? T.compileTerrain(data) : null);
+
+    // 1) Terrain surfaces (every walkable layer at (x, z))
+    if (T && compiled?.surfaces?.length) {
+      for (const h of T.sampleAllLayersAt(data, x, z, { compiled })) {
+        layers.push({ y: h.y, kind: 'terrain', id: h.surfaceId, surfaceId: h.surfaceId, surfaceKind: h.surfaceKind, layer: h.layer, floorId: null, roomId: null, walkable: true });
+      }
+    }
+
+    // 2) Room floors (all floors, respecting stair/ladder cutouts if provided)
+    const openingsByFloor = opts.openingsByFloor || (G?.collectFloorOpenings ? G.collectFloorOpenings(data) : null);
+    for (const r of data?.rooms || []) {
+      if (!Array.isArray(r.points) || r.points.length < 3) continue;
+      if (!G.pointInPolygon([x, z], r.points)) continue;
+      const ops = openingsByFloor?.get(r.floorId);
+      if (ops && ops.some(op => op.points?.length >= 3 && G.pointInPolygon([x, z], op.points))) continue;
+      const y = elevMap.get(r.floorId) ?? 0;
+      layers.push({ y, kind: 'room', id: r.id, roomId: r.id, floorId: r.floorId, surfaceId: null, layer: 0, walkable: true });
+    }
+
+    layers.sort((a, b) => a.y - b.y);
+    // Deduplicate overlapping room + terrain at nearly identical height (prefer room when within 0.22m for doorway semantics)
+    const dedup = [];
+    for (const l of layers) {
+      const prev = dedup[dedup.length - 1];
+      if (prev && Math.abs(l.y - prev.y) < 0.22) {
+        if (l.kind === 'room' && prev.kind === 'terrain') dedup[dedup.length - 1] = { ...l, surfaceId: prev.surfaceId };
+        else if (prev.kind === 'room' && l.kind === 'terrain') prev.surfaceId = l.surfaceId;
+      } else {
+        dedup.push(l);
+      }
+    }
+    return dedup;
+  }
+
+  // Authoritative unified ground query across stairs, terrain surfaces, standable objects, and rooms.
+  function sampleUnifiedGround(data, x, z, curFootY = 0, opts = {}) {
+    const G = root.WorkbenchGeometry;
+    const T = root.WorkbenchTerrain;
+    const pm = G?.normalizePlayerMetrics ? G.normalizePlayerMetrics(data?.meta?.player) : { stepHeight: 0.45 };
+    const stepUp = Number.isFinite(opts.stepHeight) ? opts.stepHeight : Math.max(pm.stepHeight || 0.35, 0.45);
+    const allowDrop = opts.allowDrop !== false;
+    const maxDrop = Number.isFinite(opts.maxDrop) ? opts.maxDrop : Infinity;
+    const compiled = opts.compiled || (T && data?.terrain?.surfaces?.length ? T.compileTerrain(data) : null);
+
+    let best = null;
+    let bestDiff = Infinity;
+    let bestBelow = null;
+
+    // 1) Terrain & Room layers
+    const layers = sampleAllWalkableLayersAt(data, x, z, { compiled, openingsByFloor: opts.openingsByFloor });
+    for (const l of layers) {
+      if (l.y <= curFootY + stepUp + 0.08) {
+        const d = Math.abs(l.y - curFootY);
+        if (d < bestDiff) { bestDiff = d; best = l; }
+        if (allowDrop && (curFootY - l.y) <= maxDrop && (!bestBelow || l.y > bestBelow.y)) {
+          bestBelow = l;
+        }
+      }
+    }
+
+    // 2) Standable static/stateful objects
+    const overrides = opts.overrides || {};
+    for (const obj of opts.skipObjects ? [] : data?.objects || []) {
+      const rt = G?.resolveRuntimeObject ? G.resolveRuntimeObject(data, obj, { overrides, liveCrates: opts.liveCrates }) : null;
+      if (!rt || !rt.present || !rt.isStandable || !rt.points?.length) continue;
+      if (rt.topY > curFootY + stepUp + 0.06) continue;
+      if (!G.pointInPolygon([x, z], rt.points)) continue;
+      const d = Math.abs(rt.topY - curFootY);
+      const hit = { y: rt.topY, kind: 'object', id: obj.id, surfaceId: obj.id, roomId: null, floorId: rt.floorId, walkable: true };
+      if (d < bestDiff) { bestDiff = d; best = hit; }
+      if (allowDrop && (curFootY - rt.topY) <= maxDrop && (!bestBelow || rt.topY > bestBelow.y)) bestBelow = hit;
+    }
+
+    if (best && bestDiff <= stepUp + 0.08 && curFootY - best.y <= maxDrop) return best;
+    if (bestBelow) return bestBelow;
+    if (best && best.y >= curFootY) return best;
+    // Check if steep terrain blocked this spot
+    if (T && compiled?.surfaces?.length) {
+      const th = T.sampleSurfaceAt(data, x, z, curFootY, { compiled, stepHeight: stepUp, allowDrop });
+      if (th && th.blockedBySteep) return { y: curFootY, kind: 'cliff', id: null, walkable: false, blockedBySteep: true };
+    }
+    return null;
+  }
+
+  // Authoritative unified 2D blocker collector at elevation footY across rooms, doors, objects, solid art, and terrain.
+  function collectUnifiedBlockers(data, footY = 0, opts = {}) {
+    const G = root.WorkbenchGeometry;
+    const T = root.WorkbenchTerrain;
+    const overrides = opts.overrides || {};
+    const pm = G?.normalizePlayerMetrics ? G.normalizePlayerMetrics(data?.meta?.player) : { height: 1.8, stepHeight: 0.4 };
+    const playerH = Number.isFinite(opts.playerHeight) ? opts.playerHeight : (pm.height || 1.8);
+    const stepH = Number.isFinite(opts.stepHeight) ? opts.stepHeight : Math.max(pm.stepHeight || 0.35, 0.45);
+    const floors = data?.floors || [];
+    const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const rooms = (data?.rooms || []).filter(r => Array.isArray(r.points) && r.points.length >= 3);
+    const segs = [];
+
+    // 1) Room walls across ALL floors overlapping [footY - 0.5, footY + playerH] vertically
+    const roomsByFloor = new Map();
+    for (const r of rooms) {
+      if (!roomsByFloor.has(r.floorId)) roomsByFloor.set(r.floorId, []);
+      roomsByFloor.get(r.floorId).push(r);
+    }
+    const stairs = data?.stairs || [];
+    const ramps = [];
+    for (const st of stairs) {
+      const rmp = G?.resolveStairRamp ? G.resolveStairRamp(st, roomsByFloor, id => elevMap.get(id) ?? 0) : null;
+      if (rmp) ramps.push(rmp);
+    }
+    for (const f of floors) {
+      const fElev = elevMap.get(f.id) ?? 0;
+      const fh = f.height > 0 ? f.height : 3.2;
+      if (footY + playerH <= fElev + 0.1 || footY >= fElev + fh - 0.15) continue;
+      const fRooms = roomsByFloor.get(f.id) || [];
+      if (!fRooms.length) continue;
+      const fDoors = (data?.doors || []).filter(d => d.floorId === f.id && d.points?.length === 2);
+      const openDoors = fDoors.filter(d => (overrides[d.id] ?? d.initial ?? 'open') !== 'closed' || opts.ignoreClosedDoors);
+      const wallHeightOf = r => G.resolveRoomWallHeight(r, fh);
+      const stairMouths = [];
+      for (const rmp of ramps) {
+        if (rmp.lowFloorId === f.id) stairMouths.push({ pt: rmp.lowEdge, mouth: rmp.lowMouth });
+        if (rmp.upperFloorId === f.id) stairMouths.push({ pt: rmp.highEdge, mouth: rmp.highMouth });
+      }
+      for (const run of G.wallRuns(fRooms, wallHeightOf, { floorHeight: fh })) {
+        if (run.height <= 0.4) continue;
+        // Respect vertical wall span
+        if (fElev + run.height <= footY + stepH + 0.04) continue;
+        for (const [p, q] of G.wallSpans(run.a, run.b, openDoors)) {
+          const blocksMouth = stairMouths.some(m =>
+            segDist2D(m.pt[0], m.pt[1], p[0], p[1], q[0], q[1]) <= 0.25 &&
+            segDist2D(m.mouth[0], m.mouth[1], p[0], p[1], q[0], q[1]) < 0.65
+          );
+          if (!blocksMouth) segs.push([p, q]);
+        }
+      }
+      if (!opts.ignoreClosedDoors) {
+        for (const d of fDoors) {
+          if ((overrides[d.id] ?? d.initial ?? 'open') === 'closed') segs.push([d.points[0], d.points[1]]);
+        }
+      }
+    }
+
+    // 2) Terrain colliders (explicit walls, cliffs, railings, void boundaries, steep slopes)
+    if (T && data?.terrain?.surfaces?.length) {
+      const tSegs = T.buildTerrainColliders(data, footY, {
+        compiled: opts.compiled,
+        stepHeight: stepH,
+        cliffDrop: opts.cliffDrop ?? 0.95,
+        playerHeight: playerH, overrides: opts.ignoreClosedDoors ? Object.fromEntries((data.doors || []).map(d => [d.id, 'open'])) : overrides,
+      });
+      for (const ts of tSegs) segs.push(ts);
+    }
+
+    // 3) Solid static & stateful objects (walls, cover, obstacles — identical on terrain and in rooms!)
+    for (const obj of data?.objects || []) {
+      if (opts.ignoreCrateId === obj.id || (opts.excludeMovableCrates && opts.liveCrates?.has(obj.id))) continue;
+      if (['floor-finish', 'floor-inlay', 'combat-space', 'roof', 'trigger-zone', 'pressure-plate', 'ladder', 'spawn', 'extract', 'goal'].includes(obj.kind)) continue;
+      const rt = G?.resolveRuntimeObject ? G.resolveRuntimeObject(data, obj, { overrides, liveCrates: opts.liveCrates }) : null;
+      if (!rt || !rt.present || !rt.solid || !rt.points?.length) continue;
+      if (rt.baseY >= footY + playerH - 0.12 || rt.topY <= footY + stepH + 0.04) continue;
+      for (let i = 0; i < rt.points.length; i++) {
+        segs.push([rt.points[i], rt.points[(i + 1) % rt.points.length]]);
+      }
+    }
+
+    // 4) Solid procedural art (only collision.solid === true)
+    for (const item of data?.art || []) {
+      if (!item?.collision?.solid || !Array.isArray(item.position)) continue;
+      if (item.visible === false) continue;
+      const [ax, az, ay = 0] = item.position;
+      const h = Number(item.collision.height) || 2.5;
+      if (ay >= footY + playerH - 0.1 || ay + h <= footY + stepH + 0.04) continue;
+      const r = Math.max(0.35, Number(item.collision.radius) || 0.9);
+      const pts = Array.from({ length: 8 }, (_, i) => [ax + Math.cos(i * Math.PI / 4) * r, az + Math.sin(i * Math.PI / 4) * r]);
+      for (let i = 0; i < pts.length; i++) segs.push([pts[i], pts[(i + 1) % pts.length]]);
+    }
+
+    return segs;
+  }
+
+  const navGraphCache = new WeakMap();
+
+  function buildSpatialNavGraph(data, opts = {}) {
+    const G = root.WorkbenchGeometry;
+    const T = root.WorkbenchTerrain;
+    const overrides = opts.overrides || {};
+    const compiled = opts.compiled || (T && data?.terrain?.surfaces?.length ? T.compileTerrain(data) : { surfaces: [], splines: [] });
+    const openingsByFloor = G?.collectFloorOpenings ? G.collectFloorOpenings(data) : null;
+    const pm = G?.normalizePlayerMetrics ? G.normalizePlayerMetrics(data?.meta?.player) : { radius: 0.35, stepHeight: 0.45, height: 1.8 };
+    const stepH = Math.max(pm.stepHeight || 0.35, 0.45);
+    const agentRadius = Number.isFinite(opts.agentRadius) ? opts.agentRadius : (pm.radius || 0.35) + 0.06;
+    const floors = data.floors || [];
+    const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+
+    const cacheKey = JSON.stringify({
+      ov: Object.keys(overrides).sort().map(k => [k, overrides[k]]),
+      ic: Boolean(opts.ignoreClosedDoors),
+      gs: opts.gridStep || 0,
+      agentRadius, stepH, playerHeight: pm.height, floors, rooms: data.rooms, doors: data.doors,
+      objects: data.objects, art: data.art, stairs: data.stairs,
+    });
+    let byComp = navGraphCache.get(compiled);
+    if (byComp && byComp.has(cacheKey)) return byComp.get(cacheKey);
+
+    const blockerCache = new Map();
+    const blockersAt = y => {
+      const bucket = Math.round(y / 0.6) * 0.6;
+      if (!blockerCache.has(bucket)) {
+        blockerCache.set(bucket, collectUnifiedBlockers(data, bucket, {
+          compiled, overrides, ignoreClosedDoors: opts.ignoreClosedDoors, stepHeight: stepH, playerHeight: pm.height || 1.8,
+        }));
+      }
+      return blockerCache.get(bucket);
+    };
+
+    const canTraverseDirect = (a, b, rad = agentRadius) => {
+      const dist2 = Math.hypot(b.x - a.x, b.z - a.z);
+      if (dist2 < 1e-4) return Math.abs(b.y - a.y) <= stepH + 0.1;
+      const dy = Math.abs(b.y - a.y);
+      const maxSlopeDy = Math.max(stepH + 0.12, dist2 * 0.92 + 0.16);
+      if (dy > maxSlopeDy) return false;
+      if (segmentBlocked(a.x, a.z, b.x, b.z, blockersAt(a.y), rad)) return false;
+      if (Math.abs(b.y - a.y) > 0.35 && segmentBlocked(a.x, a.z, b.x, b.z, blockersAt(b.y), rad)) return false;
+      const steps = Math.max(1, Math.min(256, Math.ceil(dist2 / 1.25)));
+      let prevY = a.y;
+      for (let k = 1; k < steps; k++) {
+        const t = k / steps;
+        const mx = a.x + (b.x - a.x) * t, mz = a.z + (b.z - a.z) * t;
+        const expectedY = a.y + (b.y - a.y) * t;
+        const hit = sampleUnifiedGround(data, mx, mz, prevY, { compiled, openingsByFloor, overrides, stepHeight: Math.max(stepH, 0.75), allowDrop: true, maxDrop: 1.05 });
+        if (!hit || !hit.walkable) return false;
+        if (Math.abs(hit.y - prevY) > Math.max(stepH + 0.25, (dist2 / steps) * 1.05 + 0.22)) return false;
+        if (Math.abs(hit.y - expectedY) > 1.25) return false;
+        prevY = hit.y;
+      }
+      return true;
+    };
+
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const s of compiled.surfaces || []) {
+      if (!s.bbox || !s.walkable) continue;
+      minX = Math.min(minX, s.bbox.minX); maxX = Math.max(maxX, s.bbox.maxX);
+      minZ = Math.min(minZ, s.bbox.minZ); maxZ = Math.max(maxZ, s.bbox.maxZ);
+    }
+    for (const r of data.rooms || []) {
+      for (const p of r.points || []) {
+        minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+        minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]);
+      }
+    }
+    if (!Number.isFinite(minX)) { minX = -10; maxX = 10; minZ = -10; maxZ = 10; }
+    const span = Math.max(maxX - minX, maxZ - minZ, 6);
+    const cell = Number.isFinite(opts.gridStep) ? Math.max(0.8, opts.gridStep) : Math.max(1.2, Math.min(2.0, span / 34));
+    const cols = Math.min(44, Math.max(2, Math.ceil((maxX - minX) / cell) + 1));
+    const rows = Math.min(44, Math.max(2, Math.ceil((maxZ - minZ) / cell) + 1));
+    const stepX = (maxX - minX) / Math.max(1, cols - 1);
+    const stepZ = (maxZ - minZ) / Math.max(1, rows - 1);
+
+    // Reserve indices 0 & 1 for dynamic start & goal on each query
+    const nodes = [null, null];
+    const adj = [[], []];
+    const addNode = n => { const idx = nodes.length; nodes.push(n); adj.push([]); return idx; };
+    const link = (i, j, costMul = 1) => {
+      const a = nodes[i], b = nodes[j];
+      const w = Math.hypot(a.x - b.x, a.z - b.z, (a.y - b.y) * 1.35) * costMul;
+      adj[i].push({ to: j, w });
+      adj[j].push({ to: i, w });
+    };
+
+    const cellNodes = Array.from({ length: rows }, () => Array.from({ length: cols }, () => []));
+    for (let r = 0; r < rows; r++) {
+      const z = minZ + r * stepZ;
+      for (let c = 0; c < cols; c++) {
+        const x = minX + c * stepX;
+        const layers = sampleAllWalkableLayersAt(data, x, z, { compiled, openingsByFloor });
+        for (const l of layers) {
+          const idx = addNode({ x: Number(x.toFixed(2)), z: Number(z.toFixed(2)), y: l.y, via: l.kind, surfaceId: l.surfaceId, roomId: l.roomId, floorId: l.floorId });
+          cellNodes[r][c].push(idx);
+        }
+      }
+    }
+
+    const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const listA = cellNodes[r][c];
+        if (!listA.length) continue;
+        for (const [dc, dr] of dirs) {
+          const nr = r + dr, nc = c + dc;
+          if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+          const listB = cellNodes[nr][nc];
+          if (!listB.length) continue;
+          for (const ia of listA) {
+            for (const ib of listB) {
+              if (canTraverseDirect(nodes[ia], nodes[ib], agentRadius)) link(ia, ib);
+            }
+          }
+        }
+      }
+    }
+
+    const connectPortalToGrid = idx => {
+      const n = nodes[idx];
+      const cc = Math.max(0, Math.min(cols - 1, Math.round((n.x - minX) / (stepX || 1))));
+      const cr = Math.max(0, Math.min(rows - 1, Math.round((n.z - minZ) / (stepZ || 1))));
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -2; dc <= 2; dc++) {
+          const rr = cr + dr, ccc = cc + dc;
+          if (rr < 0 || rr >= rows || ccc < 0 || ccc >= cols) continue;
+          for (const j of cellNodes[rr][ccc]) {
+            if (j === idx) continue;
+            if (Math.hypot(nodes[j].x - n.x, nodes[j].z - n.z) <= Math.max(stepX, stepZ) * 2.4 && canTraverseDirect(n, nodes[j], agentRadius)) {
+              link(idx, j);
+            }
+          }
+        }
+      }
+    };
+
+    const portalIds = [];
+    for (const d of data.doors || []) {
+      if (!d?.points || d.points.length !== 2) continue;
+      const st = overrides[d.id] ?? d.initial ?? 'open';
+      if (st === 'closed' && !opts.ignoreClosedDoors) continue;
+      const p0 = d.points[0], p1 = d.points[1];
+      const mx = (p0[0] + p1[0]) * 0.5, mz = (p0[1] + p1[1]) * 0.5;
+      const dx = p1[0] - p0[0], dz = p1[1] - p0[1];
+      const len = Math.hypot(dx, dz) || 1;
+      const nx = dz / len, nz = -dx / len;
+      const dy = elevMap.get(d.floorId) ?? 0;
+      const dMid = addNode({ x: mx, z: mz, y: dy, via: 'door', doorId: d.id, floorId: d.floorId });
+      portalIds.push(dMid);
+      connectPortalToGrid(dMid);
+      for (const sgn of [-1, 1]) {
+        const sx = mx + nx * 0.72 * sgn, sz = mz + nz * 0.72 * sgn;
+        const sh = sampleUnifiedGround(data, sx, sz, dy, { compiled, openingsByFloor, overrides, stepHeight: 0.9, allowDrop: true });
+        if (sh && sh.walkable) {
+          const sIdx = addNode({ x: sx, z: sz, y: sh.y, via: 'door-side', floorId: sh.floorId, roomId: sh.roomId, surfaceId: sh.surfaceId });
+          portalIds.push(sIdx);
+          if (canTraverseDirect(nodes[dMid], nodes[sIdx], agentRadius * 0.65)) link(dMid, sIdx);
+          connectPortalToGrid(sIdx);
+        }
+      }
+    }
+
+    const roomsByFloor = new Map();
+    for (const r of data.rooms || []) {
+      if (!roomsByFloor.has(r.floorId)) roomsByFloor.set(r.floorId, []);
+      roomsByFloor.get(r.floorId).push(r);
+    }
+    for (const st of data.stairs || []) {
+      const ramp = G?.resolveStairRamp ? G.resolveStairRamp(st, roomsByFloor, id => elevMap.get(id) ?? 0) : null;
+      if (!ramp) continue;
+      const nLM = addNode({ x: ramp.lowMouth[0], z: ramp.lowMouth[1], y: ramp.lowElev, via: 'stair-entry', floorId: ramp.lowFloorId });
+      const nLE = addNode({ x: ramp.lowEdge[0], z: ramp.lowEdge[1], y: ramp.lowElev, via: 'stair', floorId: ramp.lowFloorId });
+      const nHE = addNode({ x: ramp.highEdge[0], z: ramp.highEdge[1], y: ramp.upperElev, via: 'stair', floorId: ramp.upperFloorId });
+      const nHM = addNode({ x: ramp.highMouth[0], z: ramp.highMouth[1], y: ramp.upperElev, via: 'stair-exit', floorId: ramp.upperFloorId });
+      link(nLM, nLE); link(nLE, nHE, 1.05); link(nHE, nHM);
+      connectPortalToGrid(nLM); connectPortalToGrid(nHM);
+      portalIds.push(nLM, nHM);
+    }
+
+    for (const s of compiled.surfaces || []) {
+      if (!s.walkable || !Array.isArray(s.points) || s.points.length < 3 || !s.bbox) continue;
+      const b = s.bbox;
+      const cx = (b.minX + b.maxX) * 0.5, cz = (b.minZ + b.maxZ) * 0.5;
+      const ch = T.sampleSurfaceAt(data, cx, cz, (b.minY + b.maxY) * 0.5, { compiled, stepHeight: 1.5, allowDrop: true });
+      if (ch && ch.walkable) {
+        const idx = addNode({ x: cx, z: cz, y: ch.y, via: 'terrain', surfaceId: ch.surfaceId });
+        connectPortalToGrid(idx);
+        portalIds.push(idx);
+      }
+      if (s.kind === 'bridge' || Math.min(b.maxX - b.minX, b.maxZ - b.minZ) < cell * 1.8) {
+        for (const e of s.boundaryEdges || []) {
+          if (e.style !== 'open') continue;
+          const mx = (e.a[0] + e.b[0]) * 0.5, mz = (e.a[1] + e.b[1]) * 0.5;
+          const my = (e.yA + e.yB) * 0.5;
+          const ox = e.outNormal ? e.outNormal[0] : 0, oz = e.outNormal ? e.outNormal[1] : 0;
+          for (const off of [-0.55, 0.55]) {
+            const px = mx + ox * off, pz = mz + oz * off;
+            const ph = sampleUnifiedGround(data, px, pz, my, { compiled, openingsByFloor, overrides, stepHeight: 0.85, allowDrop: true });
+            if (ph && ph.walkable) {
+              const pIdx = addNode({ x: px, z: pz, y: ph.y, via: 'bridge-seam', surfaceId: ph.surfaceId, roomId: ph.roomId });
+              connectPortalToGrid(pIdx);
+              portalIds.push(pIdx);
+            }
+          }
+        }
+      }
+    }
+
+    // Inject centerline nodes along road / cave_path splines (so narrow curved corridors never miss axis-aligned grid cells!)
+    // Every edge STILL strictly verifies continuous walkable ground and unified blockers.
+    for (const sp of compiled.splines || []) {
+      if ((sp.kind !== 'road' && sp.kind !== 'cave_path') || !Array.isArray(sp._sampled) || sp._sampled.length < 2) continue;
+      let prevIdx = -1;
+      for (let si = 0; si < sp._sampled.length; si += 2) {
+        const pt = sp._sampled[si];
+        const sh = sampleUnifiedGround(data, pt[0], pt[1], Number.isFinite(pt[2]) ? pt[2] : 0, { compiled, openingsByFloor, overrides, stepHeight: 1.5, allowDrop: true });
+        if (!sh || !sh.walkable) { prevIdx = -1; continue; }
+        const pIdx = addNode({ x: Number(pt[0].toFixed(2)), z: Number(pt[1].toFixed(2)), y: sh.y, via: 'spline', surfaceId: sh.surfaceId, roomId: sh.roomId });
+        connectPortalToGrid(pIdx);
+        portalIds.push(pIdx);
+        if (prevIdx >= 0 && canTraverseDirect(nodes[prevIdx], nodes[pIdx], agentRadius)) link(prevIdx, pIdx);
+        prevIdx = pIdx;
+      }
+    }
+
+    for (let i = 0; i < portalIds.length; i++) {
+      for (let j = i + 1; j < portalIds.length; j++) {
+        const a = nodes[portalIds[i]], b = nodes[portalIds[j]];
+        if (Math.hypot(a.x - b.x, a.z - b.z) <= cell * 2.8 && canTraverseDirect(a, b, agentRadius)) {
+          link(portalIds[i], portalIds[j]);
+        }
+      }
+    }
+
+    const graph = {
+      nodes, adj, cellNodes, portalIds, minX, minZ, cols, rows, stepX, stepZ, cell,
+      agentRadius, compiled, openingsByFloor, overrides, elevMap, canTraverseDirect,
+    };
+    if (!byComp) { byComp = new Map(); navGraphCache.set(compiled, byComp); }
+    if (byComp.size > 24) byComp.clear();
+    byComp.set(cacheKey, graph);
+    return graph;
+  }
+
+  // Unified multi-layer A* pathfinding across freeform terrain, slopes, bridges, caves, rooms, doors, and stairs.
+  function findUnifiedMultiLayerNavPath(data, start, goal, opts = {}) {
+    if (!data || !start || !goal) return null;
+    const graph = opts.graph || buildSpatialNavGraph(data, opts);
+    const { nodes, adj, cellNodes, portalIds, minX, minZ, cols, rows, stepX, stepZ, cell, agentRadius, compiled, openingsByFloor, overrides, elevMap, canTraverseDirect } = graph;
+
+    const startHintY = Number.isFinite(start.y) ? start.y : (start.floorId ? (elevMap.get(start.floorId) ?? 0) : 0);
+    const goalHintY = Number.isFinite(goal.y) ? goal.y : (goal.floorId ? (elevMap.get(goal.floorId) ?? 0) : 0);
+    const sHit = sampleUnifiedGround(data, start.x, start.z, startHintY, { compiled, openingsByFloor, overrides, stepHeight: 1.5, allowDrop: true });
+    const gHit = sampleUnifiedGround(data, goal.x, goal.z, goalHintY, { compiled, openingsByFloor, overrides, stepHeight: 1.5, allowDrop: true });
+    if (!sHit || !sHit.walkable || !gHit || !gHit.walkable) return null;
+
+    const startNode = { x: start.x, z: start.z, y: sHit.y, via: 'start', surfaceId: sHit.surfaceId || null, roomId: sHit.roomId || null, floorId: sHit.floorId || null };
+    const goalNode = { x: goal.x, z: goal.z, y: gHit.y, via: 'goal', surfaceId: gHit.surfaceId || null, roomId: gHit.roomId || null, floorId: gHit.floorId || null };
+
+    if (canTraverseDirect(startNode, goalNode, agentRadius)) {
+      return [startNode, goalNode];
+    }
+
+    // Find valid connections from startNode (0) and into goalNode (1) without mutating cached graph adjacency!
+    const gatherConnections = ep => {
+      const out = [];
+      const seenIdx = new Set();
+      const cc = Math.max(0, Math.min(cols - 1, Math.round((ep.x - minX) / (stepX || 1))));
+      const cr = Math.max(0, Math.min(rows - 1, Math.round((ep.z - minZ) / (stepZ || 1))));
+      for (let dr = -2; dr <= 2; dr++) {
+        for (let dc = -2; dc <= 2; dc++) {
+          const rr = cr + dr, ccc = cc + dc;
+          if (rr < 0 || rr >= rows || ccc < 0 || ccc >= cols) continue;
+          for (const j of cellNodes[rr][ccc]) {
+            if (seenIdx.has(j)) continue;
+            const nb = nodes[j];
+            const dist = Math.hypot(nb.x - ep.x, nb.z - ep.z);
+            if (dist <= Math.max(stepX, stepZ) * 2.5 && canTraverseDirect(ep, nb, agentRadius)) {
+              seenIdx.add(j);
+              out.push({ to: j, w: Math.hypot(nb.x - ep.x, nb.z - ep.z, (nb.y - ep.y) * 1.35) });
+            }
+          }
+        }
+      }
+      for (const pid of portalIds) {
+        if (seenIdx.has(pid)) continue;
+        const nb = nodes[pid];
+        const dist = Math.hypot(nb.x - ep.x, nb.z - ep.z);
+        if (dist <= cell * 3.0 && canTraverseDirect(ep, nb, agentRadius)) {
+          seenIdx.add(pid);
+          out.push({ to: pid, w: Math.hypot(nb.x - ep.x, nb.z - ep.z, (nb.y - ep.y) * 1.35) });
+        }
+      }
+      return out;
+    };
+
+    const startEdges = gatherConnections(startNode);
+    const goalEdges = gatherConnections(goalNode);
+    if (!startEdges.length || !goalEdges.length) return null;
+    const goalNeighborMap = new Map(goalEdges.map(e => [e.to, e.w]));
+
+    const N = nodes.length;
+    const gScore = new Float64Array(N).fill(Infinity);
+    const fScore = new Float64Array(N).fill(Infinity);
+    const prev = new Int32Array(N).fill(-1);
+    const closed = new Uint8Array(N);
+    const h = i => {
+      const n = i === 0 ? startNode : (i === 1 ? goalNode : nodes[i]);
+      return Math.hypot(n.x - goalNode.x, n.z - goalNode.z, (n.y - goalNode.y) * 1.2);
+    };
+    gScore[0] = 0;
+    fScore[0] = h(0);
+    const open = [0];
+
+    while (open.length) {
+      let bestPos = 0;
+      for (let k = 1; k < open.length; k++) {
+        if (fScore[open[k]] < fScore[open[bestPos]]) bestPos = k;
+      }
+      const u = open[bestPos];
+      open[bestPos] = open[open.length - 1];
+      open.pop();
+      if (u === 1) break;
+      if (closed[u]) continue;
+      closed[u] = 1;
+
+      const edges = u === 0 ? startEdges : adj[u];
+      for (let ei = 0; ei < edges.length; ei++) {
+        const e = edges[ei];
+        if (closed[e.to]) continue;
+        const cand = gScore[u] + e.w;
+        if (cand < gScore[e.to]) {
+          prev[e.to] = u;
+          gScore[e.to] = cand;
+          fScore[e.to] = cand + h(e.to);
+          open.push(e.to);
+        }
+      }
+      if (u >= 2 && goalNeighborMap.has(u) && !closed[1]) {
+        const cand = gScore[u] + goalNeighborMap.get(u);
+        if (cand < gScore[1]) {
+          prev[1] = u;
+          gScore[1] = cand;
+          fScore[1] = cand;
+          open.push(1);
+        }
+      }
+    }
+
+    if (prev[1] === -1) return null;
+    const rawPath = [];
+    for (let cur = 1; cur !== -1; cur = prev[cur]) {
+      rawPath.push(cur === 0 ? startNode : (cur === 1 ? goalNode : nodes[cur]));
+    }
+    rawPath.reverse();
+
+    const smooth = [rawPath[0]];
+    let i = 0;
+    while (i < rawPath.length - 1) {
+      let furthest = i + 1;
+      for (let j = Math.min(rawPath.length - 1, i + 8); j > i + 1; j--) {
+        if (rawPath[j].via === 'stair' || rawPath[j].via === 'door') continue;
+        if (canTraverseDirect(rawPath[i], rawPath[j], agentRadius * 1.05)) {
+          furthest = j;
+          break;
+        }
+      }
+      smooth.push(rawPath[furthest]);
+      i = furthest;
+    }
+    return smooth;
+  }
+
+  // Unified terrain + hybrid dynamic reachability solver (never returns 0 states or fake-passes blocked terrain!).
+  function analyzeUnifiedTerrainReachability(data, opts = {}) {
+    const startTime = Date.now();
+    const G = root.WorkbenchGeometry;
+    const T = root.WorkbenchTerrain;
+    const pm = G.normalizePlayerMetrics(data?.meta?.player);
+    const jumpMetrics = G.measureJumpMetrics(pm);
+    const compiled = T.compileTerrain(data);
+    const floors = data?.floors || [];
+    const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const rooms = (data?.rooms || []).filter(r => Array.isArray(r.points) && r.points.length >= 3);
+    const walkableSurfaces = (compiled.surfaces || []).filter(s => s.walkable && s.bbox);
+    const objects = data?.objects || [];
+    const enemies = data?.enemies || [];
+    const rules = G.collectTriggerRules(data);
+
+    // 1) Resolve authoritative start point
+    const mainRoute = (data?.routes || []).find(r => r.kind === 'main' && Array.isArray(r.points) && r.points.length);
+    const spawnObj = objects.find(o => o.kind === 'spawn');
+    const firstStory = (data?.storyNodes || [])[0];
+    let startPt = null;
+    if (mainRoute) {
+      const p0 = mainRoute.points[0];
+      startPt = { x: p0[0], z: p0[1], y: Number.isFinite(p0[2]) ? p0[2] : (elevMap.get(mainRoute.floorId) ?? 0) };
+    } else if (spawnObj?.center) {
+      startPt = { x: spawnObj.center[0], z: spawnObj.center[1], y: elevMap.get(spawnObj.floorId) ?? 0 };
+    } else if (firstStory?.position) {
+      startPt = { x: firstStory.position[0], z: firstStory.position[1], y: firstStory.position[2] ?? 0 };
+    } else if (walkableSurfaces.length) {
+      const b = walkableSurfaces[0].bbox;
+      startPt = { x: (b.minX + b.maxX) * 0.5, z: (b.minZ + b.maxZ) * 0.5, y: (b.minY + b.maxY) * 0.5 };
+    } else if (rooms.length) {
+      const c = polyCenter2D(rooms[0].points);
+      startPt = { x: c[0], z: c[1], y: elevMap.get(rooms[0].floorId) ?? 0 };
+    }
+    const startHit = startPt ? sampleUnifiedGround(data, startPt.x, startPt.z, startPt.y, { compiled, stepHeight: 2.0, allowDrop: true }) : null;
+    if (startHit && startHit.walkable) startPt = { x: startPt.x, z: startPt.z, y: startHit.y };
+
+    // 2) State-space BFS over trigger rules (doors/objects unlocked by reachable switches, zones, kills, plates)
+    const initOverrides = {};
+    for (const d of data?.doors || []) initOverrides[d.id] = d.initial || 'open';
+    for (const o of objects) if (o.initial) initOverrides[o.id] = o.initial;
+
+    const entityPoint = id => {
+      const obj = objects.find(o => o.id === id);
+      if (obj) {
+        if (Array.isArray(obj.center) && obj.center.length >= 2) {
+          const y = Number.isFinite(obj.elevation) ? obj.elevation : ((elevMap.get(obj.floorId) ?? 0) + (obj.baseHeight || 0));
+          return { x: obj.center[0], z: obj.center[1], y };
+        }
+        if (Array.isArray(obj.points) && obj.points.length >= 3) {
+          const c = polyCenter2D(obj.points);
+          return { x: c[0], z: c[1], y: (elevMap.get(obj.floorId) ?? 0) + (obj.baseHeight || 0) };
+        }
+      }
+      const en = enemies.find(e => e.id === id);
+      if (en && Array.isArray(en.center)) return { x: en.center[0], z: en.center[1], y: Number.isFinite(en.elevation) ? en.elevation : (elevMap.get(en.floorId) ?? 0) };
+      const rm = rooms.find(r => r.id === id);
+      if (rm) { const c = polyCenter2D(rm.points); return { x: c[0], z: c[1], y: elevMap.get(rm.floorId) ?? 0 }; }
+      const ts = walkableSurfaces.find(s => s.id === id);
+      if (ts) return { x: (ts.bbox.minX + ts.bbox.maxX) * 0.5, z: (ts.bbox.minZ + ts.bbox.maxZ) * 0.5, y: (ts.bbox.minY + ts.bbox.maxY) * 0.5 };
+      const sn = (data?.storyNodes || []).find(n => n.id === id);
+      if (sn && Array.isArray(sn.position)) return { x: sn.position[0], z: sn.position[1], y: sn.position[2] ?? 0 };
+      return null;
+    };
+
+    const maxStates = Math.min(64, Number.isFinite(opts.maxStates) ? opts.maxStates : 32);
+    const seen = new Set();
+    const stateKey = ov => Object.keys(ov).sort().map(k => `${k}=${ov[k]}`).join('|');
+    const queue = [{ overrides: initOverrides, trace: [] }];
+    seen.add(stateKey(initOverrides));
+    let statesExplored = 0;
+    let bestOverrides = initOverrides;
+    let bestTrace = [];
+    const reachableRegionIds = new Set();
+    const reachableEntityIds = new Set();
+    const goals = G.extractLevelGoals(data);
+    const goalBestState = new Map();
+
+    // Helper: check if player can walk to point pt OR to an unblocked interaction point within radius around a solid prop/switch/enemy
+    const canReachPointOrNear = (pt, overrides, interactRadius = 0) => {
+      if (!startPt || !pt) return null;
+      const direct = findUnifiedMultiLayerNavPath(data, startPt, pt, { compiled, overrides });
+      if (direct && direct.length >= 2) return direct;
+      if (interactRadius > 0.2) {
+        const ring = [
+          [interactRadius, 0], [-interactRadius, 0], [0, interactRadius], [0, -interactRadius],
+          [interactRadius * 0.72, interactRadius * 0.72], [-interactRadius * 0.72, interactRadius * 0.72],
+          [interactRadius * 0.72, -interactRadius * 0.72], [-interactRadius * 0.72, -interactRadius * 0.72],
+        ];
+        for (const [ox, oz] of ring) {
+          const cand = { x: pt.x + ox, z: pt.z + oz, y: pt.y };
+          const p = findUnifiedMultiLayerNavPath(data, startPt, cand, { compiled, overrides });
+          if (p && p.length >= 2) return p;
+        }
+      }
+      return null;
+    };
+
+    while (queue.length && statesExplored < maxStates && (Date.now() - startTime) < (opts.timeBudgetMs ?? 6000)) {
+      const cur = queue.shift();
+      statesExplored++;
+      if (!startPt || !startHit) break;
+
+      // Test all goals in this state
+      for (const g of goals) {
+        if (goalBestState.has(g.id) || !Array.isArray(g.point)) continue;
+        const path = canReachPointOrNear({ x: g.point[0], z: g.point[1], y: g.targetY }, cur.overrides, 0.9);
+        if (path && path.length >= 2) {
+          goalBestState.set(g.id, { path, trace: cur.trace.slice(), overrides: { ...cur.overrides } });
+          bestOverrides = cur.overrides;
+          bestTrace = cur.trace;
+        }
+      }
+
+      // Explore reachable trigger rules that mutate doors/objects (supports BOTH links[].to and events[].actions!)
+      for (const r of rules) {
+        const toTargets = Array.isArray(r.to) ? r.to.filter(t => t && t.id && t.state) : [];
+        const actions = (r.actions || []).filter(a => a && (a.type === 'set_state' || a.type === 'toggle_state' || a.type === 'unlock_node') && (a.targetId || a.target));
+        if (!toTargets.length && !actions.length) continue;
+        // Check if rule's trigger sources are reachable in current state (allowing interaction reach around solid switches/enemies!)
+        const srcs = Array.isArray(r.from) ? r.from : [];
+        if (!srcs.length) continue;
+        let canTrigger = false;
+        if (r.triggerType === 'kill_all') {
+          canTrigger = srcs.every(sid => Boolean(canReachPointOrNear(entityPoint(sid), cur.overrides, 1.35)));
+        } else {
+          canTrigger = srcs.some(sid => Boolean(canReachPointOrNear(entityPoint(sid), cur.overrides, 1.35)));
+        }
+        if (!canTrigger) continue;
+        const nextOv = { ...cur.overrides };
+        let changed = false;
+        for (const t of toTargets) {
+          if (nextOv[t.id] !== t.state) {
+            nextOv[t.id] = t.state;
+            changed = true;
+          }
+        }
+        for (const a of actions) {
+          const tgt = a.targetId || a.target;
+          if (a.type === 'set_state' && a.state && nextOv[tgt] !== a.state) {
+            nextOv[tgt] = a.state;
+            changed = true;
+          } else if (a.type === 'toggle_state') {
+            nextOv[tgt] = nextOv[tgt] === 'open' ? 'closed' : 'open';
+            changed = true;
+          }
+        }
+        if (!changed) continue;
+        const k = stateKey(nextOv);
+        if (!seen.has(k)) {
+          seen.add(k);
+          queue.push({
+            overrides: nextOv,
+            trace: [...cur.trace, { type: 'trigger_rule', ruleId: r.id, triggerType: r.triggerType, from: srcs }],
+          });
+        }
+      }
+    }
+
+    // Evaluate all rooms, walkable terrain surfaces, enemies, objects, and storyNodes under bestOverrides
+    const roomStates = {};
+    const terrainStates = {};
+    const confirmedReachableRooms = [];
+    const trulyUnreachableRooms = [];
+    const walkReachableRooms = [];
+    const regionReachability = {};
+    const entityReachability = {};
+    const interactionReachability = {};
+
+    for (const r of rooms) {
+      const c = polyCenter2D(r.points);
+      const ry = elevMap.get(r.floorId) ?? 0;
+      const pInit = startPt ? findUnifiedMultiLayerNavPath(data, startPt, { x: c[0], z: c[1], y: ry }, { compiled, overrides: initOverrides }) : null;
+      const pBest = pInit || (startPt ? findUnifiedMultiLayerNavPath(data, startPt, { x: c[0], z: c[1], y: ry }, { compiled, overrides: bestOverrides }) : null);
+      if (pInit) walkReachableRooms.push(r.id);
+      if (pBest) {
+        confirmedReachableRooms.push(r.id);
+        reachableRegionIds.add(r.id);
+        roomStates[r.id] = { status: 'confirmed_reachable', via: pInit ? 'walk' : 'mechanism' };
+      } else {
+        trulyUnreachableRooms.push(r.id);
+        roomStates[r.id] = { status: 'truly_unreachable', reason: 'no-unified-nav-path' };
+      }
+      regionReachability[r.id] = { kind: 'room', status: pBest ? 'reachable' : 'unreachable' };
+    }
+
+    for (const s of walkableSurfaces) {
+      const cx = (s.bbox.minX + s.bbox.maxX) * 0.5, cz = (s.bbox.minZ + s.bbox.maxZ) * 0.5;
+      // Pick an interior walkable point of the surface
+      let testPt = null;
+      const midHit = T.sampleSurfaceAt(data, cx, cz, (s.bbox.minY + s.bbox.maxY) * 0.5, { compiled, stepHeight: 5, allowDrop: true });
+      if (midHit && midHit.walkable && midHit.surfaceId === s.id) {
+        testPt = { x: cx, z: cz, y: midHit.y };
+      } else if (s.triData.length) {
+        const wTri = s.triData.find(td => td.walkable);
+        if (wTri) testPt = { x: (wTri.a[0] + wTri.b[0] + wTri.c[0]) / 3, z: (wTri.a[2] + wTri.b[2] + wTri.c[2]) / 3, y: (wTri.a[1] + wTri.b[1] + wTri.c[1]) / 3 };
+      }
+      const pBest = (startPt && testPt) ? findUnifiedMultiLayerNavPath(data, startPt, testPt, { compiled, overrides: bestOverrides }) : null;
+      const status = pBest ? 'confirmed_reachable' : 'truly_unreachable';
+      terrainStates[s.id] = { status, kind: s.kind, layer: s.layer };
+      regionReachability[s.id] = { kind: 'terrain', surfaceKind: s.kind, status: pBest ? 'reachable' : 'unreachable' };
+      if (pBest) reachableRegionIds.add(s.id);
+    }
+
+    for (const o of objects) {
+      const pt = entityPoint(o.id);
+      const ok = Boolean(startPt && pt && findUnifiedMultiLayerNavPath(data, startPt, pt, { compiled, overrides: bestOverrides }));
+      entityReachability[o.id] = { kind: o.kind, status: ok ? 'reachable' : 'unreachable' };
+      if (['switch', 'pressure-plate', 'trigger-zone'].includes(o.kind)) {
+        interactionReachability[o.id] = { kind: o.kind, status: ok ? 'reachable' : 'unreachable' };
+      }
+      if (ok) reachableEntityIds.add(o.id);
+    }
+    for (const e of enemies) {
+      const pt = entityPoint(e.id);
+      const ok = Boolean(startPt && pt && findUnifiedMultiLayerNavPath(data, startPt, pt, { compiled, overrides: bestOverrides }));
+      entityReachability[e.id] = { kind: 'enemy', status: ok ? 'reachable' : 'unreachable' };
+      if (ok) reachableEntityIds.add(e.id);
+    }
+
+    const goalResults = goals.map(g => {
+      const solved = goalBestState.get(g.id);
+      return {
+        id: g.id,
+        label: g.label,
+        kind: g.kind,
+        required: g.required,
+        status: solved ? 'confirmed_completable' : 'unreachable',
+        failureReason: solved ? null : 'no-unified-nav-path-to-goal',
+        pathLength: solved ? solved.path.length : 0,
+      };
+    });
+    const reqGoals = goalResults.filter(g => g.required);
+    const unreachableReq = reqGoals.filter(g => g.status !== 'confirmed_completable');
+    let clearStatus = 'manual_verification_required';
+    let clearReason = 'No completion goal declared or derived for this map.';
+    if (reqGoals.length > 0 && unreachableReq.length === 0) {
+      clearStatus = 'confirmed_clearable';
+      clearReason = `All ${reqGoals.length}/${reqGoals.length} required goal(s) reached via unified multi-layer terrain+room navigation (${statesExplored} state(s) explored).`;
+    } else if (queue.length || !startHit?.walkable) {
+      clearReason = 'Incomplete navigation search: budget exhausted or no supported start.';
+    } else if (unreachableReq.length > 0) {
+      clearStatus = 'unclearable';
+      clearReason = `Required goal(s) unreachable via unified navigation: ${unreachableReq.map(g => g.id).join(', ')}`;
+    }
+    const solutionTrace = bestTrace.concat(
+      goalResults.filter(g => goalBestState.has(g.id)).map(g => ({
+        type: 'reach_goal',
+        goalId: g.id,
+        waypoints: goalBestState.get(g.id).path.length,
+      }))
+    );
+
+    return {
+      startRoomId: startHit?.roomId || startHit?.surfaceId || null,
+      startSurfaceId: startHit?.surfaceId || null,
+      elapsedMs: Date.now() - startTime,
+      statesExplored,
+      budgetExceeded: queue.length > 0,
+      unifiedTerrainSolver: true,
+      playerCapabilities: {
+        climbEnabled: pm.climb.enabled,
+        climbMaxHeightM: pm.climb.maxHeight,
+        climbAllowChained: pm.climb.allowChained,
+        jumpEnabled: pm.jump.enabled,
+        jumpAllowRunJump: pm.jump.allowRunJump,
+        jumpAirControl: pm.jump.airControl,
+        horizontalSpeedModel: G.JUMP_HORIZONTAL_MODEL,
+        measuredJumpApexM: jumpMetrics.actualApexM,
+        measuredJumpMaxGapM: jumpMetrics.effectiveGapMaxM,
+        measuredJumpRunGapM: jumpMetrics.effectiveGapRunM,
+      },
+      walkReachableRooms,
+      confirmedReachableRooms,
+      potentiallyReachableRooms: [],
+      capabilityOnlyRooms: [],
+      trulyUnreachableRooms,
+      requiresManualVerification: [],
+      oneWayTraps: [],
+      returnBlockedRooms: [],
+      outOfMetricsLinks: [],
+      crateTransportIssues: [],
+      uncertainIntraRoomPaths: [],
+      roomStates,
+      terrainStates,
+      regionReachability,
+      entityReachability,
+      interactionReachability,
+      goalValidation: {
+        goals: goalResults,
+        allRequiredCompleted: reqGoals.length > 0 && unreachableReq.length === 0,
+        summary: clearReason,
+      },
+      levelClearability: {
+        status: clearStatus,
+        fullGameplayVerified: false,
+        verifiedGoals: reqGoals.length - unreachableReq.length,
+        totalRequiredGoals: reqGoals.length,
+        failedGoals: unreachableReq.map(g => ({ id: g.id, status: g.status, reason: g.failureReason })),
+        solutionTrace,
+        traceVerification: { ok: false, verifiedSteps: 0, totalSteps: solutionTrace.length, failedStep: null, failures: ['navigation-only-no-gameplay-replay'] },
+        reason: clearReason,
+      },
+      platforms: [],
+    };
+  }
+
+  const spatialApi = {
+    segDist2D,
+    segCross2D,
+    segToSegDist2D,
+    segmentBlocked,
+    sampleAllWalkableLayersAt,
+    sampleUnifiedGround,
+    collectUnifiedBlockers,
+    findUnifiedMultiLayerNavPath,
+    analyzeUnifiedTerrainReachability,
+  };
+  root.WorkbenchSpatial = spatialApi;
+  if (typeof module === 'object' && module.exports) module.exports = spatialApi;
 })(typeof window !== 'undefined' ? window : globalThis);
 
 
@@ -14024,9 +15901,9 @@
     const snapshot = {
       node: { pos: node.position, roomId: node.roomId, surfaceId: node.surfaceId, cutsceneId: node.cutsceneId, prereqs: node.prereqs, objectives: node.objectives, onEnterActions: node.onEnterActions, onCompleteActions: node.onCompleteActions },
       rooms: (data.rooms || []).filter(r => refs.has(r.id)).map(r => ({ id: r.id, points: r.points, wallHeight: r.wallHeight })),
-      surfaces: (data.terrain?.surfaces || []).filter(s => refs.has(s.id) || (Array.isArray(s.points) && s.points.some(p => near(p[0], p[1])))).map(s => ({ id: s.id, elevation: s.elevation, points: s.points, profile: s.elevationProfile })),
+      surfaces: (data.terrain?.surfaces || []).filter(s => refs.has(s.id) || (Array.isArray(s.points) && s.points.some(p => near(p[0], p[1])))).map(s => ({ id: s.id, elevation: s.elevation, points: s.points, profile: s.elevationProfile, mesh: s.mesh, heightfield: s.heightfield, border: s.borderStyle, edges: s.edgeOverrides, walkable: s.walkable, slope: s.maxSlopeDeg })),
       enemies: (data.enemies || []).filter(e => refs.has(e.id) || refs.has(e.roomId) || (Array.isArray(e.center) && near(e.center[0], e.center[1]))).map(e => ({ id: e.id, center: e.center, hp: e.hp, tier: e.tier })),
-      objects: (data.objects || []).filter(o => refs.has(o.id) || (Array.isArray(o.points) && o.points.some(p => near(p[0], p[1])))).map(o => ({ id: o.id, points: o.points, kind: o.kind })),
+      objects: (data.objects || []).filter(o => refs.has(o.id) || (Array.isArray(o.points) && o.points.some(p => near(p[0], p[1])))).map(o => ({ id: o.id, points: o.points, kind: o.kind, solid: o.solid, height: o.height, states: o.states })),
       cutscene: (data.cutscenes || []).find(c => c.id === node.cutsceneId) || null,
       art: (data.art || []).filter(a => refs.has(a.id) || (Array.isArray(a.position) && near(a.position[0], a.position[1]))).map(a => ({ id: a.id, pos: a.position, kind: a.kind })),
       vfx: (data.vfx || []).filter(v => refs.has(v.id) || (Array.isArray(v.position) && near(v.position[0], v.position[1]))).map(v => ({ id: v.id, pos: v.position, kind: v.kind })),

@@ -4,6 +4,7 @@
 (() => {
   'use strict';
 
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const REVIEW_LABELS = {
     pending: { label: '待审', color: '#8f98a6' },
     approved: { label: '已通过', color: '#38b588' },
@@ -94,9 +95,9 @@
           const info = REVIEW_LABELS[st] || REVIEW_LABELS.pending;
           const isSel = n.id === selectedStoryNodeId;
           const isDone = doneSet.has(n.id);
-          return `<button type="button" class="ng-pill${isSel ? ' active' : ''}${isDone ? ' done' : ''}" data-node-id="${n.id}" title="${n.title || n.id} (${info.label})">`
+          return `<button type="button" class="ng-pill${isSel ? ' active' : ''}${isDone ? ' done' : ''}" data-node-id="${esc(n.id)}" title="${esc(n.title || n.id)} (${info.label})">`
             + `<span class="ng-dot" style="background:${info.color}"></span>`
-            + `${n.step ? `#${n.step} ` : ''}${n.title || n.id}</button>`;
+            + `${n.step ? `#${esc(n.step)} ` : ''}${esc(n.title || n.id)}</button>`;
         }).join('');
         strip.querySelectorAll('[data-node-id]').forEach(btn => {
           btn.onclick = () => {
@@ -116,21 +117,21 @@
           const st = node.review?.status || 'pending';
           const info = REVIEW_LABELS[st] || REVIEW_LABELS.pending;
           const prereqText = (node.prereqs || []).length ? `前置：${node.prereqs.join(', ')}` : '起始节点';
-          const recheckNote = st === 'needs_recheck' && node.review?.recheckReason ? `<div class="ng-warn">⚠ ${node.review.recheckReason}</div>` : '';
+          const recheckNote = st === 'needs_recheck' && node.review?.recheckReason ? `<div class="ng-warn">⚠ ${esc(node.review.recheckReason)}</div>` : '';
           detail.innerHTML = `
             <div class="ng-node-head">
-              <strong>${node.step ? `#${node.step} ` : ''}${node.title || node.id}</strong>
+              <strong>${node.step ? `#${esc(node.step)} ` : ''}${esc(node.title || node.id)}</strong>
               <span class="ng-badge" style="border-color:${info.color};color:${info.color}">${info.label}</span>
             </div>
-            <div class="ng-meta">${node.branch === 'side' ? '支线' : '主线'} · ${node.kind || 'explore'} · ${prereqText}</div>
-            <p class="ng-desc">${node.description || ''}</p>
+            <div class="ng-meta">${node.branch === 'side' ? '支线' : '主线'} · ${esc(node.kind || 'explore')} · ${esc(prereqText)}</div>
+            <p class="ng-desc">${esc(node.description || '')}</p>
             ${recheckNote}
             <div class="ng-btn-row">
               <button type="button" id="ngRunFromStartBtn" class="ng-btn-go">▶ 从头连续体验</button>
               <button type="button" id="ngRunFromNodeBtn">▶ 从此处连续</button>
               <button type="button" id="ngPreviewNodeBtn">🎯 单节点预览</button>
             </div>
-            <textarea id="ngReviewMemo" rows="2" placeholder="策划审核备注（自动保存到地图数据）…">${node.review?.memo || ''}</textarea>
+            <textarea id="ngReviewMemo" rows="2" placeholder="策划审核备注（自动保存到地图数据）…">${esc(node.review?.memo || '')}</textarea>
             <div class="ng-btn-row">
               <button type="button" data-review-set="approved">✓ 通过</button>
               <button type="button" data-review-set="needs_revision">✎ 需修改</button>
@@ -164,8 +165,8 @@
       if (csList) {
         csList.innerHTML = cutscenes.length ? cutscenes.map(c => `
           <div class="ng-mini-row">
-            <span>🎬 ${c.name || c.id} (${c.duration}s)</span>
-            <button type="button" data-cs-play="${c.id}">▶ 预览</button>
+            <span>🎬 ${esc(c.name || c.id)} (${esc(c.duration)}s)</span>
+            <button type="button" data-cs-play="${esc(c.id)}">▶ 预览</button>
           </div>`).join('') : '<span class="wb-hint">暂无演出</span>';
         csList.querySelectorAll('[data-cs-play]').forEach(b => {
           b.onclick = () => {
@@ -180,15 +181,20 @@
       if (tBox) {
         tBox.innerHTML = surfaces.length ? surfaces.map(s => `
           <div class="ng-mini-row">
-            <span>⛰ ${s.name || s.id} (${s.kind || 'ground'})</span>
+            <button type="button" data-t-sel="${esc(s.id)}" style="border:none;background:none;padding:0;text-align:left;cursor:pointer;color:inherit;font:inherit" title="选中并在统一属性面板编辑形状/顶点/笔刷">⛰ ${esc(s.name || s.id)} (${esc(s.kind || 'ground')})</button>
             <div>
-              <button type="button" data-t-raise="${s.id}" title="抬高中心区域 +0.6m">+高</button>
-              <button type="button" data-t-lower="${s.id}" title="压低中心区域 -0.6m">-低</button>
+              <button type="button" data-t-raise="${esc(s.id)}" title="抬高中心区域 +0.6m">+高</button>
+              <button type="button" data-t-lower="${esc(s.id)}" title="压低中心区域 -0.6m">-低</button>
             </div>
           </div>`).join('') : '<span class="wb-hint">当前为纯房间模式（无自由地形面）</span>';
+        tBox.querySelectorAll('[data-t-sel]').forEach(b => b.onclick = () => {
+          wb.setTool?.('edit');
+          wb.select?.(b.dataset.tSel);
+        });
         const sculpt = (sid, delta) => {
           const s = surfaces.find(x => x.id === sid);
           if (!s || !window.WorkbenchTerrain) return;
+          wb.pushUndoSnapshot?.();
           const pts = s.points || (s.mesh?.vertices || []).map(v => [v[0], v[2]]);
           const cx = pts.length ? pts.reduce((a, p) => a + p[0], 0) / pts.length : 0;
           const cz = pts.length ? pts.reduce((a, p) => a + p[1], 0) / pts.length : 0;
@@ -207,10 +213,10 @@
         ];
         avBox.innerHTML = items.length ? items.map(it => `
           <div class="ng-mini-row">
-            <span>${it.kind === 'art' ? '🗿' : '✨'} ${it.name}</span>
+            <span>${it.kind === 'art' ? '🗿' : '✨'} ${esc(it.name)}</span>
             <div>
-              <button type="button" data-av-toggle="${it.kind}:${it.id}">${it.on ? '隐' : '显'}</button>
-              <button type="button" data-av-del="${it.kind}:${it.id}">删</button>
+              <button type="button" data-av-toggle="${it.kind}:${esc(it.id)}">${it.on ? '隐' : '显'}</button>
+              <button type="button" data-av-del="${it.kind}:${esc(it.id)}">删</button>
             </div>
           </div>`).join('') : '<span class="wb-hint">暂无程序化美术/特效</span>';
         avBox.querySelectorAll('[data-av-toggle]').forEach(b => {

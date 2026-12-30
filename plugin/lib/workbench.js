@@ -114,6 +114,7 @@
       routes: data.routes || [],
       stairs: data.stairs || [],
       water: data.water || [],
+      terrain: data.terrain?.surfaces || [],
     };
   }
 
@@ -121,6 +122,7 @@
     const groups = entityGroups(data);
     return [
       ...groups.rooms.map(e => ({ ...e, _type: 'room' })),
+      ...groups.terrain.map(e => ({ ...e, _type: 'terrain' })),
       ...groups.objects.map(e => ({ ...e, _type: 'object' })),
       ...groups.enemies.map(e => ({ ...e, _type: 'enemy' })),
       ...groups.doors.map(e => ({ ...e, _type: 'door' })),
@@ -196,6 +198,7 @@
 
   function floorMatches(entity) {
     if (isAllFloors()) return true;
+    if (entity._type === 'terrain') return !entity.floorId || floorSelected(entity.floorId);
     if (entity.fromFloorId && entity.toFloorId) return floorSelected(entity.fromFloorId) || floorSelected(entity.toFloorId);
     if (entity.kind === 'wall') return floorSelected(currentOf(entity).floorId ?? entity.floorId);
     return floorSelected(entity.floorId);
@@ -404,7 +407,8 @@
         const fill = s.material?.color || s.color || '#7e9368';
         const dash = s.borderStyle === 'cliff' ? '0.6 0.4' : (s.borderStyle === 'railing' ? '0.35 0.35' : '');
         const op = s.kind === 'overhang' || s.kind === 'cave_ceiling' ? 0.25 : 0.72;
-        html += `<polygon class="wb-terrain wb-hit" data-id="${esc(s.id)}" points="${svgPoint(pts)}" fill="${esc(fill)}" fill-opacity="${op}" stroke="#3f4638" stroke-width="0.16" ${dash ? `stroke-dasharray="${dash}"` : ''}><title>${esc(s.name || s.id)} (${esc(s.kind || 'ground')})</title></polygon>`;
+        const selCls = state.selected === s.id ? ' selected' : '';
+        html += `<polygon class="wb-terrain wb-hit${selCls}" data-id="${esc(s.id)}" points="${svgPoint(pts)}" fill="${esc(fill)}" fill-opacity="${op}" stroke="#3f4638" stroke-width="0.16" ${dash ? `stroke-dasharray="${dash}"` : ''}><title>${esc(s.name || s.id)} (${esc(s.kind || 'ground')})</title></polygon>`;
       }
       for (const sp of data.terrain.splines || []) {
         if (!Array.isArray(sp.points) || sp.points.length < 2) continue;
@@ -1066,6 +1070,11 @@
         redoEdit();
         return;
       }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd' && canEditShortcut && state.selected) {
+        event.preventDefault();
+        duplicateEntity(state.selected);
+        return;
+      }
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key === '?') { toggleHelp(); event.preventDefault(); }
       else if (event.key === 'Escape' && !$('helpPanel').hidden) toggleHelp(false);
@@ -1078,7 +1087,7 @@
       }
       else if (event.key.toLowerCase() === 'r' && canEditShortcut && state.selected) {
         const rec = findRawEntity(state.selected);
-        if (rec && (rec.type === 'stairs' || (rec.type === 'object' && rec.entity.kind === 'ladder'))) {
+        if (rec && (rec.type === 'stairs' || rec.type === 'terrain' || rec.type === 'room' || (rec.type === 'object' && (rec.entity.kind === 'ladder' || rec.entity.kind === 'wall' || rec.entity.kind === 'cover')))) {
           event.preventDefault();
           updateEntityField(state.selected, { rotateDelta: event.shiftKey ? 1 : -1 });
         }
@@ -1287,6 +1296,17 @@
   function commitMapMutation(reason = 'edit') {
     if (!state.data) return;
     if (state.key) maps[state.key] = state.data;
+    // Automatically reground terrain-bound entities & invalidate affected story node reviews on map edits
+    if (reason !== 'undo' && reason !== 'redo') {
+      if (state.data.terrain?.surfaces?.length && window.WorkbenchTerrain?.regroundEntitiesOnTerrain) {
+        if (reason.includes('terrain') || reason === 'edit-drag' || reason === 'edit-resize' || reason === 'edit-props' || reason.startsWith('place-')) {
+          window.WorkbenchTerrain.regroundEntitiesOnTerrain(state.data);
+        }
+      }
+      if (Array.isArray(state.data.storyNodes) && state.data.storyNodes.length && window.WorkbenchNextGen?.invalidateAffectedStoryReviews) {
+        window.WorkbenchNextGen.invalidateAffectedStoryReviews(state.undoStack.at(-1) || state.data, state.data);
+      }
+    }
     state.validation = validate(state.data);
     invalidateGeometryCaches();
     renderFloors();
@@ -1417,6 +1437,7 @@
     if (!state.data || !id) return null;
     const map = [
       ['room', state.data.rooms],
+      ['terrain', state.data.terrain?.surfaces],
       ['object', state.data.objects],
       ['enemy', state.data.enemies],
       ['door', state.data.doors],
@@ -1437,6 +1458,8 @@
 
   const PLACE_LABELS = {
     room: '房间',
+    terrain: '自由地块',
+    wall: '独立墙体',
     door: '门',
     window: '窗户',
     cover: '掩体',
@@ -1522,9 +1545,36 @@
       };
       (state.data.doors ||= []).push(created);
       ptsForBounds = projected;
-    } else if (['cover', 'interaction', 'trigger-zone', 'pressure-plate', 'crate-light', 'crate-heavy', 'platform', 'loot', 'gate', 'extract'].includes(kind)) {
+    } else if (kind === 'terrain') {
+      pushUndoSnapshot();
+      const id = makeUniqueId('ts');
+      const idx = id.split('_').pop();
+      const T = window.WorkbenchTerrain;
+      const floorObj = (state.data.floors || []).find(f => f.id === floorId);
+      const baseElev = Number.isFinite(floorObj?.elevation) ? floorObj.elevation : 0;
+      const baseHull = [[cx - 6, cz - 4.5], [cx + 5.5, cz - 5], [cx + 7, cz + 1], [cx + 3, cz + 5.5], [cx - 4.5, cz + 4.8], [cx - 7, cz - 0.5]];
+      const pts = T?.noisyPolygon ? T.noisyPolygon(baseHull, { levels: 1, amplitude: 0.14, seed: Date.now() & 0xffff }) : baseHull;
+      created = {
+        id,
+        name: `自由地块 ${idx}`,
+        kind: 'ground',
+        walkable: true,
+        solid: true,
+        layer: 0,
+        borderStyle: 'open',
+        elevation: baseElev,
+        maxSlopeDeg: 40,
+        points: pts,
+        material: { color: '#7e9368' },
+      };
+      state.data.terrain ||= { surfaces: [], splines: [] };
+      state.data.terrain.surfaces ||= [];
+      state.data.terrain.surfaces.push(created);
+      ptsForBounds = pts;
+    } else if (['wall', 'cover', 'interaction', 'trigger-zone', 'pressure-plate', 'crate-light', 'crate-heavy', 'platform', 'loot', 'gate', 'extract'].includes(kind)) {
       pushUndoSnapshot();
       const presets = {
+        wall: { prefix: 'wall', kind: 'wall', name: '独立墙体', hw: 2.0, hh: 0.25, solid: true, height: 2.8, wallType: 'wall', color: '#8f887d', note: '统一独立墙体：可放置在房间或自由地形上，共享碰撞、导航与属性编辑' },
         cover: { prefix: 'cov', kind: 'cover', name: '掩体', hw: 1.0, hh: 0.5, solid: true, height: 1.3 },
         interaction: { prefix: 'sw', kind: 'interaction', name: '机关开关', hw: 0.5, hh: 0.5, solid: false, height: 1.2, note: '3D 漫游走近按 F 键交互触发' },
         'trigger-zone': { prefix: 'tz', kind: 'trigger-zone', name: '触发区', hw: 1.0, hh: 1.0, solid: false, height: 0.08, color: '#2f8f8b', note: '可设为进入绊线、踩压踏板或占点读条区' },
@@ -1567,6 +1617,7 @@
         height: p.height,
         points: pts,
       };
+      if (p.wallType) created.wallType = p.wallType;
       if (p.walkable) created.walkable = true;
       if (p.climbable) created.climbable = true;
       if (p.movable) created.movable = { ...p.movable, initialPosition: [cx, cz, 0], resetPosition: [cx, cz, 0] };
@@ -1574,23 +1625,35 @@
       if (p.note) created.note = p.note;
       if (p.initialState) created.initialState = p.initialState;
       if (p.states) created.states = p.states;
+      // If placed on freeform terrain outside rooms, bind surfaceId & ground elevation automatically!
+      if (!findRoomAtPoint([cx, cz], floorId) && state.data.terrain?.surfaces?.length && window.WorkbenchTerrain?.sampleSurfaceAt) {
+        const hit = window.WorkbenchTerrain.sampleSurfaceAt(state.data, cx, cz, 0, { stepHeight: 16, allowDrop: true });
+        if (hit && hit.walkable) {
+          created.surfaceId = hit.surfaceId;
+          created.elevation = Number(hit.y.toFixed(3));
+        }
+      }
       (state.data.objects ||= []).push(created);
       ptsForBounds = pts;
     } else if (kind === 'enemy') {
       const room = findRoomAtPoint([cx, cz], floorId) || findRoomAtPoint(pt, floorId);
-      if (!room) {
-        toast('敌人必须放在已有房间内部，请先点击房间内空白处');
+      const tHit = !room && state.data.terrain?.surfaces?.length && window.WorkbenchTerrain?.sampleSurfaceAt
+        ? (window.WorkbenchTerrain.sampleSurfaceAt(state.data, cx, cz, 0, { stepHeight: 16, allowDrop: true })
+          || window.WorkbenchTerrain.sampleSurfaceAt(state.data, pt[0], pt[1], 0, { stepHeight: 16, allowDrop: true }))
+        : null;
+      if (!room && !(tHit && tHit.walkable)) {
+        toast('敌人必须放在已有房间或可行走自由地形内部，请点击可行走区域');
         return null;
       }
       pushUndoSnapshot();
       const id = makeUniqueId('enemy');
       const idx = id.split('_').pop();
-      const pos = findRoomAtPoint([cx, cz], floorId) ? [cx, cz] : [Number(pt[0].toFixed(2)), Number(pt[1].toFixed(2))];
+      const pos = (room ? findRoomAtPoint([cx, cz], floorId) : (tHit && tHit.walkable)) ? [cx, cz] : [Number(pt[0].toFixed(2)), Number(pt[1].toFixed(2))];
       created = {
         id,
         name: `敌人 ${idx}`,
-        floorId: room.floorId,
-        roomId: room.id,
+        floorId: room ? room.floorId : floorId,
+        ...(room ? { roomId: room.id } : { surfaceId: tHit.surfaceId, elevation: Number(tHit.y.toFixed(3)) }),
         enemyType: 'grunt',
         tier: 'normal',
         branch: 'main',
@@ -1775,7 +1838,7 @@
     if (!state.data || !fromId || !toId || fromId === toId) return null;
     const fromRec = findRawEntity(fromId);
     const toRec = findRawEntity(toId);
-    if (!fromRec || !['object', 'enemy', 'room'].includes(fromRec.type)) {
+    if (!fromRec || !['object', 'enemy', 'room', 'terrain'].includes(fromRec.type)) {
       toast('触发源必须是物件/开关、敌人或房间');
       return null;
     }
@@ -1836,7 +1899,7 @@
   function createTriggerRule({ fromId, triggerType, triggerConfig = {}, require = 'all', actionType, doorId, doorState = 'open', objectId, objectState, npcId, destRoomId, alertTargetId, patrol = false, message = '', name } = {}) {
     if (!state.data || !fromId) return null;
     const fromRec = findRawEntity(fromId);
-    if (!fromRec || !['object', 'enemy', 'room'].includes(fromRec.type)) {
+    if (!fromRec || !['object', 'enemy', 'room', 'terrain'].includes(fromRec.type)) {
       toast('触发源必须是开关/物件、触发区、敌人或房间');
       return null;
     }
@@ -2003,7 +2066,7 @@
   function handleLinkClick(targetId) {
     const ent = targetId ? indexData(state.data).get(targetId) : null;
     if (!state.linkSourceId) {
-      if (!ent || !['object', 'enemy', 'room'].includes(ent._type)) {
+      if (!ent || !['object', 'enemy', 'room', 'terrain'].includes(ent._type)) {
         toast('第 1 步：请先点击作为触发源的 开关/物件、敌人 或 房间');
         return;
       }
@@ -2039,8 +2102,14 @@
   function deleteEntity(id) {
     const rec = findRawEntity(id);
     if (!rec) return false;
-    if (rec.type === 'room' && (state.data.rooms || []).length <= 1) {
-      toast('地图至少需要保留 1 个房间，无法删除');
+    const roomCount = (state.data.rooms || []).length;
+    const terrainCount = (state.data.terrain?.surfaces || []).length;
+    if (rec.type === 'room' && roomCount <= 1 && terrainCount === 0) {
+      toast('地图至少需要保留 1 个房间或自由地块，无法删除');
+      return false;
+    }
+    if (rec.type === 'terrain' && terrainCount <= 1 && roomCount === 0) {
+      toast('地图至少需要保留 1 个房间或自由地块，无法删除');
       return false;
     }
     if (rec.type === 'route' && rec.entity.kind === 'main' &&
@@ -2052,9 +2121,12 @@
     const removedIds = new Set([id]);
     const idx = rec.list.findIndex(item => item.id === id);
     if (idx >= 0) rec.list.splice(idx, 1);
-    if (rec.type === 'room' && Array.isArray(state.data.enemies)) {
+    if ((rec.type === 'room' || rec.type === 'terrain') && Array.isArray(state.data.enemies)) {
       state.data.enemies = state.data.enemies.filter(enemy => {
-        if (enemy.roomId === id) { removedIds.add(enemy.id); return false; }
+        if ((rec.type === 'room' && enemy.roomId === id) || (rec.type === 'terrain' && enemy.surfaceId === id)) {
+          removedIds.add(enemy.id);
+          return false;
+        }
         return true;
       });
     }
@@ -2086,6 +2158,37 @@
     toast(`已删除 ${typeLabel(rec.type)}「${rec.entity.name || id}」（Ctrl+Z 可撤销）`);
     emitToolChanged();
     return true;
+  }
+
+  function duplicateEntity(id) {
+    const rec = findRawEntity(id);
+    if (!rec || !['room', 'terrain', 'object', 'enemy', 'stairs', 'water'].includes(rec.type)) return null;
+    pushUndoSnapshot();
+    const clone = JSON.parse(JSON.stringify(rec.entity));
+    const prefix = rec.type === 'terrain' ? 'ts' : rec.type;
+    clone.id = makeUniqueId(prefix);
+    clone.name = `${rec.entity.name || rec.entity.id} 副本`;
+    const dx = 2.0, dz = 2.0;
+    if (rec.type === 'terrain' && window.WorkbenchTerrain?.transformSurface) {
+      window.WorkbenchTerrain.transformSurface(clone, { dx, dz });
+    } else if (Array.isArray(clone.points)) {
+      clone.points = clone.points.map(p => (p.length >= 3 ? [Number((p[0] + dx).toFixed(2)), Number((p[1] + dz).toFixed(2)), p[2]] : [Number((p[0] + dx).toFixed(2)), Number((p[1] + dz).toFixed(2))]));
+      if (Array.isArray(clone.states)) {
+        for (const st of clone.states) {
+          if (Array.isArray(st?.points)) st.points = st.points.map(p => [Number((p[0] + dx).toFixed(2)), Number((p[1] + dz).toFixed(2))]);
+        }
+      }
+      if (clone.movable?.enabled) syncMovableCrateHomeFromPoints(clone);
+    } else if (Array.isArray(clone.center)) {
+      clone.center = [Number((clone.center[0] + dx).toFixed(2)), Number((clone.center[1] + dz).toFixed(2))];
+    }
+    rec.list.push(clone);
+    if (Array.isArray(clone.points)) ensureBoundsInclude(clone.points);
+    else if (Array.isArray(clone.center)) ensureBoundsInclude([clone.center]);
+    commitMapMutation(`duplicate-${rec.type}`);
+    select(clone.id);
+    toast(`已复制 ${typeLabel(rec.type)}「${clone.name}」（Ctrl+Z 可撤销）`);
+    return clone;
   }
 
   // One-click roof geometry for a room that declares covered / partial but has none. The roof is a
@@ -2181,6 +2284,54 @@
           ensureBoundsInclude(ent.points);
         }
       }
+      if (Number.isFinite(patch.rotateDelta) && Array.isArray(ent.points) && ent.points.length >= 3) {
+        const deg = Number(patch.rotateDelta) * 15;
+        const rad = deg * Math.PI / 180;
+        const cx = ent.points.reduce((s, p) => s + p[0], 0) / ent.points.length;
+        const cz = ent.points.reduce((s, p) => s + p[1], 0) / ent.points.length;
+        const cos = Math.cos(rad), sin = Math.sin(rad);
+        ent.points = ent.points.map(p => [
+          Number((cx + (p[0] - cx) * cos - (p[1] - cz) * sin).toFixed(2)),
+          Number((cz + (p[0] - cx) * sin + (p[1] - cz) * cos).toFixed(2)),
+        ]);
+        ensureBoundsInclude(ent.points);
+      }
+    } else if (rec.type === 'terrain') {
+      const T = window.WorkbenchTerrain;
+      if (typeof patch.kind === 'string' && (!T?.SURFACE_KINDS || T.SURFACE_KINDS.includes(patch.kind))) ent.kind = patch.kind;
+      if (typeof patch.borderStyle === 'string' && (!T?.BORDER_STYLES || T.BORDER_STYLES.includes(patch.borderStyle))) ent.borderStyle = patch.borderStyle;
+      if (typeof patch.walkable === 'boolean') ent.walkable = patch.walkable;
+      if (typeof patch.solid === 'boolean') ent.solid = patch.solid;
+      if (Number.isFinite(patch.layer)) ent.layer = Math.round(patch.layer);
+      if (Number.isFinite(patch.maxSlopeDeg) && patch.maxSlopeDeg >= 5 && patch.maxSlopeDeg <= 85) ent.maxSlopeDeg = Number(patch.maxSlopeDeg);
+      if (Number.isFinite(patch.elevation)) {
+        const oldE = Number.isFinite(ent.elevation) ? ent.elevation : (Number.isFinite(ent.elevationProfile?.baseY) ? ent.elevationProfile.baseY : 0);
+        const dy = Number(patch.elevation) - oldE;
+        if (T?.transformSurface) T.transformSurface(ent, { dy });
+        else ent.elevation = Number(patch.elevation);
+        ent.elevation = Number(patch.elevation);
+        if (ent.elevationProfile) ent.elevationProfile.baseY = Number(patch.elevation);
+      }
+      if (typeof patch.color === 'string' && patch.color.trim()) {
+        ent.material = { ...(ent.material || {}), color: patch.color.trim() };
+        ent.color = patch.color.trim();
+      }
+      if (Number.isFinite(patch.rotateDelta) || Number.isFinite(patch.rotateDeg)) {
+        const deg = Number.isFinite(patch.rotateDeg) ? Number(patch.rotateDeg) : Number(patch.rotateDelta) * 15;
+        if (T?.transformSurface) T.transformSurface(ent, { rotateDeg: deg });
+        if (Array.isArray(ent.points)) ensureBoundsInclude(ent.points);
+      }
+      if (patch.terrainEdgeOverride && Number.isInteger(patch.terrainEdgeOverride.edgeIndex)) {
+        const ei = String(patch.terrainEdgeOverride.edgeIndex);
+        if (!ent.edgeOverrides || Array.isArray(ent.edgeOverrides)) {
+          const map = {};
+          if (Array.isArray(ent.edgeOverrides)) ent.edgeOverrides.forEach((ov, idx) => { if (ov) map[String(ov.edgeIndex ?? idx)] = ov; });
+          ent.edgeOverrides = map;
+        }
+        if (!patch.terrainEdgeOverride.kind) delete ent.edgeOverrides[ei];
+        else ent.edgeOverrides[ei] = { kind: patch.terrainEdgeOverride.kind, ...(Number.isFinite(patch.terrainEdgeOverride.height) ? { height: patch.terrainEdgeOverride.height } : {}) };
+      }
+      commitReason = 'edit-terrain';
     } else if (rec.type === 'door') {
       if (patch.initial === 'open' || patch.initial === 'closed') {
         ent.initial = patch.initial;
@@ -2850,6 +3001,26 @@
         sel.points.forEach((p, idx) => {
           html += `<circle class="wb-edit-handle" data-edit-route="${esc(sel.id)}" data-edit-idx="${idx}" cx="${p[0]}" cy="${-p[1]}" r="${hr.toFixed(2)}"><title>拖动调整路线点 #${idx + 1}</title></circle>`;
         });
+      } else if (sel && sel._type === 'terrain' && Array.isArray(sel.points) && sel.points.length >= 3) {
+        const hr = Math.max(0.32, size * 0.42);
+        const mr = Math.max(0.22, size * 0.28);
+        const pts = sel.points;
+        // Edge midpoint '+' handles for inserting vertices anywhere along irregular contour
+        for (let idx = 0; idx < pts.length; idx++) {
+          const a = pts[idx], b = pts[(idx + 1) % pts.length];
+          const mx = (a[0] + b[0]) * 0.5, mz = (a[1] + b[1]) * 0.5;
+          html += `<circle class="wb-terrain-mid" data-terrain-mid="${esc(sel.id)}" data-edge-idx="${idx}" cx="${mx}" cy="${-mz}" r="${mr.toFixed(2)}"><title>点击在边 #${idx + 1} 中点插入新顶点</title></circle>`;
+        }
+        // Vertex drag handles (Shift+click or right-click deletes vertex when > 3 vertices)
+        pts.forEach((p, idx) => {
+          html += `<circle class="wb-terrain-vtx" data-terrain-vtx="${esc(sel.id)}" data-vtx-idx="${idx}" cx="${p[0]}" cy="${-p[1]}" r="${hr.toFixed(2)}"><title>拖动轮廓顶点 #${idx + 1}（Shift+点 或 右键 删除顶点）</title></circle>`;
+        });
+        if (state.terrainBrush?.mode && state.terrainBrush.hover) {
+          const [bx, bz] = state.terrainBrush.hover;
+          const br = Math.max(0.8, Number(state.terrainBrush.radius) || 3.5);
+          const cls = (state.terrainBrush.mode === 'erase' || state.terrainBrush.mode === 'lower') ? 'wb-brush-ring erase' : 'wb-brush-ring';
+          html += `<circle class="${cls}" cx="${bx}" cy="${-bz}" r="${br.toFixed(2)}"/>`;
+        }
       } else if (sel && ['room', 'object', 'stairs'].includes(sel._type) && floorMatches(sel)) {
         const rect = isAxisRect(sel.points);
         if (rect) {
@@ -3806,7 +3977,7 @@
   const WALL_STYLE_LABELS = { wall: '实体墙', low_wall: '半高隔墙 / 矮墙', railing: '栏杆' };
 
   function typeLabel(type) {
-    return ({ room: '房间', object: '物件', enemy: '敌人', door: '门', window: '窗户', route: '路线', stairs: '楼梯', water: '水面', link: '机关连线', event: '触发事件' })[type] || type;
+    return ({ room: '房间', terrain: '自由地形', object: '物件', enemy: '敌人', door: '门', window: '窗户', route: '路线', stairs: '楼梯', water: '水面', link: '机关连线', event: '触发事件' })[type] || type;
   }
 
   const TRIGGER_FRIENDLY_LABELS = {
@@ -3851,7 +4022,7 @@
     if (entity._type === 'enemy') {
       allowedTriggers = ['stealth_sight', 'kill'];
       defaultTrigger = entity.showSightRange === true ? 'stealth_sight' : 'kill';
-    } else if (entity._type === 'room') {
+    } else if (entity._type === 'room' || entity._type === 'terrain') {
       allowedTriggers = ['enter_zone', 'clear_room', 'capture_point'];
       const hasEnemiesInRoom = enemies.some(e => e.roomId === entity.id);
       defaultTrigger = hasEnemiesInRoom ? 'clear_room' : 'enter_zone';
@@ -4802,6 +4973,49 @@
       archBoxHtml = `<div class="wb-rule-hint" data-window-host>${hostH === undefined
         ? '⚠ 该窗户不在任何实体墙上（开放边、栏杆或门洞位置不能开窗），不会渲染。'
         : `所在墙高 ${num(hostH)} m：窗台以下 ${num(band.sill)} m 为实体墙，玻璃 ${num(band.sill)}–${num(band.head)} m，窗楣以上 ${num(Math.max(0, hostH - band.head))} m 为实体墙${band.exceeds ? '（⚠ 窗台 + 窗高超出墙高，已按墙高截断）' : ''}。`}窗户是静态建筑结构，不改变碰撞与通行。</div>`;
+    } else if (entity._type === 'terrain') {
+      const T = window.WorkbenchTerrain;
+      const kinds = T?.SURFACE_KINDS || ['ground', 'slope', 'bridge', 'cave_floor', 'cliff', 'riverbed', 'platform', 'road', 'overhang'];
+      const borders = T?.BORDER_STYLES || ['open', 'wall', 'cave_wall', 'railing', 'cliff', 'hedge', 'drop', 'cliff_drop'];
+      const curElev = Number.isFinite(entity.elevation) ? entity.elevation : (Number.isFinite(entity.elevationProfile?.baseY) ? entity.elevationProfile.baseY : 0);
+      const curCol = entity.material?.color || entity.color || '#7e9368';
+      const vCount = Array.isArray(entity.points) ? entity.points.length : 0;
+      const brushMode = state.terrainBrush?.mode || '';
+      const brushRadius = state.terrainBrush?.radius || 3.5;
+      const ovObj = entity.edgeOverrides && !Array.isArray(entity.edgeOverrides) ? entity.edgeOverrides : {};
+      const edgeOvRows = Array.isArray(entity.points) ? entity.points.slice(0, 16).map((_, ei) => {
+        const curOv = ovObj[String(ei)]?.kind || ovObj[ei]?.kind || '';
+        return `<label for="qeTerrEdge_${ei}">边 #${ei}</label><select id="qeTerrEdge_${ei}" data-terr-edge="${ei}"><option value=""${!curOv ? ' selected' : ''}>默认 (${esc(entity.borderStyle || 'open')})</option>${borders.map(b => `<option value="${b}"${curOv === b ? ' selected' : ''}>${b}</option>`).join('')}</select>`;
+      }).join('') : '';
+      archBoxHtml = `<div class="wb-arch-box">
+        <div class="wb-state-box-title"><span>自由地形属性与塑形</span><code>${vCount} 顶点 · 层 ${entity.layer ?? 0}</code></div>
+        <div class="wb-edit-grid">
+          <label for="qeTerrKind">地貌类型</label><select id="qeTerrKind">${kinds.map(k => `<option value="${k}"${(entity.kind || 'ground') === k ? ' selected' : ''}>${k}</option>`).join('')}</select>
+          <label for="qeTerrBorder">边界阻挡</label><select id="qeTerrBorder">${borders.map(b => `<option value="${b}"${(entity.borderStyle || 'open') === b ? ' selected' : ''}>${b}</option>`).join('')}</select>
+          <label for="qeTerrElev">基准高程(m)</label><input id="qeTerrElev" type="number" step="0.2" value="${esc(num(curElev))}">
+          <label for="qeTerrLayer">高度层</label><input id="qeTerrLayer" type="number" step="1" min="-2" max="5" value="${esc(entity.layer ?? 0)}">
+          <label for="qeTerrSlope">最大坡度(°)</label><input id="qeTerrSlope" type="number" step="2" min="5" max="85" value="${esc(entity.maxSlopeDeg ?? 40)}">
+          <label for="qeTerrColor">地表颜色</label><input id="qeTerrColor" type="color" value="${esc(/^#[0-9a-f]{6}$/i.test(curCol) ? curCol : '#7e9368')}">
+          <label for="qeTerrWalk">可行走</label><label class="wb-inline-check"><input id="qeTerrWalk" type="checkbox"${entity.walkable !== false ? ' checked' : ''}> 允许通行与寻路</label>
+        </div>
+        <div class="wb-edit-row" style="gap:4px;flex-wrap:wrap;margin-top:6px">
+          <button id="qeTerrRotL" type="button">⟲ -15°</button>
+          <button id="qeTerrRotR" type="button">⟳ +15°</button>
+          <button id="qeTerrAddVtx" type="button" title="在最长边中点插入新顶点">＋ 插入顶点</button>
+          <button id="qeTerrDelVtx" type="button" title="删除最后一个轮廓顶点"${vCount <= 3 ? ' disabled' : ''}>－ 删除顶点</button>
+        </div>
+        <div class="wb-edit-row" style="gap:4px;flex-wrap:wrap;margin-top:6px">
+          <span style="font-size:11px;opacity:.8">2D 地形笔刷：</span>
+          <button id="qeBrushOff" type="button" class="${!brushMode ? 'active' : ''}">关闭</button>
+          <button id="qeBrushAdd" type="button" class="${brushMode === 'add' ? 'active' : ''}">＋扩展形状</button>
+          <button id="qeBrushErase" type="button" class="${brushMode === 'erase' ? 'active' : ''}">－裁切形状</button>
+          <button id="qeBrushRaise" type="button" class="${brushMode === 'raise' ? 'active' : ''}">▲抬高</button>
+          <button id="qeBrushLower" type="button" class="${brushMode === 'lower' ? 'active' : ''}">▼压低</button>
+          <input id="qeBrushRadius" type="number" min="1" max="15" step="0.5" value="${esc(brushRadius)}" style="width:52px" title="笔刷半径(m)">
+        </div>
+        <div class="wb-rule-hint">切到「编辑」工具后，可直接拖动白点调整不规则轮廓、点绿点插入顶点、Shift+点白点删顶点，或拖地块内部整体移动。</div>
+        ${edgeOvRows ? `<details class="wb-arch-edges"><summary>单边边界覆写（显式墙 / 开放连接 / 跳落）</summary><div class="wb-edit-grid">${edgeOvRows}</div></details>` : ''}
+      </div>`;
     }
     const quickEditHtml = `<div id="wbQuickEdit" class="wb-edit-box"><h4>${esc(quickEditTitle)}</h4>${baseLayerNote}<div class="wb-edit-grid">${fieldRows.join('')}</div>${archBoxHtml}${directRuleEditorHtml}${objChecks}${enemyChecks}${routeExtra}</div>`;
 
@@ -4826,7 +5040,7 @@
         : '<div class="wb-rule-empty">暂未绑定触发规则，可在下方按「何时发生 → 做什么」两步快速创建。</div>';
 
       let formHtml = '';
-      if (['object', 'enemy', 'room'].includes(entity._type)) {
+      if (['object', 'enemy', 'room', 'terrain'].includes(entity._type)) {
         const rec = recommendTriggerDefaults(entity, state.data);
         const allowedTrigObjs = rec.allowedTriggers
           .map(tid => triggerTypes.find(t => t.id === tid))
@@ -4978,6 +5192,9 @@
     if (entity._type !== 'link' && entity._type !== 'event') {
       inspectorActions.push('<button id="walkToEntityBtn" type="button" title="切到 3D 漫游并自动寻路前往此位置">🚶 3D 漫游至此</button>');
     }
+    if (['room', 'terrain', 'object', 'enemy', 'stairs', 'water'].includes(entity._type)) {
+      inspectorActions.push('<button id="duplicateEntityBtn" type="button" title="复制此元素（快捷键 Ctrl+D，支持 Ctrl+Z 撤销）">📋 复制</button>');
+    }
     inspectorActions.push('<button id="deleteEntityBtn" type="button" class="wb-btn-danger-sm" title="删除此元素（支持 Ctrl+Z 撤销）">🗑 删除</button>');
 
     inspectorEl.dataset.entityId = entity.id;
@@ -4986,7 +5203,64 @@
 
     $('copyContextBtn').onclick = () => copyAiContextPrompt({ includeNotes: true });
     if ($('walkToEntityBtn')) $('walkToEntityBtn').onclick = () => walkToEntity(entity.id);
+    if ($('duplicateEntityBtn')) $('duplicateEntityBtn').onclick = () => duplicateEntity(entity.id);
     if ($('deleteEntityBtn')) $('deleteEntityBtn').onclick = () => deleteEntity(entity.id);
+
+    // Wire freeform terrain Inspector bindings
+    if (entity._type === 'terrain') {
+      if ($('qeTerrKind')) $('qeTerrKind').onchange = e => updateEntityField(entity.id, { kind: e.target.value });
+      if ($('qeTerrBorder')) $('qeTerrBorder').onchange = e => updateEntityField(entity.id, { borderStyle: e.target.value });
+      if ($('qeTerrElev')) $('qeTerrElev').onchange = e => { const v = parseNum(e.target.value, -50, 100); if (v !== null) updateEntityField(entity.id, { elevation: v }); };
+      if ($('qeTerrLayer')) $('qeTerrLayer').onchange = e => { const v = parseNum(e.target.value, -2, 5); if (v !== null) updateEntityField(entity.id, { layer: v }); };
+      if ($('qeTerrSlope')) $('qeTerrSlope').onchange = e => { const v = parseNum(e.target.value, 5, 85); if (v !== null) updateEntityField(entity.id, { maxSlopeDeg: v }); };
+      if ($('qeTerrColor')) $('qeTerrColor').onchange = e => updateEntityField(entity.id, { color: e.target.value });
+      if ($('qeTerrWalk')) $('qeTerrWalk').onchange = e => updateEntityField(entity.id, { walkable: e.target.checked });
+      if ($('qeTerrRotL')) $('qeTerrRotL').onclick = () => updateEntityField(entity.id, { rotateDeg: -15 });
+      if ($('qeTerrRotR')) $('qeTerrRotR').onclick = () => updateEntityField(entity.id, { rotateDeg: 15 });
+      if ($('qeTerrAddVtx')) $('qeTerrAddVtx').onclick = () => {
+        const rec = findRawEntity(entity.id);
+        const pts = rec?.entity?.points;
+        if (!Array.isArray(pts) || pts.length < 3) return;
+        let bestIdx = 0, bestLen = -1;
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i], b = pts[(i + 1) % pts.length];
+          const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (l > bestLen) { bestLen = l; bestIdx = i; }
+        }
+        const a = pts[bestIdx], b = pts[(bestIdx + 1) % pts.length];
+        const mid = [Number(((a[0] + b[0]) * 0.5).toFixed(2)), Number(((a[1] + b[1]) * 0.5).toFixed(2))];
+        pushUndoSnapshot();
+        window.WorkbenchTerrain.applyTerrainEdit(state.data, { type: 'insert_vertex', id: entity.id, edgeIndex: bestIdx, point: mid });
+        commitMapMutation('edit-terrain');
+      };
+      if ($('qeTerrDelVtx')) $('qeTerrDelVtx').onclick = () => {
+        const rec = findRawEntity(entity.id);
+        const pts = rec?.entity?.points;
+        if (!Array.isArray(pts) || pts.length <= 3) return;
+        pushUndoSnapshot();
+        window.WorkbenchTerrain.applyTerrainEdit(state.data, { type: 'delete_vertex', id: entity.id, vertexIndex: pts.length - 1 });
+        commitMapMutation('edit-terrain');
+      };
+      const setBrush = mode => {
+        const r = parseNum($('qeBrushRadius')?.value, 1, 15) ?? (state.terrainBrush?.radius || 3.5);
+        state.terrainBrush = mode ? { mode, radius: r, hover: state.terrainBrush?.hover || null } : null;
+        if (mode && state.tool !== 'edit') setTool('edit', { silent: true });
+        paintTools();
+        inspect(entity.id);
+      };
+      if ($('qeBrushOff')) $('qeBrushOff').onclick = () => setBrush(null);
+      if ($('qeBrushAdd')) $('qeBrushAdd').onclick = () => setBrush('add');
+      if ($('qeBrushErase')) $('qeBrushErase').onclick = () => setBrush('erase');
+      if ($('qeBrushRaise')) $('qeBrushRaise').onclick = () => setBrush('raise');
+      if ($('qeBrushLower')) $('qeBrushLower').onclick = () => setBrush('lower');
+      if ($('qeBrushRadius')) $('qeBrushRadius').onchange = e => {
+        const v = parseNum(e.target.value, 1, 15);
+        if (v !== null && state.terrainBrush) { state.terrainBrush.radius = v; paintTools(); }
+      };
+      for (const sel of inspectorEl.querySelectorAll('select[data-terr-edge]')) {
+        sel.onchange = () => updateEntityField(entity.id, { terrainEdgeOverride: { edgeIndex: Number(sel.dataset.terrEdge), kind: sel.value || null } });
+      }
+    }
 
     // Wire quick property editor fields (safe parseNum preserves 0 and explicit false!).
     if ($('qeName')) $('qeName').onchange = e => updateEntityField(entity.id, { name: e.target.value });
@@ -6068,15 +6342,64 @@
     }, { passive: false });
     svg.addEventListener('pointerdown', event => {
       if (event.button !== 0) return;
-      svg.setPointerCapture(event.pointerId);
-      const resizeEl = state.tool === 'edit' ? event.target.closest('[data-resize-corner]') : null;
-      const patrolEl = state.tool === 'edit' && !resizeEl ? event.target.closest('[data-patrol-enemy]') : null;
-      const handleEl = state.tool === 'edit' && !resizeEl && !patrolEl ? event.target.closest('[data-edit-route]') : null;
+      try { svg.setPointerCapture(event.pointerId); } catch {}
+      const terrVtxEl = state.tool === 'edit' ? event.target.closest('[data-terrain-vtx]') : null;
+      const terrMidEl = state.tool === 'edit' && !terrVtxEl ? event.target.closest('[data-terrain-mid]') : null;
+      const resizeEl = state.tool === 'edit' && !terrVtxEl && !terrMidEl ? event.target.closest('[data-resize-corner]') : null;
+      const patrolEl = state.tool === 'edit' && !terrVtxEl && !terrMidEl && !resizeEl ? event.target.closest('[data-patrol-enemy]') : null;
+      const handleEl = state.tool === 'edit' && !terrVtxEl && !terrMidEl && !resizeEl && !patrolEl ? event.target.closest('[data-edit-route]') : null;
       const targetId = event.target.closest('[data-id]')?.dataset.id || null;
       let editOp = null;
       if (state.tool === 'edit' && state.data) {
         const startPt = planPoint(event);
-        if (patrolEl) {
+        if (state.terrainBrush?.mode && state.selected) {
+          const rec = findRawEntity(state.selected);
+          if (rec && rec.type === 'terrain') {
+            pushUndoSnapshot();
+            const applyBrush = pt => {
+              const T = window.WorkbenchTerrain;
+              if (!T) return;
+              const mode = state.terrainBrush.mode;
+              const radius = Number(state.terrainBrush.radius) || 3.5;
+              if (mode === 'add' || mode === 'erase') {
+                T.brushModifySurface(rec.entity, { x: pt[0], z: pt[1], radius, mode });
+              } else if (mode === 'raise' || mode === 'lower') {
+                T.applyTerrainEdit(state.data, { type: 'sculpt_elevation', id: rec.entity.id, at: [pt[0], pt[1]], radius, delta: mode === 'raise' ? 0.45 : -0.45 });
+              }
+              if (Array.isArray(rec.entity.points)) ensureBoundsInclude(rec.entity.points);
+            };
+            applyBrush(startPt);
+            render();
+            editOp = { kind: 'terrain-brush', entity: rec.entity, applyBrush, lastPt: startPt, startPt, snapshotTaken: true };
+          }
+        } else if (terrVtxEl) {
+          const tid = terrVtxEl.dataset.terrainVtx;
+          const vIdx = Number(terrVtxEl.dataset.vtxIdx);
+          const rec = findRawEntity(tid);
+          if (rec && rec.type === 'terrain' && Array.isArray(rec.entity.points) && rec.entity.points[vIdx]) {
+            if (event.shiftKey && rec.entity.points.length > 3) {
+              pushUndoSnapshot();
+              window.WorkbenchTerrain.applyTerrainEdit(state.data, { type: 'delete_vertex', id: rec.entity.id, vertexIndex: vIdx });
+              commitMapMutation('edit-terrain');
+              toast('已删除地形顶点（Ctrl+Z 可撤销）');
+              return;
+            }
+            editOp = { kind: 'terrain-vtx', entity: rec.entity, idx: vIdx, origPt: [...rec.entity.points[vIdx]], startPt, snapshotTaken: false };
+          }
+        } else if (terrMidEl) {
+          const tid = terrMidEl.dataset.terrainMid;
+          const eIdx = Number(terrMidEl.dataset.edgeIdx);
+          const rec = findRawEntity(tid);
+          if (rec && rec.type === 'terrain' && Array.isArray(rec.entity.points) && rec.entity.points.length >= 3) {
+            const pts = rec.entity.points;
+            const a = pts[eIdx], b = pts[(eIdx + 1) % pts.length];
+            const mid = [Number(((a[0] + b[0]) * 0.5).toFixed(2)), Number(((a[1] + b[1]) * 0.5).toFixed(2))];
+            pushUndoSnapshot();
+            window.WorkbenchTerrain.applyTerrainEdit(state.data, { type: 'insert_vertex', id: tid, edgeIndex: eIdx, point: mid });
+            render();
+            editOp = { kind: 'terrain-vtx', entity: rec.entity, idx: eIdx + 1, origPt: [...pts[eIdx + 1]], startPt, snapshotTaken: true };
+          }
+        } else if (patrolEl) {
           const eid = patrolEl.dataset.patrolEnemy;
           const enemy = (state.data.enemies || []).find(e => e.id === eid);
           const curPatrol = enemy && window.WorkbenchGeometry?.resolveEnemyPatrol ? window.WorkbenchGeometry.resolveEnemyPatrol(enemy, state.data) : null;
@@ -6118,19 +6441,24 @@
           const rawStairs = !rawEnemy && !rawObject && !rawDoor && (state.data.stairs || []).find(s => s.id === targetId);
           const rawWater = !rawEnemy && !rawObject && !rawDoor && !rawStairs && (state.data.water || []).find(w => w.id === targetId);
           const rawRoom = !rawEnemy && !rawObject && !rawDoor && !rawStairs && !rawWater && (state.data.rooms || []).find(r => r.id === targetId);
-          const entity = rawEnemy || rawObject || rawDoor || rawStairs || rawWater || rawRoom || null;
-          const kind = rawEnemy ? 'enemy' : rawObject ? 'object' : rawDoor ? (rawIsWindow ? 'window' : 'door') : rawStairs ? 'stairs' : rawWater ? 'water' : rawRoom ? 'room' : null;
+          const rawTerrain = !rawEnemy && !rawObject && !rawDoor && !rawStairs && !rawWater && !rawRoom && (state.data.terrain?.surfaces || []).find(s => s.id === targetId);
+          const entity = rawEnemy || rawObject || rawDoor || rawStairs || rawWater || rawRoom || rawTerrain || null;
+          const kind = rawEnemy ? 'enemy' : rawObject ? 'object' : rawDoor ? (rawIsWindow ? 'window' : 'door') : rawStairs ? 'stairs' : rawWater ? 'water' : rawRoom ? 'room' : rawTerrain ? 'terrain' : null;
           if (entity && kind) {
             const origPoints = entity.points ? entity.points.map(p => [...p]) : null;
+            const origSnapshot = kind === 'terrain' ? JSON.parse(JSON.stringify(entity)) : null;
             const activeSt = kind === 'object' && Array.isArray(entity.states) && entity.states.length
               ? entity.states.find(s => s.id === (state.overrides[entity.id] ?? entity.initialState ?? entity.states[0].id))
               : null;
             const childEnemies = kind === 'room'
               ? (state.data.enemies || []).filter(e => e.roomId === entity.id && Array.isArray(e.center)).map(e => ({ enemy: e, origCenter: [...e.center] }))
-              : null;
+              : (kind === 'terrain'
+                ? (state.data.enemies || []).filter(e => e.surfaceId === entity.id && Array.isArray(e.center)).map(e => ({ enemy: e, origCenter: [...e.center] }))
+                : null);
             editOp = {
               kind,
               entity,
+              origSnapshot,
               activeSt,
               childEnemies,
               origCenter: entity.center ? [...entity.center] : null,
@@ -6212,6 +6540,26 @@
               op.entity.points = projected;
               ensureBoundsInclude(projected);
             }
+          } else if (op.kind === 'terrain-brush' && op.applyBrush) {
+            if (Math.hypot(curPt[0] - op.lastPt[0], curPt[1] - op.lastPt[1]) >= 0.6) {
+              op.applyBrush(curPt);
+              op.lastPt = curPt;
+            }
+          } else if (op.kind === 'terrain-vtx' && op.origPt) {
+            const nextPt = [snapCoord(op.origPt[0] + dpx, free), snapCoord(op.origPt[1] + dpy, free)];
+            if (op.origPt.length >= 3 && Number.isFinite(op.origPt[2])) nextPt.push(op.origPt[2]);
+            window.WorkbenchTerrain.applyTerrainEdit(state.data, { type: 'move_vertex', id: op.entity.id, vertexIndex: op.idx, point: nextPt });
+            ensureBoundsInclude([nextPt]);
+          } else if (op.kind === 'terrain' && op.origSnapshot) {
+            const copy = JSON.parse(JSON.stringify(op.origSnapshot));
+            window.WorkbenchTerrain?.transformSurface?.(copy, { dx: dpx, dz: dpy });
+            Object.assign(op.entity, copy);
+            if (op.childEnemies) {
+              for (const item of op.childEnemies) {
+                item.enemy.center = [Number((item.origCenter[0] + dpx).toFixed(2)), Number((item.origCenter[1] + dpy).toFixed(2))];
+              }
+            }
+            if (Array.isArray(op.entity.points)) ensureBoundsInclude(op.entity.points);
           } else if (op.kind === 'route-pt') {
             const nextPt = [snapCoord(op.origPt[0] + dpx, free), snapCoord(op.origPt[1] + dpy, free)];
             if (op.origPt.length >= 3 && Number.isFinite(op.origPt[2])) nextPt.push(op.origPt[2]);
@@ -6228,7 +6576,8 @@
     });
     svg.addEventListener('pointerup', event => {
       if (state.drag?.editOp?.snapshotTaken) {
-        commitMapMutation(state.drag.editOp.kind === 'resize' ? 'edit-resize' : 'edit-drag');
+        const k = state.drag.editOp.kind;
+        commitMapMutation(k === 'resize' ? 'edit-resize' : (k.startsWith('terrain') ? 'edit-terrain' : 'edit-drag'));
       } else if (state.drag && !state.drag.moved) {
         if (state.tool === 'place' && state.placeKind) {
           const created = placeEntityAt(state.placeKind, planPoint(event));
@@ -6249,7 +6598,25 @@
       svg.classList.remove('dragging');
     });
     svg.addEventListener('pointercancel', () => { state.drag = null; svg.classList.remove('dragging'); });
+    svg.addEventListener('contextmenu', event => {
+      const terrVtxEl = state.tool === 'edit' ? event.target.closest('[data-terrain-vtx]') : null;
+      if (!terrVtxEl) return;
+      event.preventDefault();
+      const rec = findRawEntity(terrVtxEl.dataset.terrainVtx);
+      const vIdx = Number(terrVtxEl.dataset.vtxIdx);
+      if (rec && rec.type === 'terrain' && Array.isArray(rec.entity.points) && rec.entity.points.length > 3 && rec.entity.points[vIdx]) {
+        pushUndoSnapshot();
+        window.WorkbenchTerrain.applyTerrainEdit(state.data, { type: 'delete_vertex', id: rec.entity.id, vertexIndex: vIdx });
+        commitMapMutation('edit-terrain');
+        toast('已删除地形顶点（Ctrl+Z 可撤销）');
+      }
+    });
     svg.addEventListener('pointermove', event => {
+      if (state.tool === 'edit' && state.terrainBrush?.mode && !state.drag?.moved) {
+        state.terrainBrush.hover = planPoint(event);
+        paintTools();
+        return;
+      }
       if (state.tool !== 'measure' || state.measure.done || !state.measure.points.length || state.drag?.moved) return;
       state.measure.hover = planPoint(event);
       paintTools();
@@ -6604,6 +6971,7 @@
       setLinkMode,
       placeEntityAt,
       deleteEntity,
+      duplicateEntity,
       createMechanismLink,
       createTriggerRule,
       removeMechanismLink,

@@ -1,4 +1,4 @@
-# 白盒图台 Level Workbench v2.0.0
+# 白盒图台 Level Workbench v2.0.1
 
 本插件改编自 **关卡形态要乐奈** 创作的 [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench)。参见[原作许可](BlockoutBench/LICENSE.md)和[改动记录](CHANGELOG.md)。v1.5.10 和 v1.5.11 优化了大型白盒的渲染性能。
 

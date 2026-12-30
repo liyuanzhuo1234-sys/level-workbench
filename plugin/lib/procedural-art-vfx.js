@@ -133,35 +133,44 @@
       group.add(mesh);
       pickables.push(mesh);
 
-      // Subtle contour / edge wireframe accent on cliffs & bridges for immediate spatial readability
-      if (s.boundaryEdges.length && (s.borderStyle === 'cave_wall' || s.borderStyle === 'railing' || s.borderStyle === 'cliff')) {
-        const wallH = s.borderStyle === 'cave_wall' ? 3.8 : (s.borderStyle === 'railing' ? 0.95 : 2.2);
-        const downDir = s.borderStyle === 'cliff' ? -1 : 1;
-        const skirtPos = [];
+      // Per-edge border visuals matching buildTerrainColliders (wall / cave_wall / railing / cliff / hedge)
+      if (s.boundaryEdges.length) {
+        const styleBuckets = new Map();
         for (const e of s.boundaryEdges) {
-          const yA0 = e.yA, yB0 = e.yB;
-          const yA1 = yA0 + downDir * wallH, yB1 = yB0 + downDir * wallH;
-          const ax = e.a[0], az = -e.a[1], bx = e.b[0], bz = -e.b[1];
-          skirtPos.push(ax, yA0, az, bx, yB0, bz, bx, yB1, bz);
-          skirtPos.push(ax, yA0, az, bx, yB1, bz, ax, yA1, az);
+          const st = e.style || s.borderStyle || 'open';
+          if (st !== 'wall' && st !== 'cave_wall' && st !== 'railing' && st !== 'cliff' && st !== 'hedge') continue;
+          if (!styleBuckets.has(st)) styleBuckets.set(st, []);
+          styleBuckets.get(st).push(e);
         }
-        if (skirtPos.length) {
+        for (const [st, edges] of styleBuckets.entries()) {
+          const defH = st === 'cave_wall' ? 3.8 : (st === 'wall' ? 2.8 : (st === 'railing' ? 1.05 : (st === 'hedge' ? 1.5 : 2.2)));
+          const downDir = st === 'cliff' ? -1 : 1;
+          const skirtPos = [];
+          for (const e of edges) {
+            const wallH = Number.isFinite(e.height) ? e.height : defH;
+            const yA0 = e.yA, yB0 = e.yB;
+            const yA1 = yA0 + downDir * wallH, yB1 = yB0 + downDir * wallH;
+            const ax = e.a[0], az = -e.a[1], bx = e.b[0], bz = -e.b[1];
+            skirtPos.push(ax, yA0, az, bx, yB0, bz, bx, yB1, bz);
+            skirtPos.push(ax, yA0, az, bx, yB1, bz, ax, yA1, az);
+          }
+          if (!skirtPos.length) continue;
           const sGeo = new THREE.BufferGeometry();
           sGeo.setAttribute('position', new THREE.Float32BufferAttribute(skirtPos, 3));
           sGeo.computeVertexNormals();
-          const sCol = s.borderStyle === 'railing' ? 0x6b533b : (s.borderStyle === 'cave_wall' ? 0x433f42 : 0x5c5449);
+          const sCol = st === 'railing' ? 0x6b533b : (st === 'cave_wall' ? 0x433f42 : (st === 'wall' ? 0x7c7870 : (st === 'hedge' ? 0x3b5c34 : 0x5c5449)));
           const sMat = new THREE.MeshStandardMaterial({
             color: whiteboxOnly ? 0x999287 : sCol,
             roughness: 0.92,
             side: THREE.DoubleSide,
-            transparent: s.borderStyle === 'railing',
-            opacity: s.borderStyle === 'railing' ? 0.78 : 1.0,
+            transparent: st === 'railing',
+            opacity: st === 'railing' ? 0.78 : 1.0,
           });
           const sMesh = new THREE.Mesh(sGeo, sMat);
-          sMesh.castShadow = s.borderStyle !== 'cliff';
+          sMesh.castShadow = st !== 'cliff';
           sMesh.receiveShadow = true;
-          sMesh.userData = { id: s.id, type: 'terrain', isBorderWall: s.borderStyle === 'cave_wall' };
-          if (s.borderStyle === 'cave_wall') roofOrOverhangMeshes.push(sMesh);
+          sMesh.userData = { id: s.id, type: 'terrain', isBorderWall: st === 'cave_wall' || st === 'wall' };
+          if (st === 'cave_wall') roofOrOverhangMeshes.push(sMesh);
           group.add(sMesh);
         }
       }

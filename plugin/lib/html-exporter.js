@@ -13,17 +13,74 @@
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  function sanitizeMapForPlaytest(rawMap, { includeReviewMemos = false } = {}) {
-    const map = JSON.parse(JSON.stringify(rawMap || {}));
-    if (!includeReviewMemos) {
-      delete map.reviewNotes;
-      if (Array.isArray(map.storyNodes)) {
-        for (const n of map.storyNodes) {
-          if (n && n.review) delete n.review;
-        }
-      }
+  // Explicit whitelist sanitizer: strips internal designIntent, designNotes, provenance,
+  // reviewNotes, planner review status/memos, editor notes, and any non-playtest metadata.
+  function pickKeys(obj, keys) {
+    if (!obj || typeof obj !== 'object') return undefined;
+    const out = {};
+    for (const k of keys) {
+      if (obj[k] !== undefined) out[k] = JSON.parse(JSON.stringify(obj[k]));
     }
-    return map;
+    return out;
+  }
+
+  function sanitizeMapForPlaytest(rawMap, { includeReviewMemos = false } = {}) {
+    const src = rawMap && typeof rawMap === 'object' ? rawMap : {};
+    const clean = {
+      schemaVersion: src.schemaVersion ?? 1,
+      meta: pickKeys(src.meta, ['title', 'subtitle', 'units', 'bounds', 'player', 'camera', 'combat']) || {},
+      floors: (src.floors || []).map(f => pickKeys(f, ['id', 'name', 'elevation', 'height'])).filter(Boolean),
+      rooms: (src.rooms || []).map(r => pickKeys(r, [
+        'id', 'name', 'floorId', 'kind', 'spaceType', 'roofCoverage', 'wallHeight', 'ceilingHeight',
+        'color', 'points', 'openEdges', 'edgeOverrides',
+      ])).filter(Boolean),
+      terrain: src.terrain && typeof src.terrain === 'object' ? {
+        surfaces: (src.terrain.surfaces || []).map(s => pickKeys(s, [
+          'id', 'name', 'kind', 'walkable', 'solid', 'layer', 'borderStyle', 'edgeOverrides',
+          'elevation', 'maxSlopeDeg', 'gridStep', 'color', 'opacity', 'material',
+          'points', 'elevationProfile', 'heightfield', 'mesh',
+        ])).filter(Boolean),
+        splines: (src.terrain.splines || []).map(sp => pickKeys(sp, [
+          'id', 'name', 'kind', 'width', 'bankWidth', 'depth', 'closed', 'points',
+        ])).filter(Boolean),
+      } : undefined,
+      doors: (src.doors || []).map(d => pickKeys(d, ['id', 'name', 'floorId', 'width', 'height', 'initial', 'points'])).filter(Boolean),
+      windows: (src.windows || []).map(w => pickKeys(w, ['id', 'name', 'floorId', 'width', 'height', 'sillHeight', 'frameColor', 'glassColor', 'points'])).filter(Boolean),
+      objects: (src.objects || []).map(o => pickKeys(o, [
+        'id', 'name', 'floorId', 'surfaceId', 'elevation', 'groundSnap', 'kind', 'wallType',
+        'solid', 'walkable', 'climbable', 'height', 'baseHeight', 'slopeDeg', 'color',
+        'points', 'center', 'initialState', 'states', 'movable',
+        'fromFloorId', 'toFloorId', 'mountSide', 'ladderWidth', 'openingSize', 'climbSpeed', 'npcClimbable',
+      ])).filter(Boolean),
+      enemies: (src.enemies || []).map(e => pickKeys(e, [
+        'id', 'name', 'floorId', 'roomId', 'surfaceId', 'elevation', 'tier', 'branch',
+        'enemyType', 'archetype', 'hp', 'maxHp', 'speed', 'attackDamage', 'attackRange',
+        'telegraphSec', 'aoeRadius', 'facing', 'sightRange', 'sightAngle', 'showSightRange',
+        'initialHidden', 'autoPatrol', 'patrolLoop', 'patrolPoint', 'patrolRoomId', 'patrolFloorId', 'center',
+      ])).filter(Boolean),
+      routes: (src.routes || []).map(rt => pickKeys(rt, ['id', 'name', 'kind', 'floorId', 'color', 'points'])).filter(Boolean),
+      stairs: (src.stairs || []).map(st => pickKeys(st, ['id', 'name', 'fromFloorId', 'toFloorId', 'direction', 'bottom', 'points'])).filter(Boolean),
+      water: (src.water || []).map(w => pickKeys(w, ['id', 'name', 'floorId', 'elevation', 'color', 'points'])).filter(Boolean),
+      links: (src.links || []).map(l => pickKeys(l, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions'])).filter(Boolean),
+      events: (src.events || []).map(ev => pickKeys(ev, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions'])).filter(Boolean),
+      art: (src.art || []).map(a => pickKeys(a, [
+        'id', 'name', 'kind', 'position', 'rotation', 'scale', 'groundSnap', 'visible',
+        'seed', 'count', 'radius', 'avoidRouteDist', 'collision', 'material', 'components', 'light', 'animation',
+      ])).filter(Boolean),
+      vfx: (src.vfx || []).map(v => pickKeys(v, [
+        'id', 'name', 'kind', 'position', 'radius', 'count', 'color', 'secondaryColor',
+        'size', 'speed', 'opacity', 'loop', 'active', 'groundSnap',
+      ])).filter(Boolean),
+      storyNodes: (src.storyNodes || []).map(n => pickKeys(n, includeReviewMemos
+        ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'review']
+        : ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives']
+      )).filter(Boolean),
+      cutscenes: (src.cutscenes || []).map(cs => pickKeys(cs, [
+        'id', 'name', 'duration', 'skippable', 'once', 'returnControl', 'tracks',
+      ])).filter(Boolean),
+    };
+    if (!clean.terrain) delete clean.terrain;
+    return clean;
   }
 
   function buildStandaloneHtml({ mapData, threeJs, coreJs, artVfxJs, view3dJs, includeDebugTools = false, includeReviewMemos = false }) {
@@ -31,12 +88,23 @@
     if (!threeJs || !coreJs || !artVfxJs || !view3dJs) {
       throw new Error('Runtime bundles (threeJs, coreJs, artVfxJs, view3dJs) are required for offline standalone HTML export');
     }
+    // Omit the validator, authoring pipeline, sample builders and GLB exporter.
+    const start = coreJs.indexOf('/* === map-validate.js === */');
+    const end = coreJs.indexOf('/* === terrain-engine.js === */');
+    if (start >= 0 && end > start) coreJs = coreJs.slice(0, start) + coreJs.slice(end);
     const cleanMap = sanitizeMapForPlaytest(mapData, { includeReviewMemos });
     const title = cleanMap.meta?.title || 'Level Workbench Playable Prototype';
     const subtitle = cleanMap.meta?.subtitle || '';
-    const mapJsonLiteral = escapeScriptClose(JSON.stringify(cleanMap));
+    const mapJsonLiteral = JSON.stringify(cleanMap).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 
     return `<!doctype html>
+<!--
+  Level Workbench Standalone Offline Playable Prototype (v2.0.1)
+  Required Attribution & Open-Source Licenses:
+  - Adapted from BlockoutBench (Copyright 2026 关卡形态要乐奈, lchm2th@foxmail.com)
+    Code: PolyForm Noncommercial 1.0.0 | Docs/Spec: CC BY-NC 4.0
+  - Three.js r128 (MIT License, Copyright 2010-2021 three.js authors)
+-->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -147,6 +215,11 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
   const MAP_DATA = ${mapJsonLiteral};
   const $ = id => document.getElementById(id);
   const overrides = {};
+  const setOverride = (id, value) => {
+    if (overrides[id] === value) return;
+    overrides[id] = value;
+    view3dCtrl.sync();
+  };
   const state = {
     key: 'standalone',
     revision: 1,
@@ -163,8 +236,8 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
     $,
     theme: () => 'dark',
     overrides: () => overrides,
-    setOverride: (id, st) => { overrides[id] = st; },
-    setObjectState: (id, st) => { overrides[id] = st; },
+    setOverride,
+    setObjectState: setOverride,
     resetStates: () => { Object.keys(overrides).forEach(k => delete overrides[k]); },
     clearOverrides: () => { Object.keys(overrides).forEach(k => delete overrides[k]); },
     renderMapMeta: () => {},
@@ -174,9 +247,10 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
     entityById: id => {
       for (const k of ['rooms','doors','windows','objects','enemies','stairs','water','routes','links','events','art','vfx','storyNodes','cutscenes']) {
         const hit = (state.data[k] || []).find(x => x && x.id === id);
-        if (hit) return hit;
+        if (hit) return { ...hit, _type: k === 'enemies' ? 'enemy' : k.slice(0, -1) };
       }
-      return (state.data.terrain?.surfaces || []).find(x => x && x.id === id) || null;
+      const surface = state.data.terrain?.surfaces?.find(x => x.id === id);
+      return surface ? { ...surface, _type: 'terrain' } : null;
     },
     findRawEntity: () => null,
     findRoomAtPoint: (pt, fid) => (state.data.rooms || []).find(r => (!fid || r.floorId === fid) && r.points?.length >= 3 && window.WorkbenchGeometry.pointInPolygon(pt, r.points)) || null,
@@ -234,21 +308,47 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
     const snap = view3d.getStorySnapshot();
     const doneSet = new Set(snap.completed || []);
     $('nodeProg').textContent = nodes.length ? (doneSet.size + '/' + nodes.length) : '无节点';
-    $('nodeList').innerHTML = nodes.map(n => {
+    const listEl = $('nodeList');
+    listEl.textContent = '';
+    if (!nodes.length) {
+      const empty = document.createElement('div');
+      empty.className = 'node-desc';
+      empty.textContent = '当前关卡未定义剧情节点，可直接自由漫游探索。';
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const n of nodes) {
       const isDone = doneSet.has(n.id);
       const isAct = snap.activeNodeId === n.id;
-      return '<div class="node-item ' + (isDone ? 'done' : '') + (isAct ? ' active' : '') + '">'
-        + '<div class="node-title">' + (isDone ? '✓ ' : '● ') + (n.step ? '#' + n.step + ' ' : '') + (n.title || n.id) + '</div>'
-        + '<div class="node-desc">' + (n.description || '') + '</div>'
-        + '<div class="node-acts">'
-        + '<button type="button" data-cont="' + n.id + '">▶ 从此连续</button>'
-        + '<button type="button" data-single="' + n.id + '">🎯 单点预览</button>'
-        + (n.cutsceneId ? '<button type="button" data-cs="' + n.cutsceneId + '">🎬 演出</button>' : '')
-        + '</div></div>';
-    }).join('') || '<div class="node-desc">当前关卡未定义剧情节点，可直接自由漫游探索。</div>';
-    $('nodeList').querySelectorAll('[data-cont]').forEach(b => b.onclick = () => view3d.startStoryFromNode(b.dataset.cont));
-    $('nodeList').querySelectorAll('[data-single]').forEach(b => b.onclick = () => view3d.previewStoryNode(b.dataset.single));
-    $('nodeList').querySelectorAll('[data-cs]').forEach(b => b.onclick = () => view3d.playCutscene(b.dataset.cs, { previewOnly: true, force: true }));
+      const item = document.createElement('div');
+      item.className = 'node-item' + (isDone ? ' done' : '') + (isAct ? ' active' : '');
+      const tDiv = document.createElement('div');
+      tDiv.className = 'node-title';
+      tDiv.textContent = (isDone ? '✓ ' : '● ') + (n.step ? '#' + n.step + ' ' : '') + (n.title || n.id);
+      const dDiv = document.createElement('div');
+      dDiv.className = 'node-desc';
+      dDiv.textContent = n.description || '';
+      const acts = document.createElement('div');
+      acts.className = 'node-acts';
+      const bCont = document.createElement('button');
+      bCont.type = 'button';
+      bCont.textContent = '▶ 从此连续';
+      bCont.onclick = () => view3d.startStoryFromNode(n.id);
+      const bSingle = document.createElement('button');
+      bSingle.type = 'button';
+      bSingle.textContent = '🎯 单点预览';
+      bSingle.onclick = () => view3d.previewStoryNode(n.id);
+      acts.append(bCont, bSingle);
+      if (n.cutsceneId) {
+        const bCs = document.createElement('button');
+        bCs.type = 'button';
+        bCs.textContent = '🎬 演出';
+        bCs.onclick = () => view3d.playCutscene(n.cutsceneId, { previewOnly: true, force: true });
+        acts.appendChild(bCs);
+      }
+      item.append(tDiv, dDiv, acts);
+      listEl.appendChild(item);
+    }
   }
 
   function syncCutsceneUi(cs) {

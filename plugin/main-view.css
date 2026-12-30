@@ -609,6 +609,13 @@ html[data-theme="dark"] .wb-guide-banner.is-link {
 }
 .ng-pill.active { border-color: var(--accent-fill, #2d7c78); font-weight: 600; }
 .ng-pill.done { background: color-mix(in srgb, #38b588 12%, var(--bg, #fff)); }
+.wb-terrain.selected { stroke: var(--accent-fill, #2d7c78) !important; stroke-width: 0.34 !important; }
+.wb-terrain-vtx { fill: #fff; stroke: #1e7c74; stroke-width: 0.14; cursor: grab; }
+.wb-terrain-vtx:hover { fill: #ffdf80; stroke: #c45f12; }
+.wb-terrain-mid { fill: #2d7c78; fill-opacity: .75; stroke: #fff; stroke-width: 0.1; cursor: copy; }
+.wb-terrain-mid:hover { fill: #e07b22; fill-opacity: 1; }
+.wb-brush-ring { fill: rgba(45, 124, 120, 0.12); stroke: #2d7c78; stroke-width: 0.18; stroke-dasharray: 0.5 0.35; pointer-events: none; }
+.wb-brush-ring.erase { fill: rgba(196, 68, 52, 0.12); stroke: #c44434; }
 .ng-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 
 .ng-planner-body { display: flex; flex-direction: column; gap: 10px; font-size: 12px; }
