@@ -64,7 +64,7 @@
     const src = rawMap && typeof rawMap === 'object' ? rawMap : {};
     const clean = {
       schemaVersion: src.schemaVersion ?? 1,
-      meta: pickKeys(src.meta, ['title', 'subtitle', 'units', 'bounds', 'player', 'camera', 'combat']) || {},
+      meta: pickKeys(src.meta, ['title', 'subtitle', 'units', 'bounds', 'player', 'camera', 'combat', 'pacing']) || {},
       floors: (src.floors || []).map(f => pickKeys(f, ['id', 'name', 'elevation', 'height'])).filter(Boolean),
       rooms: (src.rooms || []).map(r => pickKeys(r, [
         'id', 'name', 'floorId', 'kind', 'spaceType', 'roofCoverage', 'wallHeight', 'ceilingHeight',
@@ -106,8 +106,8 @@
       routes: (src.routes || []).map(rt => pickKeys(rt, ['id', 'name', 'kind', 'floorId', 'color', 'points'])).filter(Boolean),
       stairs: (src.stairs || []).map(st => pickKeys(st, ['id', 'name', 'fromFloorId', 'toFloorId', 'direction', 'bottom', 'points'])).filter(Boolean),
       water: (src.water || []).map(w => pickKeys(w, ['id', 'name', 'floorId', 'elevation', 'color', 'points'])).filter(Boolean),
-      links: (src.links || []).map(l => pickKeys(l, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions'])).filter(Boolean),
-      events: (src.events || []).map(ev => pickKeys(ev, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions'])).filter(Boolean),
+      links: (src.links || []).map(l => pickKeys(l, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions', 'mechanics', 'tags', 'pacingPressure'])).filter(Boolean),
+      events: (src.events || []).map(ev => pickKeys(ev, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions', 'mechanics', 'tags', 'pacingPressure'])).filter(Boolean),
       art: (src.art || []).map(a => {
         const out = pickKeys(a, [
           'id', 'name', 'kind', 'position', 'rotation', 'scale', 'groundSnap', 'visible',
@@ -123,8 +123,8 @@
         'size', 'speed', 'opacity', 'loop', 'active', 'groundSnap',
       ])).filter(Boolean),
       storyNodes: (src.storyNodes || []).map(n => pickKeys(n, includeReviewMemos
-        ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'review']
-        : ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives']
+        ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'review']
+        : ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure']
       )).filter(Boolean),
       cutscenes: (src.cutscenes || []).map(cs => pickKeys(cs, [
         'id', 'name', 'duration', 'skippable', 'once', 'returnControl', 'tracks',

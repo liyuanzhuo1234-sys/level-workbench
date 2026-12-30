@@ -4,8 +4,8 @@
   "name": "Level Workbench",
   "description": "Design 3D levels, freeform terrain, isometric ARPG & first-person gameplay, procedural art/VFX, and real-time cutscenes; export standalone playable HTML, Unity, UE or GLB.",
   "whenToUse": "Plan Design Intent, route gamedev/terrain/art/VFX/cutscene skills, author or patch AI_MAP_SPEC 3D levels, playtest First-Person or Isometric ARPG combat/triggers/cutscenes, review story nodes, or export standalone offline playable HTML, Unity, UE, or GLB.",
-  "version": "2.0.5",
-  "releaseNotes": "修正阶段/波次压力模型：阶段强度改为战斗路线区间峰值，叠加 damage_area 范围预警伤害压力（Boss 落雷阶段不再无波动或只按锚点距离抖动），过场刷怪 Boss 计入出场阶段，finale 剧情节点生成自然回落的收尾段。其余保持 2.0.4 的节奏/热力统一、美术白盒物件与导出修复。无需新增权限。",
+  "version": "2.1.0",
+  "releaseNotes": "情绪节奏模型重做并打通生成-运行-评审同源架构：时间轴改为真实秒数，采用 Booth(L4D) 强度积分与 Schell 参考曲线；支持 3D 漫游实测曲线蓝线叠加（伤害/击杀/交战/跳跃/翻滚遥测）；新增 QTE、弹幕/陨石躲避、跑酷跳跃、追逐逃亡、潜行及自定义玩法机制通道（与离线/在线生成器共用同一实体字段 mechanics/pacingPressure，可经 meta.pacing.mechanicProfiles 与 extraBeats 扩展）；窄桥按可行走宽度受限自动放大弹幕压迫；热力图改为 Dijkstra 影响场；诊断接入设计评审。无需新增权限。",
   "minCindyVersion": "0.1.169",
   "entry": "main.js",
   "launch": "on-demand",
@@ -210,7 +210,7 @@
     },
     {
       "name": "validate_and_analyze",
-      "description": "Run schema checks, unified trigger/event validation, dynamic capability reachability, floor-aware branch payoff audit, and 3-tier diagnostics.",
+      "description": "Run schema checks, unified trigger/event validation, dynamic capability reachability, floor-aware branch payoff audit, and 3-tier diagnostics. pacingSummary uses time-domain Booth intensity model (0-10, seconds) with mechanic segments and fun-curve diagnostics, plus optional measured playtestTrace overlay.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -219,7 +219,8 @@
           "designIntent": { "type": "object", "title": "Design Intent Override", "description": "Optional Design Intent override." },
           "wallOcclusion": { "type": "boolean", "title": "Wall-Occluded Pacing", "description": "Use wall-occluded pacing model (default true)." },
           "compact": { "type": "boolean", "title": "Compact Metrics", "description": "Return compact metrics summary (default false)." },
-          "includeCriticPacket": { "type": "boolean", "title": "Include Critic Packet", "description": "Include 12-dimension criticBrief (default true)." }
+          "includeCriticPacket": { "type": "boolean", "title": "Include Critic Packet", "description": "Include 12-dimension criticBrief (default true)." },
+          "playtestTrace": { "type": "object", "title": "Measured Playtest Telemetry", "description": "Optional measured playtest telemetry from view3d.playtestTrace ({ samples: [{ t, hp, dmg, kill, eng, cs, jmp, ddg }] }); integrates real measured intensity curve alongside predicted curve in pacingSummary and criticBrief." }
         }
       }
     },

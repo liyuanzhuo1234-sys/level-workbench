@@ -501,6 +501,17 @@ details[open] > .wb-ol-group::before, details[open] > .wb-ol-room::before { cont
 .wb-pace-hover-line { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 3 3; }
 .wb-pace-hover-dot { fill: var(--accent-fill); stroke: var(--surface); stroke-width: 1.5; }
 .wb-pace-label { fill: var(--ink); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
+
+.wb-pace-band { opacity: .11; }
+.wb-pace-rest { opacity: .12; }
+.wb-pace-bar { fill: var(--accent-fill); opacity: .42; }
+.wb-pace-ref { stroke: #7c6bb0; stroke-width: 1.5; stroke-dasharray: 5 4; opacity: .75; }
+.wb-pace-measured { stroke: #2f80ed; stroke-width: 2.1; stroke-linejoin: round; }
+.wb-pace-peak-dot { fill: #a34f40; }
+#pacingChart .wb-pace-band, #pacingChart .wb-pace-rest { opacity: .11; }
+#pacingChart .wb-pace-bar { opacity: .38; }
+html[data-theme="dark"] #pacingChart .wb-pace-measured { stroke: #5ea0ff; }
+html[data-theme="dark"] #pacingChart .wb-pace-ref { stroke: #a28ce8; }
 .wb-pacing-note { margin: 0; color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wb-pacing.collapsed { flex-basis: 38px; }
 .wb-pacing.collapsed #pacingChart, .wb-pacing.collapsed .wb-pacing-note { display: none; }

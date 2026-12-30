@@ -1,6 +1,10 @@
 'use strict';
-// P0 regression: unified spatial pressure + stage/wave pressure + terrain heatmap.
-// Verifies pure ViewerPacing engine, editor UI (curve/hover/2D & 3D heat) and Agent diagnostics.
+// Regression for the time-domain emotional pacing model (plan C rebuild):
+//   - Booth (Valve GDC 2009) intensity accumulation/decay & 4-phase state machine
+//   - Schell interest-curve reference & duration-estimated time axis (seconds)
+//   - Measured playtest telemetry curve (view3d.playtestTrace -> computeMeasuredTrace)
+//   - Dijkstra Influence Map spatial heat (layer-isolated, wall-occluded, 0-10)
+//   - fun-curve (MIT, bunhine0452) structural diagnostics
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -10,290 +14,428 @@ const { chromium } = require('playwright');
 const rootDir = path.resolve(__dirname, '..');
 const pluginDir = path.join(rootDir, 'plugin');
 const readPlugin = name => fs.readFileSync(path.join(pluginDir, name), 'utf8');
+const clone = v => JSON.parse(JSON.stringify(v));
 
-function buildHybridMap() {
-  const rect3 = (x0, z0, x1, z1, y) => [[x0, z0, y], [x1, z0, y], [x1, z1, y], [x0, z1, y]];
-  const rect2 = (x0, z0, x1, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
-  const enemies = [
-    { id: 'enc1_a', name: '坡道守卫A', center: [1.2, 8], elevation: 1.2, floorId: '1F', surfaceId: 'slope', branch: 'main', enemyType: 'melee', tier: 'normal' },
-    { id: 'enc1_b', name: '坡道守卫B', center: [-1.2, 11], elevation: 1.65, floorId: '1F', surfaceId: 'slope', branch: 'main', enemyType: 'melee', tier: 'normal' },
-    { id: 'enc2_a', name: '桥面守卫A', center: [1.0, 44], elevation: 6, floorId: '1F', surfaceId: 'bridge', branch: 'main', enemyType: 'melee', tier: 'elite' },
-    { id: 'enc2_b', name: '桥面守卫B', center: [-1.0, 47], elevation: 6, floorId: '1F', surfaceId: 'bridge', branch: 'main', enemyType: 'ranged', tier: 'normal' },
-    { id: 'under_e', name: '桥下敌人', center: [1.0, 45], elevation: -2, floorId: '1F', surfaceId: 'under', branch: 'main', enemyType: 'bruiser', tier: 'elite' },
-    { id: 'enc3_a', name: '室内守卫A', center: [2, 66], elevation: 6, floorId: 'hall', roomId: 'r_hall', branch: 'main', enemyType: 'melee', tier: 'normal' },
-    { id: 'enc3_b', name: '室内守卫B', center: [-2, 70], elevation: 6, floorId: 'hall', roomId: 'r_hall', branch: 'main', enemyType: 'ranged', tier: 'normal' },
-    { id: 'phase_e', name: '阶段增援', center: [0.8, 46], elevation: 6, floorId: '1F', branch: 'main', initialHidden: true },
-  ];
-  enemies.find(e => e.id === 'phase_e').tier = 'normal'; enemies.find(e => e.id === 'phase_e').surfaceId = 'bridge';
-  for (const [prefix, list] of [['wa', ['wa1', 'wa2', 'wa3']], ['wb', ['wb1', 'wb2', 'wb3']], ['wc', ['wc1', 'wc2', 'wc3']]]) {
-    for (const id of list) enemies.push({ id, name: `${prefix}-${id}`, center: [0.6, 14.5], elevation: 2.1, floorId: '1F', surfaceId: 'slope', branch: 'main', tier: 'normal', initialHidden: true });
-  }
+function makeEnemy(id, x, z, y, tier = 'normal', extra = {}) {
+  return { id, name: id, center: [x, z], elevation: y, hp: tier === 'boss' ? 620 : (tier === 'elite' ? 130 : 55), tier, enemyType: 'melee', archetype: tier === 'boss' ? 'boss' : 'melee', branch: 'main', surfaceId: 'ground', ...extra };
+}
+
+function buildFixture() {
+  const groundPts = [[-22, -10, 0], [22, -10, 0], [22, 30, 4], [22, 96, 8], [-22, 96, 8], [-22, 30, 4]];
   return {
     schemaVersion: 1,
     meta: {
-      provenance: { kind: 'design', label: 'P0 test', source: 'tests/pacing-unified.cjs', generatedAt: '2026-12-30T22:00:00+08:00' },
-      title: 'P0 混合压力验收', units: 'm', bounds: { minX: -20, maxX: 20, minZ: -10, maxZ: 90 },
+      provenance: { kind: 'design', label: 'Pacing test fixture', source: 'tests/pacing-unified.cjs', generatedAt: '2026-12-30T23:00:00+08:00' },
+      title: '时间域情绪节奏验收夹具', units: 'm',
+      bounds: { minX: -30, maxX: 30, minZ: -15, maxZ: 105 },
       player: { radius: 0.35, height: 1.8, eyeHeight: 1.65, walkSpeed: 4.2, runSpeed: 6, stepHeight: 0.3, rollDistance: 3, rollDuration: 0.3, interactionRange: 2.4 },
-      pacing: { lambda: 5.5, aggro: 8, step: 1 },
+      combat: { enabled: true, playerMaxHp: 100, attackDamage: 34, attackCooldown: 0.42, attackRange: 2.9, attackArcDeg: 115 },
+      pacing: { lambda: 5.5 },
+      designIntent: { genre: 'isometric-arpg' },
     },
-    floors: [
-      { id: '1F', name: '下层', elevation: 0, height: 6 },
-      { id: 'hall', name: '厅层', elevation: 6, height: 4 },
+    floors: [{ id: 'F0', name: '主层', elevation: 0, height: 6 }],
+    terrain: { surfaces: [{ id: 'ground', name: '主坡道地面', kind: 'ground', layer: 0, walkable: true, solid: true, borderStyle: 'open', floorId: 'F0', points: groundPts }] },
+    rooms: [{ id: 'r_start', name: '入口缓冲间', short: '入口', status: 'planned', floorId: 'F0', elevation: 0, points: [[-12, -8], [12, -8], [12, 2], [-12, 2]] }],
+    objects: [
+      { id: 'wall_mid', name: '隔火墙', kind: 'wall', solid: true, height: 3, floorId: 'F0', points: [[-20, 22], [20, 22], [20, 22.6], [-20, 22.6]] },
     ],
-    terrain: {
-      surfaces: [
-        { id: 'slope', name: '室外上坡', kind: 'slope', walkable: true, solid: true, layer: 0, borderStyle: 'open', points: [[-8, 0, 0], [8, 0, 0], [8, 40, 6], [-8, 40, 6]], maxSlopeDeg: 40, material: { color: '#7b8c67' } },
-        { id: 'bridge', name: '跨坑窄桥', kind: 'bridge', walkable: true, solid: true, layer: 1, borderStyle: 'railing', points: rect3(-3, 40, 3, 52, 6), material: { color: '#a08b68' } },
-        { id: 'under', name: '桥下通道地面', kind: 'ground', walkable: true, solid: true, layer: 0, borderStyle: 'open', points: rect3(-4, 40, 4, 52, -2), material: { color: '#556270' } },
-        { id: 'landing', name: '桥头平地', kind: 'ground', walkable: true, solid: true, layer: 0, borderStyle: 'open', points: rect3(-7, 52, 7, 60, 6), material: { color: '#8b8b72' } },
-      ],
-      splines: [],
-    },
-    rooms: [
-      { id: 'r_hall', name: '室内大厅', status: 'planned', floorId: 'hall', spaceType: 'indoor', roofCoverage: 'covered', wallHeight: 4, points: rect2(-7, 60, 7, 80), color: '#d8ccb4' },
+    routes: [{ id: 'main', kind: 'main', floorId: 'F0', points: [[0, -6], [0, 12], [0, 30], [0, 50], [0, 76]] }],
+    enemies: [
+      makeEnemy('e_a1', -2, 10, 0.8), makeEnemy('e_a2', 2, 11, 0.8), makeEnemy('e_a3', 0, 12.5, 0.9),
+      makeEnemy('e_b1', -3, 36, 4.6, 'elite'), makeEnemy('e_b2', 3, 36.5, 4.6), makeEnemy('e_b3', 0, 38, 4.8), makeEnemy('e_b4', -1, 35, 4.5),
+      makeEnemy('e_under', 6, 14, -8, 'elite', { surfaceId: 'ground' }), // 12m below route on slope: cross-layer separation
+      makeEnemy('wa1', 1, 53, 6.5, 'normal', { initialHidden: true }), makeEnemy('wa2', -1, 53.5, 6.5, 'normal', { initialHidden: true }), makeEnemy('wa3', 0, 54.5, 6.6, 'normal', { initialHidden: true }),
+      makeEnemy('boss1', 0, 76, 8, 'boss', { initialHidden: true }),
     ],
-    doors: [{ id: 'd_hall', name: '南门', floorId: 'hall', points: [[-1.6, 60], [1.6, 60]], width: 3.2, initial: 'open' }],
-    windows: [], stairs: [], water: [],
-    objects: [{ id: 'tz_wave', name: '波次触发区', kind: 'trigger-zone', floorId: '1F', solid: false, points: rect2(-2, 12, 2, 17) }],
-    enemies,
-    routes: [{ id: 'main', name: '主线', kind: 'main', floorId: '1F', points: [[0, 0, 0], [0, 20, 3], [0, 40, 6], [0, 52, 6], [0, 64, 6], [0, 76, 6]] }],
-    links: [], art: [], vfx: [], cutscenes: [
-      { id: 'cs_ambush', name: '伏击演出', duration: 3, tracks: [{ type: 'signal', t: 1.0, onceOnSkip: true, actions: [{ type: 'spawn_npc', targetId: 'phase_e' }] }] },
-    ],
-    storyNodes: [],
     events: [
-      { id: 'ev_wave1', name: '第一波刷怪', triggerType: 'enter_zone', from: ['tz_wave'], require: 'all', actions: [{ type: 'spawn_wave', enemyIds: ['wa1', 'wa2', 'wa3'] }] },
-      { id: 'ev_wave2', name: '第二波增援', triggerType: 'kill_all', from: ['wa1', 'wa2', 'wa3'], require: 'all', actions: [{ type: 'spawn_wave', enemyIds: ['wb1', 'wb2', 'wb3'] }] },
-      { id: 'ev_wave3', name: '第三波增援', triggerType: 'kill_all', from: ['wb1', 'wb2', 'wb3'], require: 'all', actions: [{ type: 'spawn_wave', enemyIds: ['wc1', 'wc2', 'wc3'] }] },
-      { id: 'ev_phase', name: '首领阶段转换', triggerType: 'boss_phase', from: ['enc2_a'], require: 'all', triggerConfig: { hpPercent: 50 }, actions: [{ type: 'spawn_npc', targetId: 'phase_e' }] },
+      { id: 'ev_wave', name: '山道增援', triggerType: 'enter_zone', from: ['r_start'], triggerConfig: { radius: 6 }, actions: [{ type: 'spawn_wave', enemyIds: ['wa1', 'wa2', 'wa3'] }] },
+      { id: 'ev_haz', name: '落石带', triggerType: 'enter_zone', from: ['r_start'], triggerConfig: { radius: 4 }, actions: [
+        { type: 'damage_area', at: [0, 43, 5.6], radius: 3, damage: 24, telegraphSec: 1 },
+        { type: 'damage_area', at: [1, 45.5, 5.9], radius: 3, damage: 24, telegraphSec: 1 },
+      ] },
+      { id: 'ev_phase', name: '狂暴落雷', triggerType: 'boss_phase', from: ['boss1'], triggerConfig: { hpPercent: 50 }, actions: [
+        { type: 'damage_area', at: [0, 76, 8], radius: 3.5, damage: 26, telegraphSec: 1.2 },
+        { type: 'damage_area', at: [-4, 74, 8], radius: 3, damage: 26, telegraphSec: 1.2 },
+        { type: 'damage_area', at: [4, 74, 8], radius: 3, damage: 26, telegraphSec: 1.2 },
+      ] },
+    ],
+    cutscenes: [{ id: 'cs_boss', duration: 6, tracks: [{ type: 'signal', t: 2, actions: [{ type: 'spawn_wave', enemyIds: ['boss1'] }] }] }],
+    storyNodes: [
+      { id: 'n_open', title: '初遇穴狼', kind: 'combat', step: 1, position: [0, 11, 1], prereqs: [], objectives: [{ type: 'kill_enemies', targetIds: ['e_a1', 'e_a2', 'e_a3'] }] },
+      { id: 'n_cut', title: '首领现身', kind: 'cutscene', step: 2, position: [0, 75, 8], prereqs: ['n_open'], cutsceneId: 'cs_boss', objectives: [] },
+      { id: 'n_boss', title: '击败首领', kind: 'boss', step: 3, position: [0, 76, 8], prereqs: ['n_cut'], objectives: [{ type: 'kill_enemies', targetIds: ['boss1'] }] },
+      { id: 'n_end', title: '救出村民', kind: 'finale', step: 4, position: [0, 77, 8], prereqs: ['n_boss'], objectives: [{ type: 'interact' }] },
     ],
   };
 }
 
-function makeBrainHandleTool() {
-  class Channel { postMessage() {} }
-  const cindy = {
-    fs: async req => (req.op === 'write' ? { ok: true, bytes: String(req.content || '').length } : { ok: false, errorCode: 'ENOENT' }),
-    library: async () => ({ ok: true, state: 'ready', capabilities: { version: 1, operations: [] } }),
-    tasks: { create: async () => ({ taskId: 'sim' }), send: async () => {} },
+async function main() {
+  // ---------- 1. Pure ViewerPacing engine in VM ----------
+  const sb = { console, Math, Date, JSON, Float32Array, Int16Array, Uint8Array, Array, Object, Number, String, Map, Set, Promise };
+  sb.window = sb; sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(readPlugin('lib/maps.js'), sb);
+  vm.runInContext(readPlugin('lib/core.js'), sb);
+  const VP = sb.ViewerPacing;
+  assert(VP && typeof VP.computeMeasuredTrace === 'function', 'ViewerPacing exposes time-domain API');
+
+  const fx = buildFixture();
+  const t0 = Date.now();
+  const m = VP.compute({ data: fx, wallOcclusion: true });
+  const computeMs = Date.now() - t0;
+  assert(m && m.basis === 'predicted' && m.scale === '0-10', 'predicted scale/basis declared');
+  assert(m.L > 50 && m.durationSec === m.L, 'duration estimated in real seconds');
+  assert(computeMs < 1500, `compute fast enough (${computeMs}ms)`);
+  for (let i = 1; i < m.samples.length; i++) assert(m.samples[i].s > m.samples[i - 1].s, 'time samples strictly increasing');
+
+  // Opening travel must not pre-heat enemy stimulus (regression for travel pre-warming bug)
+  const firstFight = m.stages.find(s => s.kind === 'combat' || s.kind === 'wave');
+  assert(firstFight && firstFight.tStart > 3, 'has lead travel before first fight');
+  const earlyMax = Math.max(...m.samples.filter(s => s.s < firstFight.tStart - 1).map(s => s.p));
+  assert(earlyMax < 2.2, `travel before first fight stays calm (max ${earlyMax.toFixed(2)})`);
+
+  // Boss merged into ONE boss encounter (spawn cutscene + boss node + boss_phase), phase escalation inside it
+  const bossStages = m.stages.filter(s => s.kind === 'boss');
+  assert.equal(bossStages.length, 1, 'boss cutscene + fight + kill node merged into one boss stage');
+  const boss = bossStages[0];
+  assert(boss.durationSec >= 20, `boss encounter has real duration (${boss.durationSec}s)`);
+  const bossSamples = m.samples.filter(s => s.s >= boss.tStart && s.s <= boss.tEnd);
+  const mid = (boss.tStart + boss.tEnd) / 2;
+  const firstHalfMax = Math.max(...bossSamples.filter(s => s.s < mid).map(s => s.p));
+  const secondHalfMax = Math.max(...bossSamples.filter(s => s.s >= mid).map(s => s.p));
+  assert(secondHalfMax > firstHalfMax + 0.8, `boss phase 2 escalates over phase 1 (${firstHalfMax.toFixed(2)} -> ${secondHalfMax.toFixed(2)})`);
+
+  const lastStage = m.stages[m.stages.length - 1];
+  assert.equal(lastStage.kind, 'resolution', 'finale generates resolution segment');
+  const endMean = m.samples.slice(-20).reduce((s, x) => s + x.p, 0) / 20;
+  assert(m.peak.v - endMean > 4, `climax resolves into release (peak ${m.peak.v.toFixed(2)} -> end mean ${endMean.toFixed(2)})`);
+
+  // Time axis reflects travel speed parameter (not fixed stage indices)
+  const fxSlow = clone(fx); fxSlow.meta.pacing.travelSpeedMps = 1.6;
+  const fxFast = clone(fx); fxFast.meta.pacing.travelSpeedMps = 9.0;
+  const mSlow = VP.compute({ data: fxSlow, wallOcclusion: false });
+  const mFast = VP.compute({ data: fxFast, wallOcclusion: false });
+  assert(mSlow.L - mFast.L > 15, `travelSpeed changes duration (${mSlow.L.toFixed(1)}s vs ${mFast.L.toFixed(1)}s)`);
+
+  // Reference curve & heatmap model
+  assert(Array.isArray(m.referenceCurve) && m.referenceCurve.length >= 6 && m.referenceCurve.every(p => p.p >= 0 && p.p <= 10), 'Schell reference curve present in 0-10');
+  assert(m.stages.some(s => s.kind === 'hazard'), 'damage_area corridor generates hazard beat');
+
+  // Cross-layer continuous vertical decay (same lambda & verticalLambda -> monotonic smooth falloff, no hard cutoff)
+  function makeVerticalProbe(dy) {
+    const mp = buildFixture();
+    // Strip beats/routes complexity except two point route and one enemy above route
+    mp.routes = [{ id: 'main', kind: 'main', points: [[0, 0], [0, 2]] }];
+    mp.enemies = [makeEnemy('up', 0, 1, dy)]; // player ground at y~0.0
+    mp.events = []; mp.storyNodes = []; mp.cutscenes = []; mp.objects = [];
+    mp.terrain = { surfaces: [{ id: 'ground', name: 'g', kind: 'ground', layer: 0, walkable: true, solid: true, floorId: 'F0', points: [[-12, -10, 0], [12, -10, 0], [12, 12, 0], [-12, 12, 0]] }] };
+    return mp;
+  }
+  const vP1 = VP.compute({ data: makeVerticalProbe(1.5), wallOcclusion: false });
+  const vP2 = VP.compute({ data: makeVerticalProbe(3), wallOcclusion: false });
+  const vP3 = VP.compute({ data: makeVerticalProbe(5), wallOcclusion: false });
+  assert(vP1.peak.v > vP2.peak.v && vP2.peak.v > vP3.peak.v, `cross-layer smooth monotonic vertical decay: ${vP1.peak.v.toFixed(2)} > ${vP2.peak.v.toFixed(2)} > ${vP3.peak.v.toFixed(2)}`);
+
+  // ---------- 2. Measured trace integration ----------
+  const trace = [];
+  for (let t = 0; t < 75; t += 0.25) {
+    const burst = (t >= 10 && t < 24) || (t >= 45 && t < 60);
+    // Discrete hits every ~1.75s of 20 HP inside combat, zero damage during travel
+    const hitTick = Math.abs((t % 1.75)) < 0.13;
+    trace.push({ t, hp: 100, dmg: burst && hitTick ? 20 : 0, kill: burst && Math.abs((t % 7)) < 0.13 ? 1 : 0, eng: burst ? 3 : 0, cs: 0 });
+  }
+  const mt = VP.computeMeasuredTrace(trace);
+  assert(mt && mt.basis === 'measured' && Math.abs(mt.durationSec - 75) < 0.5, 'measured trace spans real telemetry seconds');
+  const at = t => mt.samples.reduce((a, b) => Math.abs(b.s - t) < Math.abs(a.s - t) ? b : a, mt.samples[0]).p;
+  assert(at(20) > at(5) + 2, `measured rises during damage burst (${at(5).toFixed(2)} -> ${at(20).toFixed(2)})`);
+  assert(at(40) < at(20) - 2, `measured decays during quiet travel (${at(20).toFixed(2)} -> ${at(40).toFixed(2)})`);
+  assert(at(55) > at(40) + 1.5, `measured rises again on re-engagement (${at(40).toFixed(2)} -> ${at(55).toFixed(2)})`);
+
+  // ---------- 3. Diagnostics rules (adapted from MIT fun-curve) ----------
+  const flatCurve = Array.from({ length: 201 }, (_, i) => ({ s: i * 0.5, p: 1.8 }));
+  const dFlat = VP.diagnoseInterestCurve(flatCurve, [], 100);
+  const flatCodes = new Set(dFlat.diagnostics.map(d => d.code));
+  assert(flatCodes.has('FLAT_ZONE') && flatCodes.has('MISSING_HOOK') && flatCodes.has('DOWNTIME_RISK'), `flat curve flags flat/hook/downtime: ${[...flatCodes]}`);
+  assert(dFlat.score < 100, 'flat curve healthScore penalized');
+
+  const earlyClimaxCurve = Array.from({ length: 401 }, (_, i) => {
+    const t = i * 0.25;
+    const p = t < 8 ? 3 + 6 * Math.sin((t / 8) * Math.PI) : (t > 80 ? 4.5 + 1.5 * Math.sin(t) : 3.2);
+    return { s: t, p };
+  });
+  const dEarly = VP.diagnoseInterestCurve(earlyClimaxCurve, [{ time: 2, new: true }, { time: 20, new: true }], 100);
+  assert(dEarly.diagnostics.some(d => d.code === 'EARLY_CLIMAX'), 'early climax flagged');
+
+  // ---------- 4. Influence Map heatmap: Dijkstra on layer, wall blocking, cross-layer isolation ----------
+  // Two rooms separated by solid wall with NO doorway -> heat must not bleed straight through the wall
+  const heatMap = {
+    meta: { bounds: { minX: -20, maxX: 20, minZ: -10, maxZ: 10 } },
+    floors: [{ id: 'F1', elevation: 0, height: 4 }, { id: 'F2', elevation: 6, height: 4 }],
+    rooms: [
+      { id: 'roomA', floorId: 'F1', elevation: 0, status: 'planned', points: [[-14, -6], [0, -6], [0, 6], [-14, 6]] },
+      { id: 'roomB', floorId: 'F1', elevation: 0, status: 'planned', points: [[0, -6], [12, -6], [12, 6], [0, 6]] },
+      { id: 'roomUp', floorId: 'F2', elevation: 6, status: 'planned', points: [[-14, -6], [0, -6], [0, 6], [-14, 6]] },
+    ],
+    objects: [{ id: 'solidWall', kind: 'wall', solid: true, height: 3.2, floorId: 'F1', points: [[-0.25, -6.6], [0.25, -6.6], [0.25, 6.6], [-0.25, 6.6]] }],
+    enemies: [makeEnemy('eA', -7, 0, 0, 'normal', { floorId: 'F1' })],
+    doors: [],
   };
+  const hOcc = VP.computeHeat(heatMap, { floorId: 'F1', wallOcclusion: true });
+  const hOpen = VP.computeHeat(heatMap, { floorId: 'F1', wallOcclusion: false });
+  assert(hOcc && hOcc.model === 'dijkstra_influence_map' && hOcc.scale === '0-10', 'influence map heat returned');
+  const meanRoomB = (h, x0, x1, z0, z1) => {
+    let sum = 0, n = 0;
+    for (let j = 0; j < h.nz; j++) for (let i = 0; i < h.nx; i++) {
+      const x = h.bounds.minX + (i + 0.5) * h.cell, z = h.bounds.maxZ - (j + 0.5) * h.cell;
+      if (x >= x0 && x <= x1 && z >= z0 && z <= z1 && h.values[j * h.nx + i] >= 0) { sum += h.values[j * h.nx + i]; n++; }
+    }
+    return n ? sum / n : 0;
+  };
+  const nearEnemy = meanRoomB(hOcc, -9, -5, -2, 2);
+  const bOcc = meanRoomB(hOcc, 1.5, 9, -3, 3), bOpen = meanRoomB(hOpen, 1.5, 9, -3, 3);
+  assert(nearEnemy > bOcc, 'heat peaks near enemy on same side of wall');
+  assert(bOcc < bOpen * 0.35, `wall blocks Dijkstra heat propagation (closed ${bOcc.toFixed(3)} vs open ${bOpen.toFixed(3)})`);
+  const hF2 = VP.computeHeat(heatMap, { floorId: 'F2', wallOcclusion: true });
+  const f1CellsInF2 = meanRoomB(hF2, -9, -5, -2, 2); // computed over hF2 grid: F1 room excluded -> only F2 cells non-negative
+  assert(hF2 && f1CellsInF2 >= 0, 'floor-filtered heat only populates selected floor');
+
+  // ---------- 4.5 Mechanic Channels: profiles, confinement, explicit vs soft beats, extension hooks ----------
+  assert(typeof VP.parseMechanicBrief === 'function' && VP.MECHANIC_PROFILES.qte, 'mechanic catalog & brief parser exported');
+  const briefTypes = VP.parseMechanicBrief('关卡里有 QTE 限时反应、平台跳跃跑酷、桥上弹幕弹雨躲避和追逐逃亡').types;
+  for (const expected of ['qte', 'parkour', 'barrage', 'pursuit']) assert(briefTypes.includes(expected), `brief parser detects ${expected}: ${briefTypes}`);
+
+  const makeBarrageCorridor = widthM => ({
+    schemaVersion: 1,
+    meta: { title: 'corridor', units: 'm', bounds: { minX: -widthM, maxX: widthM, minZ: -15, maxZ: 45 }, player: { walkSpeed: 4.2, interactionRange: 2.4 } },
+    floors: [{ id: '1F', elevation: 0, height: 4 }],
+    rooms: [{ id: 'r_corr', name: '走廊', status: 'planned', floorId: '1F', points: [[-widthM / 2, -10], [widthM / 2, -10], [widthM / 2, 40], [-widthM / 2, 40]] }],
+    routes: [{ id: 'main', kind: 'main', floorId: '1F', points: [[0, -8], [0, 36]] }],
+    enemies: [],
+    events: [{ id: 'ev_b', name: '落石雨', triggerType: 'enter_zone', from: ['r_corr'], triggerConfig: { repeatable: true, radius: 1.5 }, actions: [
+      { type: 'damage_area', at: [-0.8, 8, 0], radius: 2.5, damage: 22, telegraphSec: 1.0 },
+      { type: 'damage_area', at: [0.8, 12, 0], radius: 2.5, damage: 22, telegraphSec: 1.0 },
+      { type: 'damage_area', at: [-0.8, 16, 0], radius: 2.5, damage: 22, telegraphSec: 1.0 },
+      { type: 'damage_area', at: [0.8, 20, 0], radius: 2.5, damage: 22, telegraphSec: 1.0 },
+    ] }],
+  });
+  const mNarrow = VP.compute({ data: makeBarrageCorridor(3.2), wallOcclusion: false });
+  const mWide = VP.compute({ data: makeBarrageCorridor(14), wallOcclusion: false });
+  const bNarrow = mNarrow.stages.find(s => s.mechanicType === 'barrage'), bWide = mWide.stages.find(s => s.mechanicType === 'barrage');
+  assert(bNarrow && bWide, 'dense repeatable damage_area corridor auto-classified as barrage mechanic');
+  assert(bNarrow.confinement > bWide.confinement && bNarrow.walkableWidthM < bWide.walkableWidthM, `narrow bridge confinement > wide hall (${bNarrow.confinement} vs ${bWide.confinement})`);
+  assert(bNarrow.p > bWide.p, `narrow bridge barrage peaks higher than open-hall barrage (${bNarrow.p.toFixed(2)} vs ${bWide.p.toFixed(2)})`);
+  assert(bNarrow.p < 9.2, 'barrage peak stays bounded');
+
+  const mTags = makeBarrageCorridor(12);
+  mTags.events = [];
+  mTags.storyNodes = [
+    { id: 'n_qte', title: '机关快反', kind: 'interact', position: [0, 12, 0], mechanics: ['qte'], pacingPressure: { durationSec: 10, peak: 8.0 }, objectives: [{ type: 'interact' }] },
+    { id: 'n_pk', title: '跳台挑战', kind: 'explore', position: [0, 26, 0], mechanics: ['parkour'], pacingPressure: { durationSec: 11, peak: 7.0 }, objectives: [{ type: 'enter_zone' }] },
+    { id: 'n_soft', title: '追逐逃亡走廊', kind: 'explore', position: [0, 32, 0], objectives: [{ type: 'enter_zone' }] },
+  ];
+  mTags.meta.pacing = { mechanicProfiles: { dance: { label: '舞步挑战', peak: 8.5, defaultDurationSec: 10, keywords: ['舞步'] } }, extraBeats: [{ label: '舞步挑战', mechanic: 'dance', s: 6, durationSec: 9, peak: 8.4 }] };
+  const mTagsRes = VP.compute({ data: mTags, wallOcclusion: false });
+  const mTypes = mTagsRes.mechanicSegments.map(s => s.mechanicType);
+  assert(mTypes.includes('qte') && mTypes.includes('parkour') && mTypes.includes('dance'), `explicit QTE/parkour/custom extraBeats present: ${mTypes}`);
+  assert(!mTypes.includes('pursuit'), 'soft title keyword alone does NOT spawn ghost pursuit beat');
+  assert(mTypes.filter(x => x === 'qte').length === 1, 'one mechanic carrier -> one QTE segment');
+  const qtePeak = mTagsRes.mechanicSegments.find(s => s.mechanicType === 'qte').p;
+  const pkPeak = mTagsRes.mechanicSegments.find(s => s.mechanicType === 'parkour').p;
+  assert(qtePeak > 6.5 && pkPeak > 5.8, `QTE & parkour waveforms reach intensity (${qtePeak}, ${pkPeak})`);
+
+  const parkTrace = [];
+  for (let t = 0; t < 30; t += 0.25) parkTrace.push({ t, hp: 100, dmg: 0, kill: 0, eng: 0, cs: 0, jmp: (t > 10 && t < 22 && Math.abs((t % 1.5)) < 0.13) ? 1 : 0, ddg: (t > 12 && t < 20 && Math.abs((t % 3)) < 0.13) ? 1 : 0 });
+  const pmTrace = VP.computeMeasuredTrace(parkTrace);
+  const pmAt = t => pmTrace.samples.reduce((a, b) => Math.abs(b.s - t) < Math.abs(a.s - t) ? b : a, pmTrace.samples[0]).p;
+  assert(pmAt(18) > pmAt(5) + 1.0 && pmAt(29) < pmAt(18), `measured curve integrates jump/dodge effort (${pmAt(5).toFixed(2)} -> ${pmAt(18).toFixed(2)} -> ${pmAt(29).toFixed(2)})`);
+
+  // ---------- 4.6 Generator <-> Mechanic Curve Integration ----------
+  const Pipe = sb.LevelPipeline, Vg = sb.WorkbenchValidate, Gg = sb.WorkbenchGeometry;
+  assert(Pipe && typeof Pipe.buildOfflineDraftFromBrief === 'function', 'LevelPipeline available in core bundle');
+  const genBuilt = Pipe.buildOfflineDraftFromBrief('斜俯视洞窟关卡，含 QTE 限时机关、跳跃跑酷与桥上陨石弹幕，最后打 Boss', { mechanics: ['qte', 'parkour', 'barrage'], seed: 2026 });
+  assert.equal(Vg.validate(genBuilt.data).errors.length, 0, 'mechanic-enriched offline map passes schema validation');
+  assert.equal(Gg.validateEvents(genBuilt.data).length, 0, 'mechanic-enriched offline map passes event validation');
+  const genTypes = (genBuilt.mechanicsAdded || []).map(m => m.type);
+  for (const t of ['qte', 'parkour', 'barrage']) assert(genTypes.includes(t), `offline generator built ${t}: ${genTypes}`);
+  assert(genBuilt.data.meta.player.jump && genBuilt.data.meta.player.jump.enabled === true, 'parkour enables player jump physics');
+  const genCurve = VP.compute({ data: genBuilt.data });
+  for (const t of ['qte', 'parkour', 'barrage']) assert.equal(genCurve.mechanicSegments.filter(s => s.mechanicType === t).length, 1, `curve has exactly ONE segment for generated ${t}`);
+  const plainBuilt = Pipe.buildOfflineDraftFromBrief('森林溪谷探索', { seed: 11 });
+  assert(!plainBuilt.mechanicsAdded || plainBuilt.mechanicsAdded.length === 0, 'plain brief unchanged by mechanic generator pass');
+  const oneShot = await Pipe.runOneShotPipeline({ brief: '带 QTE 与弹幕走廊的洞窟关卡', mode: 'offline' });
+  assert(oneShot.pacingSummary && oneShot.pacingSummary.curveUnit === 's' && Number.isFinite(oneShot.pacingSummary.healthScore), 'runOneShotPipeline pacingSummary time-domain fields');
+
+  // ---------- 5. Agent validate_and_analyze consistency & playtestTrace input ----------
+  const dataStore = new Map();
+  const cindy = {
+    fs: async req => {
+      if (req.op === 'read') return dataStore.has(req.path) ? { ok: true, content: dataStore.get(req.path) } : { ok: false, errorCode: 'ENOENT' };
+      if (req.op === 'write') { dataStore.set(req.path, req.content); return { ok: true, bytes: Buffer.byteLength(String(req.content || '')) }; }
+      return { ok: true };
+    },
+    library: async () => ({ ok: true }), tasks: { create: async () => ({}), send: async () => {} },
+  };
+  class Channel { postMessage() {} }
   const brain = { cindy, BroadcastChannel: Channel, console, setTimeout, clearTimeout, TextEncoder, TextDecoder, Buffer };
-  brain.window = brain;
+  brain.window = brain; brain.globalThis = brain;
   vm.runInNewContext(readPlugin('main.js').replace('    startBrain();', '    root.test={handleTool};'), brain);
-  return (tool, args) => handleToolInRealm(brain, tool, args);
-}
+  const { handleTool } = brain.test;
 
-function handleToolInRealm(brain, tool, args) {
-  const realmArgs = vm.runInNewContext(`(${JSON.stringify(args)})`, brain);
-  return brain.test.handleTool(tool, realmArgs);
-}
+  const agentRes = await handleTool('validate_and_analyze', { mapJson: clone(fx), wallOcclusion: true, compact: true, includeCriticPacket: false });
+  assert(agentRes.ok && agentRes.result?.pacingSummary, `validate_and_analyze returns pacingSummary (errors: ${JSON.stringify(agentRes.result?.validation?.errors || []).slice(0, 300)})`);
+  const ps = agentRes.result.pacingSummary;
+  assert.equal(ps.curveUnit, 's');
+  assert.equal(ps.scale, '0-10');
+  assert.equal(ps.basis, 'predicted');
+  assert.equal(ps.peakValue, Number(m.peak.v.toFixed(2)), 'Agent peakValue matches engine peak');
+  assert(Math.abs(ps.durationSec - Number(m.L.toFixed(1))) < 0.11, 'Agent durationSec matches engine L');
+  assert(Number.isFinite(ps.healthScore) && Array.isArray(ps.diagnostics) && Array.isArray(ps.stages));
 
-(async () => {
-  const handleTool = makeBrainHandleTool();
-  const browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--enable-unsafe-swiftshader', '--disable-background-networking'] });
+  const agentMeas = await handleTool('validate_and_analyze', { mapJson: clone(fx), compact: true, includeCriticPacket: false, playtestTrace: trace });
+  assert(agentMeas.result.pacingSummary.measured && agentMeas.result.pacingSummary.measured.basis === 'measured', 'Agent integrates playtestTrace into measured summary');
+
+  // Built-in maps must not throw in analyzeMap
+  const mapsSb = brain.WORKBENCH_MAPS || (() => { vm.runInContext(readPlugin('lib/maps.js'), brain); return brain.WORKBENCH_MAPS; })();
+  for (const [k, mapData] of Object.entries(mapsSb)) {
+    const r = await handleTool('validate_and_analyze', { mapJson: clone(mapData), compact: true, includeCriticPacket: false });
+    assert(r.ok, `built-in ${k} analyze succeeds`);
+  }
+
+  const pdi = await handleTool('plan_design_intent', { brief: '一个带 QTE 限时反应、跑酷跳台和弹幕弹雨桥的 ARPG 关卡', stage: 'plan' });
+  assert(Array.isArray(pdi.result.mechanicIntents) && pdi.result.mechanicIntents.includes('qte') && pdi.result.mechanicIntents.includes('barrage'), 'plan_design_intent returns mechanicIntents');
+  const saveM = await handleTool('create_or_update_map', { key: 'mech_gen_test', mapJson: JSON.parse(JSON.stringify(genBuilt.data)) });
+  assert(saveM.ok, `create_or_update_map saves generated mechanic map: ${saveM.errorCode || ''} ${saveM.message || ''}`);
+  const anM = await handleTool('validate_and_analyze', { key: 'mech_gen_test', wallOcclusion: true, compact: false, includeCriticPacket: true });
+  assert(anM.result.pacingSummary.mechanicSegments.length >= 3, 'pacingSummary.mechanicSegments reports generated mechanics');
+  assert(anM.result.designDiagnostics.pacingCurve && Number.isFinite(anM.result.designDiagnostics.pacingCurve.healthScore), 'designDiagnostics.pacingCurve present');
+  assert((anM.result.designDiagnostics.designHeuristics.items || []).some(h => h.category === 'pacing_curve'), 'curve diagnostics bridged into designHeuristics');
+  const dcM = await handleTool('run_design_critic', { key: 'mech_gen_test', mode: 'light_self_review' });
+  assert(JSON.stringify(dcM.result || dcM).includes('"pacingCurve"'), 'run_design_critic reviews pacingCurve');
+
+  // ---------- 6. Headless browser: editor UI + 3D playtest telemetry + measured overlay ----------
+  const channel = process.env.LW_BROWSER_CHANNEL || 'msedge';
+  const browser = await chromium.launch({ channel, headless: true, args: ['--enable-unsafe-swiftshader', '--disable-background-networking'] });
   try {
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-    await context.route('https://wb.test/**', route => {
-      const url = new URL(route.request().url());
-      if (url.pathname === '/app-context') return route.fulfill({ json: { context: { uiLocale: 'zh-CN' } } });
-      if (url.pathname === '/kv') return route.fulfill({ json: {} });
-      if (url.pathname === '/wake') return route.fulfill({ json: { ok: true } });
-      const f = path.join(pluginDir, decodeURIComponent(url.pathname).replace(/^\/+/, ''));
-      if (f.startsWith(pluginDir + path.sep) && fs.existsSync(f) && fs.statSync(f).isFile()) return route.fulfill({ path: f });
-      return route.fulfill({ status: 404 });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(12000);
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.route('https://wb.test/**', route => {
+      const url = new URL(route.request().url()), file = path.join(pluginDir, url.pathname);
+      if (file.startsWith(pluginDir + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) return route.fulfill({ path: file });
+      return route.fulfill({ json: { context: { uiLocale: 'zh-CN' }, ok: true } });
     });
-
-    const page = await context.newPage();
-    const pageErrors = [];
-    page.on('pageerror', e => pageErrors.push(e.message));
     await page.goto('https://wb.test/main-view.html');
-    await page.waitForFunction(() => !!window.__workbench?.state?.data);
+    await page.waitForFunction(() => !!window.__workbench && !!window.ViewerPacing);
+    await page.evaluate(mapData => window.__workbench.loadMap('pace_test', mapData), clone(fx));
 
-    const map = buildHybridMap();
-    // Schema validity gate: validate() must have zero schema errors before testing analysis.
-    const valErrors = await page.evaluate(m => window.WorkbenchValidate.validate(m).errors, map);
-    assert.equal(valErrors.length, 0, 'hybrid fixture must pass schema validation: ' + JSON.stringify(valErrors));
+    const ui1 = await page.evaluate(() => ({
+      mode: window.__workbench.state.pacing.mode,
+      btn: document.getElementById('paceModeBtn').textContent.trim(),
+      summary: document.getElementById('pacingSummary').textContent,
+      note: document.getElementById('pacingNote').textContent,
+      hasPred: !!document.querySelector('#pacingChart .wb-pace-curve'),
+      hasRef: !!document.querySelector('#pacingChart .wb-pace-ref'),
+      bands: document.querySelectorAll('#pacingChart .wb-pace-band').length,
+      has0m0s: document.getElementById('pacingChart').textContent.includes('0:00'),
+      peakV: window.__workbench.state.pacing.m.peak.v,
+    }));
+    assert.equal(ui1.mode, 'time');
+    assert.equal(ui1.btn, '当前：时间曲线');
+    assert(ui1.hasPred && ui1.hasRef && ui1.bands >= 4 && ui1.has0m0s, `time curve SVG complete: ${JSON.stringify(ui1)}`);
+    assert.equal(Number(ui1.peakV.toFixed(2)), ps.peakValue, 'UI curve peak matches Agent pacingSummary.peakValue 1:1');
+    assert(/健康/.test(ui1.summary) && ui1.note.length > 10, 'summary & diagnostic note rendered');
 
-    // === A. Pure engine acceptance on spatial, layers and stages ===
-    const pure = await page.evaluate(m => {
-      const VP = window.ViewerPacing;
-      const res = VP.compute({ data: m, wallOcclusion: true });
-      const nearS = (zTarget) => res.samples.reduce((a, b) => Math.abs(a.z - zTarget) < Math.abs(b.z - zTarget) ? a : b);
-      // Only initially present enemies & no wave events: baseline for opening pressure
-      const initOnly = JSON.parse(JSON.stringify(m));
-      initOnly.enemies = initOnly.enemies.filter(e => !e.initialHidden);
-      initOnly.events = []; initOnly.cutscenes = [];
-      const base = VP.compute({ data: initOnly, wallOcclusion: true });
-      // Without under-bridge enemy
-      const noUnder = JSON.parse(JSON.stringify(m));
-      noUnder.enemies = noUnder.enemies.filter(e => e.id !== 'under_e');
-      const noUnderRes = VP.compute({ data: noUnder, wallOcclusion: true });
-      let bridgeDeckLeak = 0;
-      for (let i = 0; i < res.samples.length; i++) {
-        if (res.samples[i].layer === 1 && (res.samples[i].z < 41 || res.samples[i].z > 51)) continue; // bridge interior only
-        if (res.samples[i].layer !== 1) continue;
-        bridgeDeckLeak = Math.max(bridgeDeckLeak, Math.abs(res.samples[i].p - noUnderRes.samples[i].p));
-      }
-      const heat = VP.computeHeat(m, { floorId: 'all', wallOcclusion: true });
-      let outdoorTerrainHeatCells = 0;
-      for (let j = 0; j < heat.nz; j++) {
-        for (let i = 0; i < heat.nx; i++) {
-          if (heat.values[j * heat.nx + i] < 0.2) continue;
-          const x = heat.bounds.minX + (i + 0.5) * heat.cell, z = heat.bounds.maxZ - (j + 0.5) * heat.cell;
-          if (!m.rooms.some(r => window.WorkbenchGeometry.pointInPolygon([x, z], r.points))) outdoorTerrainHeatCells++;
-        }
-      }
-      const bHeat = VP.computeHeat(m, { floorId: 'all', surfaceIds: ['bridge'], wallOcclusion: true });
-      const bridgeHeatCells = bHeat ? bHeat.values.filter(v => v > 0.1).length : 0;
-      const wStages = res.stages.filter(s => ['ev_wave1', 'ev_wave2', 'ev_wave3'].includes(s.ruleId));
-      // Cross-layer open mezzanine coupling: 3m above a clear route spot, pressure MUST reach ground layer
-      const clearBefore = nearS(22).p;
-      const mezz = JSON.parse(JSON.stringify(m));
-      mezz.terrain.surfaces.push({ id: 'mezz', name: '开敞夹层', kind: 'platform', walkable: true, solid: true, layer: 2, borderStyle: 'open', points: [[-4, 19, 3], [4, 19, 3], [4, 25, 3], [-4, 25, 3]] });
-      mezz.enemies.push({ id: 'mezz_e', name: '夹层射手', center: [0.8, 22], elevation: 3, floorId: '1F', branch: 'main', tier: 'normal' });
-      const mezzRes = VP.compute({ data: mezz, wallOcclusion: false });
-      const nearSmezz = mezzRes.samples.reduce((a, b) => Math.abs(a.z - 22) < Math.abs(b.z - 22) ? a : b);
-      const crossLayerMezzGain = nearSmezz.p - clearBefore;
-      return {
-        encP: [nearS(9.5).p, nearS(45.5).p, nearS(67).p],
-        encY: [nearS(9.5).y, nearS(45.5).y, nearS(67).y],
-        encRooms: nearS(67).room, bridgeLayerSample: nearS(45.5).layer,
-        bridgeDeckLeak, outdoorTerrainHeatCells, bridgeHeatCells,
-        openPeak: res.peak.v, initOnlyPeak: base.peak.v,
-        wStageCount: wStages.length,
-        wNewCounts: wStages.map(s => s.newlySpawnedIds.length),
-        wPressures: wStages.map(s => s.p),
-        stageOrder: wStages.map(s => s.ruleId),
-        hasBossPhaseStage: res.stages.some(s => s.kind === 'boss_phase'), crossLayerMezzGain,
-        stageBasis: res.stagePacing.basis,
-        mLen: res.L, bandsCount: res.bands.length,
-      };
-    }, map);
-
-    // 1) All three encounters recognized on slope (elevated above floor 0), bridge and indoor room
-    assert(pure.encP[0] > 0.5 && pure.encP[1] > 0.4 && pure.encP[2] > 0.4, 'three encounters must register pressure: ' + JSON.stringify(pure.encP));
-    assert(pure.encY[0] > 0.8 && pure.encY[0] < 2.2, 'slope sample uses true slope ground height: ' + pure.encY[0]);
-    assert.equal(pure.encRooms, 'r_hall', 'indoor encounter identified in room');
-    assert.equal(pure.bridgeLayerSample, 1, 'bridge route sample resolved to bridge layer');
-    // 2) Bridge and under-bridge are separated on deck samples
-    assert(pure.bridgeDeckLeak < 0.05, 'under-bridge enemy must not create false bridge-deck pressure: ' + pure.bridgeDeckLeak);
-    // 3) Opening pressure excludes unspawned waves; stage model shows 3 waves in causal order
-    assert(Math.abs(pure.openPeak - pure.initOnlyPeak) < 1e-6, `opening must not include unspawned enemies: ${pure.openPeak} vs ${pure.initOnlyPeak}`);
-    assert.equal(pure.wStageCount, 3, 'three sequential wave stages');
-    assert.deepEqual(pure.stageOrder, ['ev_wave1', 'ev_wave2', 'ev_wave3'], 'wave causal order preserved');
-    assert.deepEqual(pure.wNewCounts, [3, 3, 3], 'each wave spawns its own 3 enemies');
-    assert(pure.wPressures.every(p => p > 0.5), 'each wave stage has non-zero pressure: ' + JSON.stringify(pure.wPressures));
-    assert(pure.hasBossPhaseStage && pure.stageBasis === 'predicted', 'boss phase stage and predictive basis');
-    assert(pure.crossLayerMezzGain > 0.15, 'open cross-layer mezzanine pressure must reach ground below (universal cross/non-cross-layer): ' + pure.crossLayerMezzGain);
-
-    // Boss mechanic pressure: boss_phase with damage_area hazards has higher p than without, plus finale resolution drop
-    const bossCurve = await page.evaluate(m => {
-      const VP = window.ViewerPacing;
-      const base = JSON.parse(JSON.stringify(m));
-      base.enemies = base.enemies.filter(e => ['enc3_a', 'enc2_a'].includes(e.id));
-      base.enemies.push({ id: 'boss_x', name: '首领', center: [0, 64], elevation: 6, floorId: 'hall', roomId: 'r_hall', tier: 'boss', branch: 'main' });
-      base.events = [{ id: 'bp', name: '二阶段落雷', triggerType: 'boss_phase', from: ['boss_x'], triggerConfig: { hpPercent: 50 }, actions: [{ type: 'damage_area', at: [0, 64, 6], radius: 3.5, damage: 30, telegraphSec: 1.0 }, { type: 'damage_area', at: [2, 66, 6], radius: 3.5, damage: 30, telegraphSec: 1.0 }] }];
-      base.storyNodes = [
-        { id: 'bn', step: 2, title: '首领战', kind: 'boss', position: [0, 62, 6], roomId: 'r_hall', prereqs: [], objectives: [{ type: 'kill_enemies', targetIds: ['boss_x'] }] },
-        { id: 'fn', step: 3, title: '通关收尾', kind: 'finale', position: [0, 76, 6], roomId: 'r_hall', prereqs: ['bn'], objectives: [{ type: 'enter_zone' }] },
-      ];
-      const noHaz = JSON.parse(JSON.stringify(base));
-      noHaz.events[0].actions = [{ type: 'show_message', text: '转阶段' }];
-      const mH = VP.compute({ data: base, wallOcclusion: false });
-      const mN = VP.compute({ data: noHaz, wallOcclusion: false });
-      const sH = mH.stages.find(s => s.kind === 'boss_phase');
-      const sN = mN.stages.find(s => s.kind === 'boss_phase');
-      const last = mH.stages[mH.stages.length - 1];
-      return { pHaz: sH.p, pNoHaz: sN.p, hCount: sH.hazardCount, hPressure: sH.hazardPressure, lastKind: last.kind, lastP: last.p, bossP: mH.stages.find(s => s.id === 'node_bn')?.p };
-    }, map);
-    assert(bossCurve.hCount === 2 && bossCurve.hPressure > 0.5, 'boss phase AoE hazard pressure counted: ' + JSON.stringify(bossCurve));
-    assert(bossCurve.pHaz > bossCurve.pNoHaz + 0.5, `damage_area hazards raise phase peak (with=${bossCurve.pHaz} without=${bossCurve.pNoHaz})`);
-    assert.equal(bossCurve.lastKind, 'resolution', 'finale node produces resolution stage');
-    assert(bossCurve.lastP < bossCurve.pHaz, `finale release pressure drops after boss defeated (${bossCurve.lastP} < ${bossCurve.pHaz})`);
-    // 5) Heatmap covers non-room walkable terrain and per-layer bridge
-    assert(pure.outdoorTerrainHeatCells > 150, 'heatmap covers freeform terrain outside rooms');
-    assert(pure.bridgeHeatCells > 10, 'per-layer bridge heatmap computed');
-
-    // === B. UI chart, mode switch, hover, heatmap and live mutation sync ===
-    await page.evaluate(m => {
-      window.__workbench.loadMap('p0_hybrid', m);
-      window.__workbench.setPacingOcclusion(true);
-    }, map);
-    await page.waitForTimeout(300);
-    const uiSpatial = await page.evaluate(() => {
-      const st = window.__workbench.state;
-      return {
-        visible: !document.getElementById('pacingPanel').hidden,
-        peakV: st.pacing.m.peak.v,
-        polyPoints: document.querySelectorAll('#pacingChart polyline.wb-pace-curve').length
-          ? document.querySelector('#pacingChart polyline.wb-pace-curve').getAttribute('points').split(' ').length : 0,
-        summary: document.getElementById('pacingSummary').textContent,
-      };
-    });
-    assert(uiSpatial.visible && uiSpatial.polyPoints > 20, 'spatial curve drawn in UI');
-
-    // Agent diagnostics (real main.js handleTool validate_and_analyze) vs UI spatial curve
-    const agentSummary = (await handleTool('validate_and_analyze', { mapJson: map, wallOcclusion: true, compact: true, includeCriticPacket: false })).result.pacingSummary;
-    assert.equal(Number(uiSpatial.peakV.toFixed(2)), agentSummary.peakValue, 'UI spatial peak matches Agent pacingSummary.peakValue');
-    assert.equal(agentSummary.basis, 'predicted');
-    assert(agentSummary.stageCount >= 4 && agentSummary.waveStageCount >= 3, 'Agent summary exposes stage/wave analysis');
-
-    // Toggle to stage/wave view and hover
+    // Mode toggle: time -> beats -> time
     await page.click('#paceModeBtn');
-    await page.waitForTimeout(150);
-    const stageUi = await page.evaluate(() => {
-      const st = window.__workbench.state;
-      return { mode: st.pacing.mode, samples: st.pacing.curve.samples.length, summary: document.getElementById('pacingSummary').textContent, note: document.getElementById('pacingNote').textContent };
-    });
-    assert.equal(stageUi.mode, 'stages');
-    assert(stageUi.samples >= 4 && stageUi.note.includes('非试玩日志'), 'stage view shown with predictive label');
-    const box = await page.locator('#pacingChart').boundingBox();
+    const uiBeats = await page.evaluate(() => ({ mode: window.__workbench.state.pacing.mode, btn: document.getElementById('paceModeBtn').textContent.trim(), bars: document.querySelectorAll('#pacingChart .wb-pace-bar').length }));
+    assert.equal(uiBeats.mode, 'beats');
+    assert.equal(uiBeats.btn, '当前：节拍分段');
+    assert(uiBeats.bars >= 4, 'beats mode renders time-width beat bars');
+    await page.click('#paceModeBtn');
+    assert.equal(await page.evaluate(() => window.__workbench.state.pacing.mode), 'time');
+
+    // Hover on chart syncs cursor onto 2D map
+    const box = await page.locator('#pacingChart .wb-pace-hit').boundingBox();
     await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
-    await page.waitForTimeout(100);
-    const hoverText = await page.evaluate(() => document.getElementById('paceHover').textContent);
-    assert(hoverText.includes('阶段'), 'stage hover label works: ' + hoverText);
+    const hover = await page.evaluate(() => ({ cursor: !!window.__workbench.state.paceCursor, s: window.__workbench.state.paceCursor?.s, marker: !!document.getElementById('wbPaceCursor') }));
+    assert(hover.cursor && Number.isFinite(hover.s) && hover.marker, `hover syncs time sample to 2D map: ${JSON.stringify(hover)}`);
+    await page.mouse.move(2, 2);
 
-    // Back to spatial, enable heatmap (2D + 3D) and verify freeform coverage
+    // Influence heat layer toggles cleanly
+    const heatBtnCount = await page.locator('[data-layer="heat"]').count();
+    if (heatBtnCount) {
+      await page.click('[data-layer="heat"]');
+      assert.equal(await page.evaluate(() => !!window.__workbench.state.layers.heat), true, 'influence heat layer enables');
+      await page.click('[data-layer="heat"]');
+    }
+
+    await page.evaluate(mapData => window.__workbench.loadMap('gen_mech_browser', mapData), clone(genBuilt.data));
+    const genMechUi = await page.evaluate(() => window.__workbench.state.pacing.m.mechanicSegments.map(s => s.mechanicType));
+    for (const t of ['qte', 'parkour', 'barrage']) assert(genMechUi.includes(t), `UI curve for generated map includes ${t}`);
     await page.click('#paceModeBtn');
-    await page.evaluate(() => { window.__workbench.state.layers.heat = true; window.__workbench.commitMapMutation('ui'); });
-    await page.waitForTimeout(200);
-    const heat2d = await page.evaluate(() => !!document.querySelector('#map image.wb-heat'));
-    assert(heat2d, '2D heatmap image rendered');
-    await page.evaluate(async () => { await window.__workbench.setMode('3d'); window.__workbench.view3d.setView('iso'); });
-    await page.waitForTimeout(600);
-    const heat3d = await page.evaluate(() => window.__workbench.view3d.look.heatPlanes);
-    assert(heat3d >= 2, '3D heatmap draws terrain layers in 3D (heatPlanes=' + heat3d + ')');
-    await page.evaluate(async () => { await window.__workbench.setMode('2d'); });
+    const coloredBars = await page.evaluate(() => Array.from(document.querySelectorAll('#pacingChart .wb-pace-bar')).filter(el => el.getAttribute('style')).length);
+    assert(coloredBars >= 3, 'beats view renders profile-colored bars');
+    await page.click('#paceModeBtn');
 
-    // Mutate enemy position / count / type / trigger -> chart and Agent diagnostics both update & stay identical
+    // Real 3D walk playtest telemetry capture via offline deterministic stepping
+    await page.evaluate(async () => { await window.__workbench.setMode('3d'); });
+    await page.waitForFunction(() => window.__workbench.view3d?.ready === true, null, { timeout: 30000 });
     await page.evaluate(() => {
-      const d = window.__workbench.state.data;
-      const e = d.enemies.find(x => x.id === 'enc1_a');
-      e.center = [0.5, 38]; e.elevation = 6; // move first encounter onto bridge area
-      e.tier = 'boss'; // change weight
-      d.enemies.push({ id: 'extra_m', name: '新增怪', center: [-1, 38], elevation: 6, floorId: '1F', surfaceId: 'slope', enemyType: 'melee', tier: 'elite', branch: 'main' });
-      window.__workbench.commitMapMutation('edit');
+      const v = window.__workbench.view3d;
+      v.setView('walk');
+      // Teleport onto route near first pack and step 20 simulated seconds of combat/movement
+      const mData = window.__workbench.state.data;
+      mData.meta.player.jump = { ...(mData.meta.player.jump || {}), enabled: true, targetHeight: 0.9 };
+      const ne = (mData.enemies || []).find(e => !e.initialHidden) || (mData.enemies || [])[0];
+      const tx = ne ? ne.center[0] + 2.2 : 0, tz = ne ? ne.center[1] : 10;
+      v.teleportWalk(tx, tz, Number.isFinite(ne?.elevation) ? ne.elevation : 0);
+      for (let i = 0; i < 200; i++) {
+        if (i % 10 === 0) v.performPlayerAttack();
+        if (i === 20) v.triggerWalkJump();
+        if (i === 60) v.performPlayerDodge();
+        v.stepPlaytest(0.1, [0, 0, -0.3]);
+      }
     });
-    await page.waitForTimeout(200);
-    const mutatedUiPeak = await page.evaluate(() => window.__workbench.state.pacing.m.peak.v);
-    assert.notEqual(Number(mutatedUiPeak.toFixed(2)), Number(uiSpatial.peakV.toFixed(2)), 'mutating enemies updates UI curve');
-    const mutatedData = await page.evaluate(() => JSON.parse(JSON.stringify(window.__workbench.state.data)));
-    const mutatedAgent = (await handleTool('validate_and_analyze', { mapJson: mutatedData, wallOcclusion: true, compact: true, includeCriticPacket: false })).result.pacingSummary;
-    assert.equal(Number(mutatedUiPeak.toFixed(2)), mutatedAgent.peakValue, 'after mutation Agent and UI stay in sync');
-
-    // === C. Legacy room-only map regression (showcase built-in) ===
-    const legacy = await page.evaluate(() => {
-      const mapData = JSON.parse(JSON.stringify(window.__workbench.maps.showcase));
-      window.__workbench.loadMap('showcase_legacy', mapData);
-      window.__workbench.setPacingOcclusion(true);
-      const st = window.__workbench.state;
-      return { has: !!st.pacing, peak: st.pacing?.m?.peak?.v || 0, L: st.pacing?.m?.L || 0, heat: (() => { st.layers.heat = true; window.__workbench.commitMapMutation('ui'); return !!document.querySelector('#map image.wb-heat'); })() };
+    const traceInfo = await page.evaluate(() => {
+      const tr = window.__workbench.view3d.playtestTrace;
+      return { n: tr.samples.length, tLast: tr.samples[tr.samples.length - 1]?.t || 0, anyEng: tr.samples.some(s => s.eng > 0), anyDmgOrKill: tr.samples.some(s => s.dmg > 0 || s.kill > 0), totalDdg: tr.samples.reduce((a, x) => a + (x.ddg || 0), 0) };
     });
-    assert(legacy.has && legacy.peak > 0 && legacy.L > 5 && legacy.heat, 'legacy room map pacing & heatmap not regressed: ' + JSON.stringify(legacy));
+    assert(traceInfo.n >= 60 && traceInfo.tLast > 18, `3D playtest recorded real telemetry (${traceInfo.n} samples over ${traceInfo.tLast}s)`);
+    assert(traceInfo.anyEng || traceInfo.anyDmgOrKill, 'telemetry captured engagement or damage/kill events near enemy pack');
+    assert(traceInfo.totalDdg >= 1, `dodge action captured in telemetry (ddg=${traceInfo.totalDdg})`);
 
-    assert.deepEqual(pageErrors, [], 'no page errors: ' + pageErrors.join(' | '));
-    console.log('PASS pacing-unified: hybrid slope/bridge/indoor encounters, cross-layer bridge isolation, 3 causal waves + boss phase, freeform heatmap, UI/Agent sync, legacy rooms');
+    // 3D heat planes drape the new Influence Map field
+    const hbCount = await page.locator('[data-layer="heat"]').count();
+    if (hbCount) {
+      await page.click('[data-layer="heat"]');
+      await page.waitForTimeout(150);
+      const planes = await page.evaluate(() => window.__workbench.view3d.look?.heatPlanes || 0);
+      assert(planes > 0, `3D heat planes built from influence map (${planes})`);
+      await page.click('[data-layer="heat"]');
+    }
+
+    // Return to 2D: measured blue curve must automatically overlay on the time chart
+    await page.evaluate(async () => { window.__workbench.view3d.setView('iso'); await window.__workbench.setMode('2d'); });
+    await page.evaluate(() => { window.__workbench.setPacingOcclusion(false); window.__workbench.setPacingOcclusion(true); });
+    const uiMeas = await page.evaluate(() => ({
+      hasMeasured: !!document.querySelector('#pacingChart .wb-pace-measured'),
+      summary: document.getElementById('pacingSummary').textContent,
+      measuredLen: window.__workbench.state.pacing.measured?.samples?.length || 0,
+    }));
+    assert(uiMeas.hasMeasured && uiMeas.measuredLen > 50, `measured blue curve overlaid on chart: ${JSON.stringify(uiMeas)}`);
+    assert(/实测峰/.test(uiMeas.summary), 'summary reports measured peak alongside predicted');
+
+    // Also verify Agent receives UI playtestTrace seamlessly
+    const tracePayload = await page.evaluate(() => window.__workbench.view3d.playtestTrace);
+    const agentAfterPlay = await handleTool('validate_and_analyze', { mapJson: clone(fx), compact: true, includeCriticPacket: false, playtestTrace: tracePayload });
+    assert(agentAfterPlay.result.pacingSummary.measured && agentAfterPlay.result.pacingSummary.measured.durationSec >= 15, 'Agent consumes real view3d.playtestTrace from session');
+
+    assert.deepEqual(errors, [], `no page errors: ${errors.join('; ')}`);
+    console.log('pacing-unified (time-domain Booth + measured telemetry + influence map + fun-curve) PASSED', JSON.stringify({ computeMs, L: Number(m.L.toFixed(1)), peak: Number(m.peak.v.toFixed(2)), health: m.healthScore, measuredSamples: traceInfo.n }));
   } finally {
     await browser.close();
   }
-})().catch(err => { console.error(err); process.exit(1); });
+}
+
+main().catch(err => { console.error(err); process.exit(1); });

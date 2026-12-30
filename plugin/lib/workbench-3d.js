@@ -2589,6 +2589,7 @@
       gl.playtest.pendingDelays = [];
       gl.playtest.activePrompt = null;
       gl.playtest.log = [];
+      gl.playtest.telemetry = { t: 0, samples: [], acc: 0, damage: 0, killsWindow: 0, prevNearAlive: null, lastHp: gl.player.hp };
       gl.walkState.vy = 0;
       gl.walkState.grounded = true;
       gl.walkState.airborne = false;
@@ -4642,6 +4643,7 @@
 
       // 5. Next-Gen Systems Tick: Cutscene Sequencer, ARPG Combat, Story Nodes, Procedural Art/VFX & Player Proxy
       gl.animClock += dt;
+      recordTelemetry(dt);
       if (gl.artRuntime) {
         gl.artRuntime.update(dt, gl.animClock);
         needsDraw = true;
@@ -4832,6 +4834,36 @@
       }
     }
 
+    function recordTelemetry(dt) {
+      const pt = gl.playtest;
+      if (!pt || !Number.isFinite(dt) || dt <= 0) return;
+      const tel = pt.telemetry || (pt.telemetry = { t: 0, samples: [], acc: 0, damage: 0, killsWindow: 0, prevNearAlive: null, lastHp: gl.player.hp });
+      tel.t += dt; tel.acc += dt;
+      let nearAlive = 0, engaging = 0;
+      for (const n of pt.npcs.values()) {
+        if (!n.alive || n.hidden) continue;
+        const d = Math.hypot(n.x - gl.player.x, n.z - gl.player.z);
+        const dy = Math.abs(n.y - gl.player.footY);
+        if (d < 14 && dy < 3) nearAlive++;
+        if (d < 9.5 && dy < 2.5) engaging++;
+      }
+      if (tel.prevNearAlive !== null && tel.prevNearAlive > nearAlive && dt < 2) tel.killsWindow += (tel.prevNearAlive - nearAlive);
+      tel.prevNearAlive = nearAlive;
+      // Kinesthetic action signals: jump liftoff and dodge roll start (dodgeTimer is set ONLY by performPlayerDodge)
+      const airNow = Boolean(gl.walkState.airborne);
+      if (airNow && tel.prevAirborne === false) tel.jumpsWindow = (tel.jumpsWindow || 0) + 1;
+      tel.prevAirborne = airNow;
+      const dodgeNow = (gl.player.dodgeTimer || 0) > 0;
+      if (dodgeNow && !tel.prevDodgeActive) tel.dodgesWindow = (tel.dodgesWindow || 0) + 1;
+      tel.prevDodgeActive = dodgeNow;
+      if (tel.acc >= 0.25) {
+        const hpDrop = Math.max(0, (tel.lastHp ?? gl.player.hp) - gl.player.hp);
+        tel.samples.push({ t: Number(tel.t.toFixed(2)), hp: Math.round(gl.player.hp), dmg: Math.round(Math.max(hpDrop, tel.damage)), kill: tel.killsWindow || 0, eng: engaging, jmp: tel.jumpsWindow || 0, ddg: tel.dodgesWindow || 0, cs: gl.cutscene.active ? 1 : 0 });
+        if (tel.samples.length > 4000) tel.samples.splice(0, tel.samples.length - 4000);
+        tel.acc -= 0.25; tel.damage = 0; tel.killsWindow = 0; tel.jumpsWindow = 0; tel.dodgesWindow = 0; tel.lastHp = gl.player.hp;
+      }
+    }
+
     function applyDamageToPlayerIfInRange(ax, az, radius, dmg) {
       if (!isWalk() || gl.cutscene.active) return false;
       const dist = Math.hypot(gl.player.x - ax, gl.player.z - az);
@@ -4841,6 +4873,7 @@
         return false;
       }
       gl.player.hp = Math.max(0, gl.player.hp - dmg);
+      if (gl.playtest?.telemetry) gl.playtest.telemetry.damage += Number(dmg) || 0;
       gl.player.hitFlash = 0.25;
       gl.vfxRuntime?.spawnHitBurst(gl.player.x, gl.player.z, gl.player.footY + 1.0, 0xff453a);
       if (gl.player.hp <= 0) {
@@ -7051,6 +7084,11 @@
             const url = gl.renderer.domElement.toDataURL('image/png');
             return { dataUrl: url, base64: url.replace(/^data:image\/png;base64,/, '') };
           } catch { return null; }
+        },
+        // Read-only recorded playtest telemetry trace for measured intensity curve overlay.
+        get playtestTrace() {
+          const s = gl.playtest?.telemetry?.samples || [];
+          return { basis: 'measured', samples: s.map(x => ({ ...x })) };
         },
         get playtestState() {
           return {

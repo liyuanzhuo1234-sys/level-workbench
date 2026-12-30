@@ -3425,7 +3425,7 @@
     if (state.layers.issues && state.validation && [...state.validation.errors, ...state.validation.warnings].some(item => item.id)) html += '<span><i class="dot" style="background:#fff6df;border:1px solid #8a611f"></i>问题</span>';
     if (state.layers.clearance && playerRadius() > 0) html += `<span><i style="background:#a34f4033;height:6px"></i>通行宽度 ${num(playerRadius() * 2)}m</span>`;
     if (state.layers.exits) html += '<span title="沿可走区域、只穿过门的步行距离；灰色 = 走不到任何出口"><i class="wb-dist-swatch"></i>撤离距离 近→远</span><span><i class="dot" style="background:#8c8c8c"></i>到不了出口</span>';
-    if (state.layers.heat) html += '<span title="同压力曲线公式，但计入全部敌人（含可选支线），按本层最大值归一"><i class="wb-heat-swatch"></i>压力热力 低→高</span>';
+    if (state.layers.heat) html += '<span title="Dijkstra 空间影响场：沿可行走层传播并受墙体阻隔、跨层不串，0–10 强度场"><i class="wb-heat-swatch"></i>压力热力 低→高</span>';
     $('legend').innerHTML = html;
   }
 
@@ -3499,8 +3499,13 @@
   }
 
   function setPaceViewMode(mode) {
-    state.paceViewMode = mode === 'stages' ? 'stages' : 'spatial';
+    state.paceViewMode = (mode === 'beats' || mode === 'stages') ? 'beats' : 'time';
     renderPacing();
+  }
+
+  function fmtPaceClock(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   }
 
   function renderPacing() {
@@ -3512,14 +3517,11 @@
       return;
     }
     const pacing = data.meta?.pacing || {};
-    const mode = state.paceViewMode === 'stages' ? 'stages' : 'spatial';
-    // Same unified engine and parameters as Agent analyzeMap -> puciingSummary (spatial mode matches 1:1).
+    const mode = state.paceViewMode === 'beats' ? 'beats' : 'time';
+    // Same unified time-domain Booth model and parameters as Agent analyzeMap -> pacingSummary.
     const m = window.ViewerPacing.compute({
       data,
       weights: pacing.weights || undefined,
-      lambda: pacing.lambda || 5.5,
-      aggro: pacing.aggro || 8,
-      step: pacing.step || 1,
       wallOcclusion: state.pacingOcclusion,
     });
     if (!m) {
@@ -3527,69 +3529,127 @@
       state.pacing = null;
       return;
     }
-    const isStage = mode === 'stages';
-    const curve = isStage ? m.stagePacing : m;
-    const sp = curve.peak || { s: 0, v: 0 };
+    // Measured telemetry from real 3D playtest in this session (if any).
+    let measured = null;
+    try {
+      const raw = view3d?.debug?.playtestTrace?.samples || view3d?.playtestTrace?.samples || [];
+      if (raw.length >= 6 && typeof window.ViewerPacing.computeMeasuredTrace === 'function') measured = window.ViewerPacing.computeMeasuredTrace(raw);
+    } catch { measured = null; }
+    m.measured = measured;
+
+    const sp = m.peak || { s: 0, v: 0 };
     const peakV = Number.isFinite(sp.v) ? sp.v : 0;
     panel.hidden = false;
-    const modeBtn = $('paceModeBtn');
     const zh = (document.documentElement.lang || 'zh-CN').startsWith('zh');
+    const modeBtn = $('paceModeBtn');
+    const isBeats = mode === 'beats';
     if (modeBtn) {
-      modeBtn.textContent = isStage ? (zh ? '当前：波次节奏' : 'View: Stages') : (zh ? '当前：空间曲线' : 'View: Spatial');
-      modeBtn.title = isStage ? (zh ? '点击切换为空间压力曲线（仅开局敌人）' : 'Switch to spatial pressure (initial enemies)') : (zh ? '点击切换为波次/阶段节奏（含 Boss 阶段）' : 'Switch to stage/wave rhythm (incl. boss phases)');
-      modeBtn.classList.toggle('active', isStage);
-      modeBtn.setAttribute('aria-pressed', String(isStage));
+      modeBtn.textContent = isBeats ? (zh ? '当前：节拍分段' : 'Mode: Beats') : (zh ? '当前：时间曲线' : 'Mode: Time curve');
+      modeBtn.title = isBeats
+        ? (zh ? '当前按节拍分段显示各遭遇峰值（横轴仍为真实秒数）。点击切回连续时间曲线。' : 'Beat spans by estimated duration. Click to return to continuous time curve.')
+        : (zh ? '当前显示连续时间预测强度曲线（0–10）。点击切换为节拍分段对比。' : 'Continuous predicted intensity over time (0-10). Click to compare beat spans.');
+      modeBtn.classList.toggle('active', isBeats);
+      modeBtn.setAttribute('aria-pressed', String(isBeats));
     }
-    $('pacingSummary').textContent = isStage
-      ? (zh ? `阶段 ${m.stages.length} · 新增刷怪段 ${m.stagePacing.waveCount} · 峰值 ${peakV.toFixed(2)}（${m.stages[sp.i]?.label || ''}）· 预测` : `Stages ${m.stages.length} · Spawn waves ${m.stagePacing.waveCount} · Peak ${peakV.toFixed(2)} (predicted)`)
-      : (zh ? `主线 ${m.L.toFixed(0)} m · 初始敌 ${m.mainCount}+${m.optionalCount}${m.waveEnemyCount ? ` · 未含剧情刷出 ${m.waveEnemyCount} 个` : ''} · 峰值 ${peakV.toFixed(2)}@${sp.s.toFixed(0)}m${state.pacingOcclusion ? ' · 遮挡修正' : ' · 直距'}` : `Main ${m.L.toFixed(0)} m · Initial ${m.mainCount}+${m.optionalCount}${m.waveEnemyCount ? ` (excl. ${m.waveEnemyCount} unspawned)` : ''} · Peak ${peakV.toFixed(2)} @ ${sp.s.toFixed(0)}m`);
-    $('pacingNote').textContent = isStage
-      ? (zh ? '预测分析（非试玩日志）：按刷怪/增援/Boss 阶段触发器、过场动作与剧情节点的因果关系排序；未刷出的敌人不计入开局，同点连刷多波在横轴依次展开。悬停查看该阶段，点击定位到地图。' : 'Predicted analysis (not playtest telemetry): stages ordered by causal spawn/kill/boss-phase triggers and story nodes; unspawned enemies are excluded from opening pressure. Hover to inspect, click to locate.')
-      : (zh ? `预测分析（非试玩日志）：仅含开局已部署敌人（${m.waveEnemyCount ? `未计剧情刷出的 Boss/增援 ${m.waveEnemyCount} 个，想看 Boss 起伏请点上方「当前：空间曲线」切到波次节奏` : '无隐藏待刷增援'}）。悬停定位，点击查看位置。` : `Predicted (not playtest log): opening enemies only${m.waveEnemyCount ? ` — ${m.waveEnemyCount} hidden spawns excluded; click above for stage/wave curve` : ''}.`);
-    const W = 1000, H = 150, padL = 42, padR = 12, padT = 18, padB = 22;
+    const health = Number.isFinite(m.healthScore) ? m.healthScore : 100;
+    $('pacingSummary').textContent = isBeats
+      ? (zh ? `节拍 ${m.stages.length} 段 · 预计 ${fmtPaceClock(m.L)} · 峰值 ${peakV.toFixed(1)}/10 · 健康 ${health}` : `${m.stages.length} beats · ~${fmtPaceClock(m.L)} · Peak ${peakV.toFixed(1)}/10 · Health ${health}`)
+      : (zh ? `预计 ${fmtPaceClock(m.L)} · 峰值 ${peakV.toFixed(1)}/10 @ ${fmtPaceClock(sp.s)}${measured ? ` · 实测峰 ${measured.peak.v.toFixed(1)}` : ''} · 健康 ${health}` : `~${fmtPaceClock(m.L)} · Peak ${peakV.toFixed(1)}/10 @ ${fmtPaceClock(sp.s)}${measured ? ` · Measured ${measured.peak.v.toFixed(1)}` : ''} · Health ${health}`);
+
+    const codeTag = { MISSING_HOOK: zh ? '缺开场钩子' : 'No hook', FLAT_ZONE: zh ? '长平段' : 'Flat zone', NO_RELIEF: zh ? '缺回落' : 'No relief', EARLY_CLIMAX: zh ? '高潮过早' : 'Early climax', LONG_TAIL: zh ? '尾段拖沓' : 'Long tail', NO_ESCALATION: zh ? '峰值不递进' : 'No escalation', FATIGUE_RISK: zh ? '高强度疲劳' : 'Fatigue', DOWNTIME_RISK: zh ? '低平冷场' : 'Downtime', SUSTAINED_PEAK: zh ? '持续高压' : 'Sustained peak', CURIOSITY_GAP: zh ? '久无新意' : 'Curiosity gap' };
+    const diags = m.diagnostics || [];
+    const diagLine = diags.length
+      ? diags.slice(0, 2).map(d => `【${codeTag[d.code] || d.code}】${d.message}`).join('；')
+      : (zh ? '曲线结构检查未发现明显问题。' : 'No structural pacing issues flagged.');
+    const overlayNote = measured
+      ? (zh ? '蓝线=本次 3D 漫游实测强度积分。' : 'Blue = measured from this 3D playtest.')
+      : (zh ? '3D 漫游后自动叠加蓝线实测。' : 'Playtest in 3D to overlay measured blue line.');
+    $('pacingNote').textContent = `${overlayNote} ${diagLine}`;
+    $('pacingNote').title = diags.length
+      ? diags.map(d => `【${codeTag[d.code] || d.code}】${d.message}\n建议：${d.suggestion || ''}`).join('\n\n')
+      : (zh ? '预测模型：Booth (L4D 2009) 强度积分 + Schell 兴趣曲线参考；诊断规则源自 MIT fun-curve。' : 'Model: Booth (2009) + Schell; diagnostics adapted from MIT fun-curve.');
+
+    const W = 1000, H = 150, padL = 24, padR = 12, padT = 20, padB = 22;
     const pw = W - padL - padR, ph = H - padT - padB;
-    const pmax = peakV * 1.16 || 1;
-    const X = value => padL + (value / Math.max(isStage ? 1 : 1, curve.L)) * pw;
-    const Y = value => padT + (1 - value / pmax) * ph;
+    const xSpan = Math.max(10, m.L, measured ? measured.durationSec : 0);
+    const pmax = 10; // fixed 0-10 emotional intensity scale (never stretched per-curve)
+    const X = value => padL + (value / xSpan) * pw;
+    const Y = value => padT + (1 - Math.max(0, Math.min(pmax, value)) / pmax) * ph;
     let svg = '';
-    if (!isStage) {
-      for (const band of m.bands || []) {
-        const room = (data.rooms || []).find(item => item.id === band.room);
-        const surf = band.surfaceId ? (data.terrain?.surfaces || []).find(s => s.id === band.surfaceId) : null;
-        svg += `<rect x="${X(band.a).toFixed(1)}" y="${padT}" width="${Math.max(0, X(band.b) - X(band.a)).toFixed(1)}" height="${ph}" fill="${esc(room?.color || surf?.material?.color || surf?.color || '#e9e3d4')}" opacity="${room ? '.5' : '.18'}"/>`;
+
+    // Horizontal grid at 0/2/4/6/8/10 intensity
+    for (let lv = 0; lv <= 10; lv += 2) {
+      svg += `<line x1="${padL}" y1="${Y(lv).toFixed(1)}" x2="${W - padR}" y2="${Y(lv).toFixed(1)}" stroke="#8a7d66" stroke-width="${lv === 0 ? 1 : 0.6}" opacity="${lv === 0 ? '.5' : '.18'}"/>`;
+      svg += `<text x="${padL - 3}" y="${(Y(lv) + 3).toFixed(1)}" text-anchor="end" font-size="8.5" class="wb-pace-tick">${lv}</text>`;
+    }
+
+    // Beat background bands (time-spans)
+    for (const band of m.bands || []) {
+      const x0 = X(band.a).toFixed(1), x1 = X(band.b).toFixed(1);
+      svg += `<path class="wb-pace-band" d="M ${x0} ${padT} H ${x1} V ${H - padB} H ${x0} Z" fill="${band.color || '#b58a3c'}"/>`;
+    }
+
+    // Rest spans (Booth relief valleys) subtle highlight
+    for (const [a, b] of m.rest || []) {
+      const x0 = X(a).toFixed(1), x1 = X(b).toFixed(1);
+      svg += `<path class="wb-pace-rest" d="M ${x0} ${padT} H ${x1} V ${H - padB} H ${x0} Z" fill="#5e8c6a"/>`;
+    }
+
+    // Reference Schell interest-curve shape (dashed purple)
+    if (Array.isArray(m.referenceCurve) && m.referenceCurve.length > 2) {
+      svg += `<polyline points="${m.referenceCurve.map(pt => `${X(pt.s).toFixed(1)},${Y(pt.p).toFixed(1)}`).join(' ')}" class="wb-pace-ref" fill="none"/>`;
+    }
+
+    if (isBeats) {
+      const bandColorFor = idx => (m.bands && m.bands[idx] && m.bands[idx].color) || null;
+      for (let si = 0; si < m.stages.length; si++) {
+        const st = m.stages[si];
+        const x0 = X(st.tStart).toFixed(1), x1 = X(st.tEnd).toFixed(1), yTop = Y(st.p).toFixed(1);
+        const colAttr = bandColorFor(si) ? ` style="fill:${bandColorFor(si)}"` : '';
+        svg += `<path class="wb-pace-bar" d="M ${x0} ${yTop} H ${x1} V ${H - padB} H ${x0} Z"${colAttr}/>`;
+        svg += `<line x1="${x1}" y1="${padT}" x2="${x1}" y2="${H - padB}" stroke="#8a7d66" stroke-width=".6" opacity=".25"/>`;
+        if (X(st.tEnd) - X(st.tStart) > 34) {
+          const mtShort = { qte: 'QTE', barrage: '弹雨', parkour: '跳跃', pursuit: '追逐', stealth: '潜行' }[st.mechanicType];
+          const short = mtShort || String(st.label || '').replace(/[（(].*?[)）]/g, '').split('·').pop().trim().slice(0, 6);
+          svg += `<text x="${((X(st.tStart) + X(st.tEnd)) / 2).toFixed(1)}" y="${H - padB - 4}" text-anchor="middle" font-size="8.5" class="wb-pace-tick">${esc(short)}</text>`;
+        }
       }
     } else {
-      for (const st of m.stages.slice(1)) {
-        svg += `<line x1="${X(st.index).toFixed(1)}" y1="${padT}" x2="${X(st.index).toFixed(1)}" y2="${H - padB}" stroke="#8a7d66" stroke-width=".7" opacity=".35"/>`;
-      }
+      svg += `<polyline points="${m.samples.map(sample => `${X(sample.s).toFixed(1)},${Y(sample.p).toFixed(1)}`).join(' ')}" class="wb-pace-curve"/>`;
     }
-    svg += `<line x1="${padL}" y1="${Y(curve.restThreshold || 0).toFixed(1)}" x2="${W - padR}" y2="${Y(curve.restThreshold || 0).toFixed(1)}" stroke="#b58a3c" stroke-width="1" stroke-dasharray="5 4"/>`;
-    svg += `<polyline points="${curve.samples.map(sample => `${X(sample.s).toFixed(1)},${Y(sample.p).toFixed(1)}`).join(' ')}" class="wb-pace-curve"/>`;
+
+    // Measured curve overlay (blue)
+    if (measured) {
+      svg += `<polyline points="${measured.samples.map(sample => `${X(sample.s).toFixed(1)},${Y(sample.p).toFixed(1)}`).join(' ')}" class="wb-pace-measured" fill="none"/>`;
+    }
+
     const peakX = X(sp.s || 0), peakY = Y(peakV);
-    svg += `<circle cx="${peakX.toFixed(1)}" cy="${peakY.toFixed(1)}" r="3.2" fill="#a34f40"/>`;
-    svg += `<text class="wb-pace-peak" x="${Math.min(W - 120, peakX + 7).toFixed(1)}" y="${Math.max(12, peakY - 6).toFixed(1)}" font-size="10" fill="#a34f40">峰值 ${peakV.toFixed(2)}${isStage ? '' : ` @ ${(sp.s || 0).toFixed(0)}m`}</text>`;
-    svg += `<line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" class="wb-pace-axis"/>`;
-    if (isStage) {
-      const shortLabel = (label, kind, idx) => {
-        if (idx === 0 || kind === 'opening') return zh ? '开局' : 'Open';
-        if (kind === 'resolution') return zh ? '收尾' : 'End';
-        if (kind === 'boss' && m.stages[idx]?.waveCount > 0 && zh) return '首领登场';
-        const s = String(label || '').replace(/[（(].*?[)）]/g, '');
-        const seg = s.includes('·') ? s.split('·').pop().trim() : s.trim();
-        return seg.length > 4 && !seg.includes('预警') ? seg.slice(0, 4) : seg;
-      };
-      for (const st of m.stages) {
-        const tx = X(st.index).toFixed(1);
-        svg += `<text x="${tx}" y="${H - 5}" text-anchor="middle" font-size="8.5" class="wb-pace-tick">${esc(shortLabel(st.label, st.kind, st.index))}</text>`;
-      }
-    } else {
-      svg += `<text x="${padL}" y="${H - 6}" font-size="10" class="wb-pace-tick">0</text><text x="${W - padR}" y="${H - 6}" text-anchor="end" font-size="10" class="wb-pace-tick">${m.L.toFixed(0)} m</text>`;
+    svg += `<circle cx="${peakX.toFixed(1)}" cy="${peakY.toFixed(1)}" r="3.2" class="wb-pace-peak-dot"/>`;
+    svg += `<text class="wb-pace-peak" x="${Math.min(W - 130, peakX + 6).toFixed(1)}" y="${Math.max(12, peakY - 6).toFixed(1)}" font-size="10">${zh ? '峰值' : 'Peak'} ${peakV.toFixed(1)} @ ${fmtPaceClock(sp.s)}</text>`;
+
+    // Legend top-right
+    const lx = W - padR - 232, ly = 9;
+    svg += `<g font-size="9" class="wb-pace-tick">`
+      + `<line x1="${lx}" y1="${ly}" x2="${lx + 16}" y2="${ly}" class="wb-pace-curve"/><text x="${lx + 20}" y="${ly + 3}">${zh ? '预测' : 'Pred'}</text>`
+      + `<line x1="${lx + 50}" y1="${ly}" x2="${lx + 66}" y2="${ly}" class="wb-pace-ref"/><text x="${lx + 70}" y="${ly + 3}">${zh ? '参考' : 'Ref'}</text>`
+      + `<line x1="${lx + 102}" y1="${ly}" x2="${lx + 118}" y2="${ly}" class="wb-pace-measured"${measured ? '' : ' opacity=".4"'}/><text x="${lx + 122}" y="${ly + 3}"${measured ? '' : ' opacity=".55"'}>${measured ? (zh ? '实测(漫游)' : 'Measured') : (zh ? '实测(未漫游)' : 'No telemetry')}</text>`
+      + `</g>`;
+
+    // Time ticks m:ss
+    const niceSteps = [10, 15, 20, 30, 45, 60, 90, 120, 180, 300];
+    const stepSec = niceSteps.find(v => xSpan / v <= 7) || 600;
+    for (let t = 0; t <= xSpan + 0.01; t += stepSec) {
+      const x = X(t).toFixed(1);
+      svg += `<line x1="${x}" y1="${H - padB}" x2="${x}" y2="${H - padB + 3}" stroke="#8a7d66" stroke-width=".8"/>`;
+      svg += `<text x="${x}" y="${H - 6}" text-anchor="middle" font-size="9" class="wb-pace-tick">${fmtPaceClock(t)}</text>`;
     }
+
     svg += `<g id="paceHover" pointer-events="none"></g><rect class="wb-pace-hit" x="${padL}" y="0" width="${pw}" height="${H}" fill="transparent"/>`;
     $('pacingChart').innerHTML = svg;
-    state.pacing = { m, curve, mode, X, Y, padL, pw, W, H, padT, padB, aggro: pacing.aggro || 8, profile: routeProfile(data) };
+    state.pacing = { m, curve: m, measured, mode, X, Y, padL, pw, W, H, padT, padB, xSpan, aggro: pacing.aggro || 8, profile: routeProfile(data) };
     state.paceCursor = null;
   }
+
 
   /* Unified pressure heatmap: calls the same ViewerPacing pressure engine as the curve,
      covering walkable rooms AND walkable terrain surfaces (slopes, caves, bridges) with
@@ -3600,7 +3660,7 @@
   function heatField(floorId, surfaceIds = null) {
     const data = state.data;
     const surfKey = Array.isArray(surfaceIds) ? surfaceIds.slice().sort().join(',') : '';
-    const key = `${state.key}|${floorId}|${surfKey}|${state.pacingOcclusion ? 'occ' : 'raw'}|${state.revision}`;
+    const key = `influence-v1|${state.key}|${floorId}|${surfKey}|${state.pacingOcclusion ? 'occ' : 'raw'}|${state.revision}`;
     if (heatCache.has(key)) return heatCache.get(key);
     if (!window.ViewerPacing?.computeHeat) { heatCache.set(key, null); return null; }
     const pacing = data.meta?.pacing || {};
@@ -3837,12 +3897,11 @@
     const pace = state.pacing;
     if (!pace || !chart.getScreenCTM()) return null;
     const local = new DOMPoint(clientX, clientY).matrixTransform(chart.getScreenCTM().inverse());
-    const curve = pace.curve || pace.m;
-    const target = pace.mode === 'stages'
-      ? (curve.samples.length > 1 ? Math.max(0, Math.min(curve.samples.length - 1, Math.round((local.x - pace.padL) / pace.pw * (curve.samples.length - 1)))) : 0)
-      : Math.max(0, Math.min(curve.L, (local.x - pace.padL) / pace.pw * curve.L));
-    let best = curve.samples[0];
-    for (const sample of curve.samples) if (Math.abs(sample.s - target) < Math.abs(best.s - target)) best = sample;
+    const samples = pace.m.samples || [];
+    if (!samples.length) return null;
+    const target = Math.max(0, Math.min(pace.m.L, (local.x - pace.padL) / pace.pw * (pace.xSpan || pace.m.L)));
+    let best = samples[0];
+    for (const sample of samples) if (Math.abs(sample.s - target) < Math.abs(best.s - target)) best = sample;
     return best;
   }
 
@@ -3856,14 +3915,23 @@
       if (!c) hover.innerHTML = '';
       else {
         const x = pace.X(c.s), y = pace.Y(c.p);
+        const phaseZh = { build: '拉升', sustain: '峰值维持', fade: '峰值回落', relax: '休整' }[c.phase] || '';
         const room = c.room ? (state.data.rooms || []).find(item => item.id === c.room) : null;
-        const text = pace.mode === 'stages'
-          ? `阶段 ${c.stageIndex + 1} · ${c.label || ''} · 压力 ${c.p.toFixed(2)} · 在场 ${c.n} 敌`
-          : `${c.s.toFixed(0)} m · 压力 ${c.p.toFixed(2)} · ${pace.aggro}m 内 ${c.n} 敌${room ? ` · ${room.short || room.name}` : ''}`;
-        const tx = x > pace.W - 230 ? x - 8 : x + 8;
+        let measHtml = '', measText = '';
+        if (pace.measured && pace.measured.samples?.length) {
+          let bestM = pace.measured.samples[0];
+          for (const ms of pace.measured.samples) if (Math.abs(ms.s - c.s) < Math.abs(bestM.s - c.s)) bestM = ms;
+          if (Math.abs(bestM.s - c.s) < 6) {
+            measText = ` · 实测 ${bestM.p.toFixed(1)}`;
+            measHtml = `<circle cx="${x.toFixed(1)}" cy="${pace.Y(bestM.p).toFixed(1)}" r="3.2" fill="#2f80ed"/>`;
+          }
+        }
+        const text = `${fmtPaceClock(c.s)} · 强度 ${c.p.toFixed(1)}/10${measText} · ${phaseZh}${c.label ? ` · ${c.label}` : ''}${c.n ? ` · 交战 ${c.n} 敌` : ''}${room ? ` · ${room.short || room.name}` : ''}`;
+        const tx = x > pace.W - 300 ? x - 8 : x + 8;
         hover.innerHTML = `<line x1="${x.toFixed(1)}" y1="${pace.padT}" x2="${x.toFixed(1)}" y2="${pace.H - pace.padB}" class="wb-pace-hover-line"/>`
+          + measHtml
           + `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4" class="wb-pace-hover-dot"/>`
-          + `<text x="${tx.toFixed(1)}" y="${pace.padT + 10}" font-size="11" text-anchor="${tx < x ? 'end' : 'start'}" class="wb-pace-label">${esc(text)}</text>`;
+          + `<text x="${tx.toFixed(1)}" y="${pace.padT + 11}" font-size="11" text-anchor="${tx < x ? 'end' : 'start'}" class="wb-pace-label">${esc(text)}</text>`;
       }
     }
     paintPaceCursor();
@@ -6329,7 +6397,7 @@
     if ($('exportJsonBtn')) $('exportJsonBtn').onclick = () => { closeExport(); exportCurrentJson(); };
     $('exportBtn').onclick = () => { closeExport(); exportSvg(); };
     if ($('paceOcclusionBtn')) $('paceOcclusionBtn').onclick = () => setPacingOcclusion(!state.pacingOcclusion);
-    if ($('paceModeBtn')) $('paceModeBtn').onclick = () => setPaceViewMode(state.paceViewMode === 'stages' ? 'spatial' : 'stages');
+    if ($('paceModeBtn')) $('paceModeBtn').onclick = () => setPaceViewMode(state.paceViewMode === 'beats' ? 'time' : 'beats');
     $('compareBtn').onclick = () => toggleComparePop();
     if (desktop) {
       $('fileInput').closest('label')?.addEventListener('click', event => {

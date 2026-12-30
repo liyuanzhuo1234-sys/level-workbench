@@ -9356,14 +9356,14 @@
     'combat-encounters': { path: 'level-design/craft/combat-encounters.md', keywords: /战斗|遭遇|交火|掩体|波次|boss|刷怪|combat|encounter|arena|cover|wave|flank/i },
     'player-psychology': { path: 'level-design/craft/player-psychology.md', keywords: /心理|恐惧|焦虑|好奇|疲劳|认知|情绪|psychology|fear|dread|cognitive|tension|emotion/i },
     'environmental-storytelling': { path: 'level-design/craft/environmental-storytelling.md', keywords: /叙事|环境叙事|氛围|线索|世界观|storytelling|environmental|lore|narrative|diegetic/i },
-    'quest-and-pacing': { path: 'level-design/craft/quest-and-pacing.md', keywords: /节奏|任务|流程|高潮|喘息|冷开场|pacing|quest|mission|climax|breather|cold[- ]?open/i },
+    'quest-and-pacing': { path: 'level-design/craft/quest-and-pacing.md', keywords: /节奏|任务|流程|高潮|喘息|冷开场|pacing|quest|mission|climax|breather|cold[- ]?open|QTE|弹雨|弹幕|陨石雨|跑酷|平台跳跃|特殊跳跃|追逐逃亡|特殊玩法/i },
     'onboarding-and-teaching': { path: 'level-design/craft/onboarding-and-teaching.md', keywords: /教学|新手|引导机制|四步|onboarding|teaching|tutorial|introduce|learn/i },
     'risk-reward': { path: 'level-design/craft/risk-reward.md', keywords: /风险|收益|回报|经济|战利品|支线|撤离|risk|reward|loot|economy|payoff|extract/i },
     'nonlinear-design': { path: 'level-design/craft/nonlinear-design.md', keywords: /非线性|回环|多路线|捷径|网状|箱庭|沙盒|nonlinear|loop|shortcut|hub|multi[- ]?path|sandbox/i },
     'natural-terrain': { path: 'level-design/craft/natural-terrain.md', keywords: /自然地形|自由地形|地形|地貌|溪谷|峡谷|山谷|山坡|坡地|林间|森林|河流|溪流|河岸|悬崖|坡道|坡面|洞穴|洞窟|不规则|曲线边界|桥梁|悬挑|terrain|landform|valley|creek|river|cliff|slope|hillside|cave|cavern|bridge|overhang|organic|heightfield|noisy[- ]?edge/i },
     'procedural-3d-art': { path: 'level-design/craft/procedural-3d-art.md', keywords: /程序化美术|程序化道具|程序化生成|枯树|废墟|祭坛|发光晶体|晶体|石笋|散布|实例化|环境美术|火盆|拱门|雕像|procedural[- ]?art|procedural[- ]?prop|foliage|tree|ruin|altar|crystal|scatter|instanced|brazier|statue|arch/i },
     'realtime-vfx': { path: 'level-design/craft/realtime-vfx.md', keywords: /实时特效|程序化特效|特效|粒子|魔法阵|符阵|雾效|薄雾|动态光源|光环|冲击波|轨迹|预警区|预警圈|余烬|vfx|particle|magic[- ]?circle|embers|fog|mist|aura|telegraph|ring[- ]?wave|beam/i },
-    'interactive-cinematics': { path: 'level-design/craft/interactive-cinematics.md', keywords: /过场|演出|镜头切换|时间轴|剧情节点|任务节点|剧情流程|字幕|运镜|分镜|sequencer|timeline|cutscene|cinematic|story[- ]?node|quest[- ]?flow|camera[- ]?cut|subtitle/i },
+    'interactive-cinematics': { path: 'level-design/craft/interactive-cinematics.md', keywords: /QTE|限时反应|过场|演出|镜头切换|时间轴|剧情节点|任务节点|剧情流程|字幕|运镜|分镜|sequencer|timeline|cutscene|cinematic|story[- ]?node|quest[- ]?flow|camera[- ]?cut|subtitle/i },
   };
 
   // Weighted genre detector (fixes regex-order bug where "horror puzzle with boss" was misclassified as ARPG).
@@ -10975,16 +10975,28 @@
     return crossings === 0 ? 1 : Math.pow(attenuation, crossings);
   };
 
+// Research basis (primary sources verified):
+  // - M. Booth (Valve, 2009), "The AI Systems of Left 4 Dead": intensity accumulates on damage /
+  //   close events, does NOT decay while actively engaged, decays over time otherwise; pacing
+  //   population phases Build Up -> Sustain Peak (3-5s) -> Peak Fade -> Relax (30-45s).
+  // - J. Schell, The Art of Game Design (3rd ed., 2019): interest curves over TIME, nested scales.
+  // - Diagnostic rules and reference interest-curve shape adapted from MIT-licensed `fun-curve`
+  //   by bunhine0452 (https://github.com/bunhine0452/ai-game-designer, MIT). See THIRD_PARTY_NOTICES.md.
   const rootRef = () => (typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : {}));
   const tierWeight = enemy => (enemy.tier === 'boss' ? 6 : enemy.tier === 'elite' ? 3 : 1);
   const weightOf = (enemy, weights = {}) => weights[enemy.enemyType] ?? weights[enemy.archetype] ?? tierWeight(enemy);
 
+  const REFERENCE_SHAPE = [
+    [0.0, 0.30], [0.05, 0.75], [0.12, 0.35], [0.28, 0.55], [0.36, 0.40],
+    [0.52, 0.70], [0.60, 0.50], [0.78, 0.85], [0.88, 1.00], [1.0, 0.45],
+  ];
+
   const asMapData = (opts = {}) => (opts.data && typeof opts.data === 'object' ? opts.data : {
     meta: opts.meta || {}, routes: opts.routes || [], enemies: opts.enemies || [],
     rooms: opts.rooms || [], doors: opts.doors || [], floors: opts.floors || [],
-    objects: opts.objects || [], stairs: opts.stairs || [],
-    terrain: opts.terrain, events: opts.events || [], links: opts.links || [],
-    storyNodes: opts.storyNodes || [], cutscenes: opts.cutscenes || [],
+    objects: opts.objects || [], stairs: opts.stairs || [], terrain: opts.terrain,
+    events: opts.events || [], links: opts.links || [], storyNodes: opts.storyNodes || [],
+    cutscenes: opts.cutscenes || [], art: opts.art || [], vfx: opts.vfx || [],
   });
 
   const nearestRouteS = (route, x, z) => {
@@ -11001,40 +11013,18 @@
     return bestS;
   };
 
-  const restSpans = (samples, L) => {
-    let peakV = 0;
-    for (const s of samples) if (s.p > peakV) peakV = s.p;
-    const restThreshold = peakV * 0.2, rest = [];
-    let start = null;
-    samples.forEach((sample, index) => {
-      if (sample.p < restThreshold) {
-        if (start === null) start = index;
-      } else {
-        if (start !== null && samples[index - 1].s - samples[start].s >= 4) rest.push([samples[start].s, samples[index - 1].s]);
-        start = null;
-      }
-    });
-    if (start !== null && L - samples[start].s >= 4) rest.push([samples[start].s, L]);
-    return { restThreshold, rest };
-  };
-
-  // Shared spatial & progression engine. Uses WorkbenchTerrain for ground/layers and
-  // WorkbenchSpatial.collectUnifiedBlockers for room walls, cave walls/cliffs, solid
-  // objects and solid art so route curve, stages and heatmap share one pressure model.
   function createEngine(mapData, cfg = {}) {
     const R = rootRef();
     const T = R.WorkbenchTerrain || null, S = R.WorkbenchSpatial || null, G = R.WorkbenchGeometry || null;
     const terrainSurfaces = mapData.terrain?.surfaces || [];
     const hasTerrain = Boolean(T && terrainSurfaces.length);
     const compiled = hasTerrain ? T.compileTerrain(mapData) : null;
-    const floors = mapData.floors || [];
-    const rooms = mapData.rooms || [];
+    const floors = mapData.floors || [], rooms = mapData.rooms || [];
     const enemies = (mapData.enemies || []).filter(e => e && Array.isArray(e.center) && e.center.length >= 2);
-    const lambda = Number.isFinite(cfg.lambda) && cfg.lambda > 0 ? cfg.lambda : 5.5;
-    const aggro = Number.isFinite(cfg.aggro) && cfg.aggro > 0 ? cfg.aggro : 8;
-    const wallAttenuation = Number.isFinite(cfg.wallAttenuation) ? cfg.wallAttenuation : 0.28;
+    const lambda = Number.isFinite(cfg.lambda) && cfg.lambda > 0 ? cfg.lambda : (mapData.meta?.pacing?.lambda || 5.5);
     const verticalLambda = Number.isFinite(cfg.verticalLambda) && cfg.verticalLambda > 0 ? cfg.verticalLambda : (mapData.meta?.pacing?.verticalLambda || 2.2);
-    const weights = cfg.weights || {};
+    const wallAttenuation = Number.isFinite(cfg.wallAttenuation) ? cfg.wallAttenuation : 0.28;
+    const weights = cfg.weights || mapData.meta?.pacing?.weights || {};
     const elevation = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
     const elevOf = fid => elevation.get(fid) ?? 0;
 
@@ -11048,23 +11038,22 @@
       }
       for (const r of rooms) {
         if (Array.isArray(r.points) && r.points.length >= 3 && inPoly([x, z], r.points)) {
-          const ry = elevOf(r.floorId);
-          candidates.push({ y: ry, layer: `floor:${r.floorId || 'default'}`, surfaceId: null, roomId: r.id, kind: 'room' });
+          candidates.push({ y: elevOf(r.floorId), layer: `floor:${r.floorId || 'default'}`, surfaceId: null, roomId: r.id, kind: 'room' });
         }
       }
       if (candidates.length) {
         candidates.sort((a, b) => Math.abs(a.y - hy) - Math.abs(b.y - hy));
         return { ...candidates[0], found: true };
       }
-      return { y: hy, layer: hasTerrain ? 0 : `floor:${cfg.floorId || 'default'}`, surfaceId: null, kind: hasTerrain ? 'fallback' : 'floor', found: false };
+      return { y: hy, layer: hasTerrain ? 0 : `floor:${mapData.meta?.defaultFloor || 'default'}`, surfaceId: null, kind: 'fallback', found: false };
     };
 
     const groundCache = new Map();
     const groundCached = (x, z, hintY) => {
-      const key = `${x.toFixed(3)}|${z.toFixed(3)}|${(Number.isFinite(hintY) ? hintY : 0).toFixed(1)}`;
+      const key = `${x.toFixed(2)}|${z.toFixed(2)}|${(Number.isFinite(hintY) ? hintY : 0).toFixed(1)}`;
       if (groundCache.has(key)) return groundCache.get(key);
       const g = groundAt(x, z, hintY);
-      if (groundCache.size < 30000) groundCache.set(key, g);
+      if (groundCache.size < 40000) groundCache.set(key, g);
       return g;
     };
 
@@ -11072,85 +11061,472 @@
     const blockersAt = y => {
       const bucket = Math.round(y * 2) / 2;
       if (blockerCache.has(bucket)) return blockerCache.get(bucket);
-      let segs;
+      let segs = [];
       if (S?.collectUnifiedBlockers) {
         segs = S.collectUnifiedBlockers(mapData, y, { compiled: compiled || undefined, overrides: cfg.overrides || {}, stepHeight: 0.45, playerHeight: 1.8 });
-      } else {
-        const fid = rooms.find(r => Array.isArray(r.points) && inPoly([0, 0], r.points || []))?.floorId;
-        segs = buildFloorWalls(rooms, mapData.doors || [], floors).get(fid) || [];
       }
       blockerCache.set(bucket, segs);
       return segs;
     };
 
-    // Universal pressure: identical smooth model for same-layer and cross-layer points.
-    // Uses 3D distance + continuous vertical-decay factor (verticalLambda) + unified occlusion.
     const pressureAt = (px, pz, py, pLayer, enemySubset, wallOcclusion) => {
       let p = 0;
       const nearby = [];
       const blockers = wallOcclusion ? blockersAt(py) : null;
       for (const item of enemySubset) {
-        const iy = item.y;
-        const dyAbs = Math.abs(py - iy);
-        const dx = px - item.x, dz = pz - item.z;
-        if (Math.abs(dx) > lambda * 8 + aggro || Math.abs(dz) > lambda * 8 + aggro) continue;
-        const d3 = Math.hypot(dx, dz, py - iy);
-        const verticalFactor = Math.exp(-Math.max(0, dyAbs - 1.0) / verticalLambda) * (pLayer === item.layer ? 1 : 0.85);
-        if (verticalFactor < 0.004) continue;
-        let factor = verticalFactor, blocked = false;
+        const dyAbs = Math.abs(py - item.y), dx = px - item.x, dz = pz - item.z;
+        if (Math.abs(dx) > lambda * 8 + 20 || Math.abs(dz) > lambda * 8 + 20) continue;
+        const d3 = Math.hypot(dx, dz, py - item.y);
+        const vf = Math.exp(-Math.max(0, dyAbs - 1.0) / verticalLambda) * (pLayer === item.layer ? 1 : 0.85);
+        if (vf < 0.004) continue;
+        let factor = vf, blocked = false;
         if (blockers) {
           const crossings = countWallCrossings([px, pz], [item.x, item.z], blockers);
           if (crossings > 0) { factor *= Math.pow(wallAttenuation, crossings); blocked = true; }
         }
-        p += (item.weight ?? 1) * Math.exp(-d3 / lambda) * factor;
-        if (Math.hypot(dx, dz) <= aggro && dyAbs <= 2.5 && !blocked) nearby.push(item.enemy);
+        const nearBonus = d3 <= 5.0 ? 0.55 : 0;
+        p += (item.weight ?? 1) * (Math.exp(-d3 / (lambda * 1.35)) + nearBonus) * factor * 1.6;
+        if (Math.hypot(dx, dz) <= 9 && dyAbs <= 2.5 && !blocked) nearby.push(item.enemy);
       }
       return { p, nearby };
     };
 
     const roomAt = (x, z, y) => {
-      const matches = rooms.filter(r => !cfg.skipRoom || !cfg.skipRoom(r)).filter(r => Array.isArray(r.points) && r.points.length >= 3 && inPoly([x, z], r.points));
+      const matches = rooms.filter(r => Array.isArray(r.points) && r.points.length >= 3 && inPoly([x, z], r.points));
       if (!matches.length) return null;
       matches.sort((a, b) => Math.abs(elevOf(a.floorId) - y) - Math.abs(elevOf(b.floorId) - y));
       return matches[0];
     };
 
-    return { mapData, T, S, G, hasTerrain, compiled, rooms, floors, elevOf, groundAt, groundCached, blockersAt, pressureAt, roomAt, enemies, weights, lambda, aggro, verticalLambda };
+    const combat = R.WorkbenchNextGen?.normalizeCombatConfig ? R.WorkbenchNextGen.normalizeCombatConfig(mapData.meta) : (mapData.meta?.combat || {});
+    const rawDps = (Number(combat.attackDamage) || 34) / Math.max(0.15, Number(combat.attackCooldown) || 0.42);
+    const effectiveDPS = Math.max(8, rawDps * (Number(mapData.meta?.pacing?.dpsEfficiency) || 0.55));
+
+    return { mapData, T, S, G, hasTerrain, compiled, rooms, floors, elevOf, groundAt, groundCached, blockersAt, pressureAt, roomAt, enemies, weights, lambda, verticalLambda, effectiveDPS };
   }
 
-  // Extract scripted telegraphed AoE hazards (damage_area actions) for stage hazard pressure.
+  function buildRouteProfile(mapData, eng) {
+    const routes = mapData.routes || [];
+    const main = routes.find(r => r.kind === 'main') || routes[0];
+    const exit = routes.find(r => r.kind === 'exit');
+    if (!main || !Array.isArray(main.points) || main.points.length < 2) return { pts: [], L_m: 0, posAt: () => ({ x: 0, z: 0, y: 0, layer: 0, s: 0 }), L_routePts: [] };
+    const route = main.points.concat(exit ? exit.points.slice(1) : []);
+    const elevation = new Map(eng.floors.map(f => [f.id, eng.elevOf(f.id)]));
+    const basePts = route.map(p => [p[0], p[1], Number.isFinite(p[2]) ? p[2] : elevation.get(main.floorId) ?? 0]);
+    if (eng.hasTerrain) {
+      let prevY = basePts[0][2];
+      for (let i = 0; i < basePts.length; i++) {
+        const src = route[i];
+        if (src && Number.isFinite(src[2])) { prevY = src[2]; continue; }
+        const g = eng.groundCached(basePts[i][0], basePts[i][1], prevY);
+        basePts[i][2] = g.y; prevY = g.y;
+      }
+    }
+    const rs = resample(basePts, 1).map(([s, x, z, yHint]) => {
+      const g = eng.groundCached(x, z, yHint);
+      return { s, x, z, y: g.found ? g.y : (yHint ?? 0), layer: g.layer };
+    });
+    const L_m = rs[rs.length - 1].s;
+    const posAt = s => {
+      const sc = Math.max(0, Math.min(L_m, s));
+      for (let i = 1; i < rs.length; i++) {
+        if (rs[i].s >= sc) {
+          const a = rs[i - 1], b = rs[i], f = (sc - a.s) / Math.max(1e-6, b.s - a.s);
+          return { s: sc, x: a.x + (b.x - a.x) * f, z: a.z + (b.z - a.z) * f, y: a.y + (b.y - a.y) * f, layer: f < 0.5 ? a.layer : b.layer };
+        }
+      }
+      const l = rs[rs.length - 1];
+      return { ...l };
+    };
+    return { pts: rs, L_m, posAt, routePlan: basePts };
+  }
+
   function extractDamageAreaHazards(actions) {
     const out = [];
     for (const a of actions || []) {
-      if (a?.type !== 'damage_area') continue;
-      const at = Array.isArray(a.at) ? a.at : [];
-      const x = Number(at[0]), z = Number(at[1]);
+      if (a?.type !== 'damage_area' || !Array.isArray(a.at)) continue;
+      const x = Number(a.at[0]), z = Number(a.at[1]);
       if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
-      out.push({
-        x, z, y: Number.isFinite(Number(at[2])) ? Number(at[2]) : null,
-        radius: Number(a.radius) > 0 ? Number(a.radius) : 3,
-        damage: Number(a.damage) > 0 ? Number(a.damage) : 20,
-        telegraphSec: Number(a.telegraphSec) > 0 ? Number(a.telegraphSec) : 0.9,
-      });
+      out.push({ x, z, y: Number.isFinite(Number(a.at[2])) ? Number(a.at[2]) : null, radius: Number(a.radius) > 0 ? Number(a.radius) : 3, damage: Number(a.damage) > 0 ? Number(a.damage) : 20 });
     }
     return out;
   }
 
-  // Build causal, ordered encounter stages from initial deployment + event/link spawns,
-  // cutscene spawns, move/phase triggers and storyNodes. Purely predictive analysis.
-  function computeStageModel(mapData, eng, routePoints, initialMain) {
+  function hazardPressureAt(eng, x, y, z, hazards) {
+    const vals = [];
+    for (const h of hazards || []) {
+      const hy = Number.isFinite(h.y) ? h.y : (eng.groundCached(h.x, h.z, y)?.y ?? y);
+      const dy = y - hy, dyAbs = Math.abs(dy), d3 = Math.hypot(x - h.x, z - h.z, dy), rad = Math.max(1.2, h.radius || 3);
+      const hw = Math.min(3.2, Math.max(0.7, (h.damage || 20) / 11)) * Math.min(1.4, Math.max(0.75, rad / 3));
+      const vf = Math.exp(-Math.max(0, dyAbs - 1.0) / eng.verticalLambda);
+      if (vf < 0.01) continue;
+      const rf = d3 <= rad ? (1 - 0.2 * (d3 / rad)) : 0.8 * Math.exp(-(d3 - rad) / Math.max(1.0, rad * 0.55));
+      const v = hw * rf * vf;
+      if (v > 0.01) vals.push(v);
+    }
+    if (!vals.length) return 0;
+    vals.sort((a, b) => b - a);
+    return (vals[0] || 0) + 0.45 * (vals[1] || 0) + 0.2 * (vals[2] || 0);
+  }
+
+  // Shared Mechanic Pressure Profiles — ONE catalog shared by generator, runtime tags, prompts and curve.
+  // Future mechanics can be added without editing engine code via meta.pacing.mechanicProfiles (custom key -> profile)
+  // or attached to storyNodes / events / links via `mechanics: ['qte', { type:'barrage', peak:8.5 }]` + `pacingPressure`.
+  const DEFAULT_MECHANIC_PROFILES = {
+    qte: {
+      label: 'QTE 限时反应', color: '#9b4cb8',
+      base: 3.4, peak: 8.0, defaultDurationSec: 10, rampSec: 0.5, pulsePeriodSec: 2.3, pulseWidth: 0.32,
+      tauUpSec: 0.45, tauHoldSec: 2.2, novelty: true, corridor: false,
+      keywords: ['qte', '限时反应', '限时按键', '快速反应', '连按', '快速连打', '按键窗口', 'quick time', 'timed reaction'],
+      triggerTypes: [],
+    },
+    barrage: {
+      label: '弹雨/陨石躲避', color: '#d96825',
+      base: 3.8, peak: 7.8, defaultDurationSec: 12, rampSec: 1.3, pulsePeriodSec: 2.3, pulseWidth: 0.48,
+      tauUpSec: 1.0, tauHoldSec: 7.5, novelty: true, corridor: true, confinementBoost: true,
+      keywords: ['barrage', 'bullet_hell', 'bullet hell', 'bullethell', 'danmaku', 'projectile rain', 'meteor rain', 'meteor shower', 'fireball rain', '弹雨', '弹幕', '陨石雨', '落星雨', '流星火雨', '火雨', '箭雨', '落雷阵', '枪林弹雨', '躲避陨石', '躲避弹雨', '躲陨石'],
+      triggerTypes: [],
+    },
+    parkour: {
+      label: '特殊跳跃/跑酷', color: '#238c85',
+      base: 3.2, peak: 7.0, defaultDurationSec: 12, rampSec: 1.0, pulsePeriodSec: 2.7, pulseWidth: 0.4,
+      tauUpSec: 0.8, tauHoldSec: 5.0, novelty: true, corridor: true,
+      keywords: ['parkour', 'platforming', 'platform jump', 'jump challenge', 'wall jump', 'double jump', 'grapple swing', '跑酷', '平台跳跃', '跳跃挑战', '连续跳跃', '断桥跳跃', '二段跳', '蹬墙跳', '特殊跳跃', '跳跃机关', '弹跳板', '钩索摆荡'],
+      triggerTypes: [],
+    },
+    pursuit: {
+      label: '追逐/逃亡', color: '#b63f3f',
+      base: 4.4, peak: 8.0, defaultDurationSec: 14, rampSec: 2.0, pulsePeriodSec: 4.8, pulseWidth: 0.3,
+      tauUpSec: 1.3, tauHoldSec: 8.0, novelty: true, corridor: true,
+      keywords: ['chase sequence', 'chase', 'pursuit', 'escape run', 'timed escape', '逃亡', '追逐战', '追逐', '追击', '限时撤离', '限时逃生', '被追杀'],
+      triggerTypes: [],
+    },
+    stealth: {
+      label: '潜行视线压迫', color: '#486da6',
+      base: 2.8, peak: 6.4, defaultDurationSec: 14, rampSec: 2.4, pulsePeriodSec: 6.2, pulseWidth: 0.32,
+      tauUpSec: 1.6, tauHoldSec: 7.0, novelty: false, corridor: true,
+      keywords: ['stealth sight', '潜行压迫', '潜入警戒', '视线潜行', '躲避视线'],
+      triggerTypes: ['stealth_sight'],
+    },
+    special: {
+      label: '特殊玩法', color: '#6a55b8',
+      base: 3.6, peak: 7.4, defaultDurationSec: 12, rampSec: 1.4, pulsePeriodSec: 3.2, pulseWidth: 0.42,
+      tauUpSec: 1.1, tauHoldSec: 7.0, novelty: true, corridor: false,
+      keywords: ['minigame', 'special mode', 'rhythm game', 'rhythm minigame', 'turret sequence', 'vehicle section', 'on-rails', 'on rails', '特殊玩法', '小游戏', '节奏玩法', '音游玩法', '载具战', '炮塔射击', '轨道射击', '特殊操作模式'],
+      triggerTypes: [],
+    },
+  };
+
+  function resolveMechanicProfiles(mapData) {
+    const custom = mapData?.meta?.pacing?.mechanicProfiles;
+    const out = {};
+    for (const [k, v] of Object.entries(DEFAULT_MECHANIC_PROFILES)) out[k] = { ...v };
+    if (custom && typeof custom === 'object') {
+      for (const [k, v] of Object.entries(custom)) {
+        if (!v || typeof v !== 'object') continue;
+        out[k] = { ...(out[k] || { label: k, color: '#6a55b8', base: 3.6, peak: 7.2, defaultDurationSec: 12, rampSec: 1.4, pulsePeriodSec: 3.0, pulseWidth: 0.42, tauUpSec: 1.2, tauHoldSec: 7.0, novelty: true, keywords: [k] }), ...v };
+        if (!Array.isArray(out[k].keywords)) out[k].keywords = [k];
+      }
+    }
+    return out;
+  }
+
+  function keywordHit(text, kw) {
+    if (!text || !kw) return false;
+    const low = String(text).toLowerCase(), k = String(kw).toLowerCase();
+    if (/^[\x00-\x7F]+$/.test(k)) {
+      // ASCII keywords: require word boundaries (avoid matching 'qte' inside words, 'chase' inside 'purchase' etc.)
+      const esc = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+      return new RegExp(`(^|[^a-z0-9])${esc}([^a-z0-9]|$)`, 'i').test(low);
+    }
+    return low.includes(k);
+  }
+
+  function parseMechanicBrief(text, profiles = DEFAULT_MECHANIC_PROFILES) {
+    const s = String(text || '');
+    const types = [];
+    for (const [key, prof] of Object.entries(profiles || DEFAULT_MECHANIC_PROFILES)) {
+      const kws = [...(prof.keywords || []), key];
+      if (kws.some(kw => keywordHit(s, kw))) types.push(key);
+    }
+    return { types, labels: Object.fromEntries(types.map(k => [k, (profiles[k] || {}).label || k])) };
+  }
+
+  // Extract mechanic keys & per-beat overrides from entity metadata (mechanics, tags, triggerType, title/name).
+  function extractEntityMechanics(entity, profiles = DEFAULT_MECHANIC_PROFILES) {
+    if (!entity || typeof entity !== 'object') return { keys: [], overrides: {} };
+    const explicit = new Set(), soft = new Set(), overrides = {};
+    const absorb = entry => {
+      if (!entry) return;
+      if (typeof entry === 'string') {
+        const k = entry.trim();
+        if (k) explicit.add(k);
+      } else if (typeof entry === 'object') {
+        const k = String(entry.type || entry.kind || entry.mechanic || entry.id || '').trim();
+        if (k) {
+          explicit.add(k);
+          const ov = {};
+          for (const f of ['peak', 'base', 'durationSec', 'rampSec', 'pulsePeriodSec']) if (Number.isFinite(Number(entry[f]))) ov[f] = Number(entry[f]);
+          overrides[k] = { ...(overrides[k] || {}), ...ov };
+        }
+      }
+    };
+    for (const e of Array.isArray(entity.mechanics) ? entity.mechanics : []) absorb(e);
+    for (const t of Array.isArray(entity.tags) ? entity.tags : []) {
+      const s = String(t || '').trim();
+      if (profiles[s]) explicit.add(s);
+    }
+    const trig = entity.triggerType;
+    for (const [k, prof] of Object.entries(profiles)) {
+      if (trig && Array.isArray(prof.triggerTypes) && prof.triggerTypes.includes(trig)) explicit.add(k);
+    }
+    // Text keywords on name/title/description are secondary signals (never override explicit order)
+    const txt = [entity.name, entity.title, entity.label, entity.description].filter(Boolean).join(' ');
+    if (txt) {
+      for (const [k, prof] of Object.entries(profiles)) {
+        if ((prof.keywords || []).some(kw => keywordHit(txt, kw))) soft.add(k);
+      }
+    }
+    // Preserve catalog order with explicit keys first
+    const keys = [];
+    const order = [...Object.keys(profiles), ...explicit.keys()];
+    for (const k of order) {
+      if (explicit.has(k) || soft.has(k)) {
+        // Bare custom string in `mechanics` (not a known profile yet): still respected as custom special mechanic
+        if (!keys.includes(k)) keys.push(k);
+      }
+    }
+    for (const k of explicit) if (!keys.includes(k)) keys.push(k);
+    const explicitKeys = [...explicit];
+    return { keys, explicitKeys, overrides };
+  }
+
+  function mechanicProfileFor(type, mapData, overrides = {}) {
+    const all = resolveMechanicProfiles(mapData);
+    const base = all[type] || { ...DEFAULT_MECHANIC_PROFILES.special, label: type || DEFAULT_MECHANIC_PROFILES.special.label };
+    return { ...base, ...(overrides || {}) };
+  }
+
+  // Walkable cross-section width perpendicular to route at route coordinate s (same physical layer & height).
+  function estimateWalkableWidth(eng, x, z, hintY, layer, s, routeInfo) {
+    const pA = routeInfo.posAt(Math.max(0, s - 2)), pB = routeInfo.posAt(Math.min(routeInfo.L_m, s + 2));
+    let tx = pB.x - pA.x, tz = pB.z - pA.z;
+    const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+    const nx = -tz, nz = tx;
+    const baseLayer = layer !== undefined && layer !== null ? layer : (eng.groundCached(x, z, hintY)?.layer ?? 0);
+    const baseY = Number.isFinite(hintY) ? hintY : (eng.groundCached(x, z, hintY)?.y ?? 0);
+    const walkableAt = (px, pz) => {
+      if (eng.hasTerrain) {
+        for (const h of eng.T.sampleAllLayersAt(eng.mapData, px, pz, { compiled: eng.compiled })) {
+          if (h.layer === baseLayer && Math.abs(h.y - baseY) <= 0.85) {
+            const raw = (eng.mapData.terrain?.surfaces || []).find(su => su.id === h.surfaceId);
+            if (raw && (raw.walkable === false || raw.kind === 'riverbed')) return false;
+            return true;
+          }
+        }
+      }
+      // Also count rooms on same elevation or fallback to center validity on non-terrain maps
+      for (const r of eng.rooms) {
+        const ry = eng.elevOf(r.floorId);
+        if (Array.isArray(r.points) && inPoly([px, pz], r.points) && Math.abs(ry - baseY) <= 1.2) return true;
+      }
+      return false;
+    };
+    const step = 0.5, maxR = 12;
+    let left = 0, right = 0, leftMiss = 0, rightMiss = 0;
+    for (let d = step; d <= maxR; d += step) {
+      if (walkableAt(x - nx * d, z - nz * d)) { left = d; leftMiss = 0; } else { leftMiss += step; if (leftMiss > 1.05) break; }
+    }
+    for (let d = step; d <= maxR; d += step) {
+      if (walkableAt(x + nx * d, z + nz * d)) { right = d; rightMiss = 0; } else { rightMiss += step; if (rightMiss > 1.05) break; }
+    }
+    const width = left + right + 0.5;
+    // Narrow bridges/corridors confine dodging space: confinement factor 1.0 on >=9m wide halls, up to 1.95 on ~2m bridges
+    const confinement = Math.max(1, Math.min(1.95, Math.sqrt(9 / Math.max(1.2, width))));
+    return { widthM: Number(width.toFixed(2)), confinement: Number(confinement.toFixed(3)) };
+  }
+
+  // Integrate mechanic tags, barrage corridors, standalone QTE/parkour/pursuit/special beats, extraBeats into one beat list.
+  function integrateMechanicBeats({ nonHaz, hazardBeats, rules, mapData, eng, routeInfo, profiles, nodes, nodeById, cutsceneById, sourcePos }) {
+    const result = [...nonHaz.map(b => ({ ...b })), ...hazardBeats.map(b => ({ ...b }))];
+    const nodeMechCache = new Map(), ruleMechCache = new Map();
+    const mechOfNode = id => {
+      if (!nodeMechCache.has(id)) nodeMechCache.set(id, extractEntityMechanics(nodeById.get(id), profiles));
+      return nodeMechCache.get(id);
+    };
+    const ruleById = new Map(rules.map(r => [r.id, r]));
+    const mechOfRule = id => {
+      if (!ruleMechCache.has(id)) ruleMechCache.set(id, extractEntityMechanics(ruleById.get(id), profiles));
+      return ruleMechCache.get(id);
+    };
+
+    for (const b of result) {
+      const emN = b.nodeId ? mechOfNode(b.nodeId) : { keys: [], overrides: {} };
+      const nObj = b.nodeId ? nodeById.get(b.nodeId) : null;
+      const rObj = b.ruleId ? ruleById.get(b.ruleId) : null;
+      const emR = rObj ? mechOfRule(rObj.id) : { keys: [], overrides: {} };
+      b.mechanicTags = [...new Set([...(b.mechanicTags || []), ...emR.keys, ...emN.keys])];
+      b.profileOverrides = { ...emR.overrides, ...(rObj?.pacingPressure || {}), ...emN.overrides, ...(nObj?.pacingPressure || {}) };
+      if (!b.mechanicType && b.kind !== 'boss') {
+        const pri = ['pursuit', 'parkour', 'qte', 'barrage', 'special'].find(t => b.mechanicTags.includes(t));
+        if (pri) b.mechanicType = pri;
+      }
+      if (rObj && (rObj.triggerConfig?.repeatable || rObj.triggerType === 'capture_point')) b.isRepeatableHazard = true;
+    }
+
+    // Upgrade pure hazard corridors with barrage signatures into mechanicType='barrage' segments
+    for (const b of result) {
+      if (b.kind !== 'hazard') continue;
+      const hzCount = (b.hazards || []).length;
+      if (b.mechanicTags.includes('barrage') || hzCount >= 3 || b.isRepeatableHazard || b.hazardRepeatable) {
+        b.kind = 'mechanic'; b.mechanicType = 'barrage';
+        b.mechanicTags = [...new Set([...b.mechanicTags, 'barrage'])];
+        b.mechanicDurationSec = b.profileOverrides?.durationSec || 12;
+      }
+    }
+
+    const addStandalone = beat => {
+      const mType = beat.mechanicType;
+      // If an existing non-mechanic beat at nearly same route position already carries this mechanic modifier, merge into it
+      const host = result.find(b => b.kind !== 'mechanic' && Math.abs((b.playerS ?? b.s) - beat.s) <= 7 && (b.mechanicTags || []).includes(mType));
+      if (host) {
+        host.profileOverrides = { ...(beat.profileOverrides || {}), ...(host.profileOverrides || {}) };
+        host.hazards = [...(host.hazards || []), ...(beat.hazards || []).filter(h => !(host.hazards || []).some(x => Math.hypot(x.x - h.x, x.z - h.z) < 1.2))];
+        return;
+      }
+      result.push(beat);
+    };
+
+    // Standalone storyNode mechanic beats (not already bound to a combat/boss beat)
+    let orderBase = 5000;
+    for (const n of nodes) {
+      if (result.some(b => b.nodeId === n.id)) continue;
+      const em = extractEntityMechanics(n, profiles);
+      if (!em.explicitKeys.length) continue;
+      const mk = em.explicitKeys[0];
+      const pos = Array.isArray(n.position) && n.position.length >= 2 ? [Number(n.position[0]) || 0, Number(n.position[1]) || 0] : [routeInfo.routePlan[0][0], routeInfo.routePlan[0][1]];
+      const s = nearestRouteS(routeInfo.routePlan, pos[0], pos[1]);
+      const prof = profiles[mk] || DEFAULT_MECHANIC_PROFILES.special;
+      const po = { ...em.overrides, ...(n.pacingPressure || {}) };
+      const dur = Number(po.durationSec) || (n.cutsceneId && Number(cutsceneById.get(n.cutsceneId)?.duration)) || prof.defaultDurationSec || 10;
+      const corridor = Boolean(prof.corridor);
+      const halfSpan = Math.min(12, Math.max(4, dur * 0.4));
+      addStandalone({
+        id: `mech_node_${n.id}`, nodeId: n.id, label: n.title || prof.label, kind: 'mechanic', mechanicType: mk, mechanicTags: em.explicitKeys,
+        pos, s, playerS: s,
+        sStartSpan: corridor ? Math.max(0, Math.min(routeInfo.L_m, s - halfSpan)) : s,
+        sEndSpan: corridor ? Math.max(0, Math.min(routeInfo.L_m, s + halfSpan)) : s,
+        enemyIds: [], candidateSpawn: [], hazards: extractDamageAreaHazards([...(n.onEnterActions || []), ...(n.onCompleteActions || [])]),
+        objKillIds: [], prereqs: n.prereqs || [], mechanicDurationSec: dur, profileOverrides: po, order: orderBase++,
+      });
+    }
+
+    // Explicit mechanic rules (e.g. QTE interact events, parkour/pursuit/pursuit prompt events) not already represented as wave beats
+    for (const r of rules) {
+      if (r.triggerType === 'boss_phase') continue;
+      const em = extractEntityMechanics(r, profiles);
+      const keys = em.explicitKeys || [];
+      if (!keys.length) continue;
+      const mk = keys[0];
+      if (mk === 'barrage') continue; // barrage comes from hazard segments above
+      if (result.some(b => b.kind === 'mechanic' && b.mechanicType === mk && b._ruleId === r.id)) continue;
+      let pos = null;
+      const existingRb = result.find(b => b.ruleId === r.id && Array.isArray(b.pos));
+      if (existingRb) pos = [existingRb.pos[0], existingRb.pos[1]];
+      const hzL = extractDamageAreaHazards(r.actions || []);
+      if (!pos && hzL.length) pos = [hzL.reduce((a, h) => a + h.x, 0) / hzL.length, hzL.reduce((a, h) => a + h.z, 0) / hzL.length];
+      if (!pos) for (const fid of r.from || []) { pos = sourcePos(fid); if (pos) break; }
+      if (!pos) pos = [routeInfo.routePlan[0][0], routeInfo.routePlan[0][1]];
+      pos = [Number(pos[0]) || 0, Number(pos[1]) || 0];
+      const s = nearestRouteS(routeInfo.routePlan, pos[0], pos[1]);
+      const prof = profiles[mk] || DEFAULT_MECHANIC_PROFILES.special;
+      const po = { ...em.overrides, ...(r.pacingPressure || {}) };
+      const dur = Number(po.durationSec) || Number(r.triggerConfig?.durationSec) || prof.defaultDurationSec || 10;
+      const corridor = Boolean(prof.corridor);
+      const halfSpan = Math.min(10, Math.max(3, dur * 0.3));
+      addStandalone({
+        id: `mech_rule_${r.id}`, _ruleId: r.id, label: r.name || prof.label, kind: 'mechanic', mechanicType: mk, mechanicTags: keys,
+        pos, s, playerS: s,
+        sStartSpan: corridor ? Math.max(0, Math.min(routeInfo.L_m, s - halfSpan)) : s,
+        sEndSpan: corridor ? Math.max(0, Math.min(routeInfo.L_m, s + halfSpan)) : s,
+        enemyIds: [], candidateSpawn: [], hazards: extractDamageAreaHazards(r.actions || []),
+        objKillIds: [], prereqs: [], mechanicDurationSec: dur, profileOverrides: po, order: orderBase++,
+      });
+    }
+
+    // Explicit programmatic hook: meta.pacing.extraBeats = [{ label, mechanic, at:[x,z] | s, durationSec, peak, ... }]
+    const extra = mapData?.meta?.pacing?.extraBeats;
+    if (Array.isArray(extra)) {
+      for (const eb of extra) {
+        if (!eb || typeof eb !== 'object') continue;
+        const mk = String(eb.mechanic || eb.type || 'special');
+        let pos = Array.isArray(eb.at) ? [Number(eb.at[0]) || 0, Number(eb.at[1]) || 0] : null;
+        let s = Number.isFinite(Number(eb.s)) ? Number(eb.s) : (pos ? nearestRouteS(routeInfo.routePlan, pos[0], pos[1]) : routeInfo.L_m * 0.5);
+        s = Math.max(0, Math.min(routeInfo.L_m, s));
+        if (!pos) pos = [routeInfo.posAt(s).x, routeInfo.posAt(s).z];
+        const prof = mechanicProfileFor(mk, mapData, eb);
+        const po = { ...eb };
+        delete po.mechanic; delete po.type; delete po.at; delete po.s; delete po.label;
+        addStandalone({
+          id: `mech_extra_${result.length}`, label: eb.label || prof.label, kind: 'mechanic', mechanicType: mk, mechanicTags: [mk],
+          pos, s, playerS: s, sStartSpan: prof.corridor ? Math.max(0, s - 6) : s, sEndSpan: prof.corridor ? Math.min(routeInfo.L_m, s + 6) : s,
+          enemyIds: [], candidateSpawn: [], hazards: [], objKillIds: [], prereqs: [],
+          mechanicDurationSec: Number(prof.durationSec) || Number(eb.durationSec) || prof.defaultDurationSec || 10, profileOverrides: po, order: orderBase++,
+        });
+      }
+    }
+
+    // Merge adjacent standalone mechanic beats of the same mechanicType within 9m route distance (prevents tile-by-tile fragmentation)
+    const mechOnly = result.filter(b => b.kind === 'mechanic').sort((a, b) => a.s - b.s || (a.order || 0) - (b.order || 0));
+    const nonMech = result.filter(b => b.kind !== 'mechanic');
+    const mergedMech = [];
+    for (const m of mechOnly) {
+      const last = mergedMech[mergedMech.length - 1];
+      if (last && last.mechanicType === m.mechanicType && m.s - (last.sMax ?? last.s) <= 10) {
+        last.sMax = Math.max(last.sMax ?? last.s, m.s);
+        last.sStartSpan = Math.min(last.sStartSpan ?? last.s, m.sStartSpan ?? m.s);
+        last.sEndSpan = Math.max(last.sEndSpan ?? last.s, m.sEndSpan ?? m.s);
+        last.prereqs = [...new Set([...(last.prereqs || []), ...(m.prereqs || [])])];
+        last.mechanicTags = [...new Set([...last.mechanicTags, ...m.mechanicTags])];
+        for (const h of m.hazards || []) if (!last.hazards.some(x => Math.hypot(x.x - h.x, x.z - h.z) < 1.2)) last.hazards.push(h);
+        last.mechanicDurationSec = Math.max(last.mechanicDurationSec || 8, m.mechanicDurationSec || 8);
+        last.profileOverrides = { ...(m.profileOverrides || {}), ...(last.profileOverrides || {}) };
+        continue;
+      }
+      // Corridor hazards/parkour already have authored sStartSpan/sEndSpan -> keep separate unless fragmented pure tags
+      mergedMech.push({ ...m, sMax: m.s, _isStandalone: Boolean(m.id?.startsWith('mech_')) });
+    }
+
+    // Final per-beat confinement estimate for barrage/hazard segments on narrow bridges/corridors
+    for (const b of [...nonMech, ...mergedMech]) {
+      if (b.mechanicType === 'barrage' || b.kind === 'hazard') {
+        const midS = Number.isFinite(b.sStartSpan) && Number.isFinite(b.sEndSpan) ? (b.sStartSpan + b.sEndSpan) / 2 : (b.playerS ?? b.s);
+        const pos = routeInfo.posAt(midS);
+        const w = estimateWalkableWidth(eng, pos.x, pos.z, pos.y, pos.layer, midS, routeInfo);
+        b.walkableWidthM = w.widthM;
+        b.confinement = w.confinement;
+      }
+    }
+    return [...nonMech, ...mergedMech];
+  }
+
+
+  // Plan causal encounter segments along golden path with expected durations.
+  function planBeats(mapData, eng, routeInfo) {
     const G = eng.G;
+    const pacingCfg = mapData.meta?.pacing || {};
     const rules = G?.collectTriggerRules ? G.collectTriggerRules(mapData) : [...(mapData.events || []), ...(mapData.links || [])];
-    const enemyById = new Map(eng.enemies.map(e => [e.id, e]));
-    const roomById = new Map(eng.rooms.map(r => [r.id, r]));
     const nodes = (mapData.storyNodes || []).filter(Boolean).slice().sort((a, b) => (a.step ?? 0) - (b.step ?? 0));
     const nodeById = new Map(nodes.map(n => [n.id, n]));
     const cutsceneById = new Map((mapData.cutscenes || []).map(c => [c.id, c]));
+    const enemyById = new Map(eng.enemies.map(e => [e.id, e]));
+    const roomById = new Map(eng.rooms.map(r => [r.id, r]));
+    const bossPhaseRules = rules.filter(r => r.triggerType === 'boss_phase');
+    const profiles = resolveMechanicProfiles(mapData);
 
     const cutsceneSpawnIds = cid => {
-      const cs = cutsceneById.get(cid);
       const ids = [];
-      for (const tr of cs?.tracks || []) {
+      for (const tr of cutsceneById.get(cid)?.tracks || []) {
         if (tr?.type !== 'signal') continue;
         for (const a of tr.actions || []) {
           if (a.type === 'spawn_npc' && a.targetId) ids.push(a.targetId);
@@ -11159,479 +11535,976 @@
       }
       return ids;
     };
-
     const spawnNpcTargets = new Set();
     for (const r of rules) for (const a of r.actions || []) if (a.type === 'spawn_npc' && a.targetId) spawnNpcTargets.add(a.targetId);
     for (const cs of mapData.cutscenes || []) for (const id of cutsceneSpawnIds(cs.id)) spawnNpcTargets.add(id);
     for (const n of nodes) for (const a of [...(n.onEnterActions || []), ...(n.onCompleteActions || [])]) if (a.type === 'spawn_npc' && a.targetId) spawnNpcTargets.add(a.targetId);
     const hiddenAtStart = e => Boolean(e.initialHidden) || spawnNpcTargets.has(e.id);
 
-    const objCenter = obj => {
-      if (!obj) return null;
-      if (Array.isArray(obj.points) && obj.points.length) {
-        const xs = obj.points.map(p => p[0]), zs = obj.points.map(p => p[1]);
-        return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2];
-      }
-      if (Array.isArray(obj.center)) return [obj.center[0], obj.center[1]];
-      return null;
-    };
     const sourcePos = id => {
       const e = enemyById.get(id);
       if (e) return [e.center[0], e.center[1], e.elevation];
       const n = nodeById.get(id);
       if (n?.position) return [n.position[0], n.position[1], n.position[2]];
       const o = (mapData.objects || []).find(x => x.id === id);
-      const c = objCenter(o) || objCenter(roomById.get(id));
-      if (c) return c;
+      const r = roomById.get(id);
+      const obj = o || r;
+      if (obj?.points?.length) {
+        const xs = obj.points.map(p => p[0]), zs = obj.points.map(p => p[1]);
+        return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2];
+      }
       const ts = (mapData.terrain?.surfaces || []).find(s => s.id === id);
-      if (ts?.points?.length) return [(Math.min(...ts.points.map(p => p[0])) + Math.max(...ts.points.map(p => p[0]))) / 2, (Math.min(...ts.points.map(p => p[1])) + Math.max(...ts.points.map(p => p[1]))) / 2];
+      if (ts?.points?.length) {
+        const xs = ts.points.map(p => p[0]), zs = ts.points.map(p => p[1]);
+        return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...zs) + Math.max(...zs)) / 2];
+      }
       return null;
     };
 
-    // Candidate non-initial stages
-    let rawStages = [];
-
-    // 1) Rule-driven spawns / waves / boss phases
-    for (const r of rules) {
-      const acts = r.actions || [];
-      const directIds = [];
-      const moveIds = [];
-      let cutsceneIds = [];
-      for (const a of acts) {
-        if (a.type === 'spawn_npc' && a.targetId) directIds.push(a.targetId);
-        else if (a.type === 'spawn_wave') for (const id of a.enemyIds || []) directIds.push(id);
-        else if (a.type === 'move_npc' && a.targetId) {
-          moveIds.push(a.targetId);
-          const p = Array.isArray(a.toPoint) ? a.toPoint : objCenter(roomById.get(a.toRoomId));
-          if (p) { r._movePos = p; }
-        } else if (a.type === 'play_cutscene') {
-          cutsceneIds = cutsceneIds.concat(cutsceneSpawnIds(a.cutsceneId || a.targetId));
-        }
-      }
-      const allNew = [...new Set([...directIds, ...cutsceneIds])];
-      const isPhase = r.triggerType === 'boss_phase';
-      const ruleHazards = extractDamageAreaHazards(acts);
-      if (!allNew.length && !isPhase && !moveIds.length && !ruleHazards.length) continue;
-      let pos = null;
-      if (r._movePos) pos = r._movePos;
-      else if (r.triggerType === 'kill' || r.triggerType === 'kill_all' || r.triggerType === 'boss_phase') {
-        const ps = (r.from || []).map(sourcePos).filter(Boolean);
-        if (ps.length) pos = [ps.reduce((s, p) => s + p[0], 0) / ps.length, ps.reduce((s, p) => s + p[1], 0) / ps.length];
-      }
-      if (!pos) for (const fid of r.from || []) { pos = sourcePos(fid); if (pos) break; }
-      if (!pos && allNew.length) pos = sourcePos(allNew[0]);
-      if (!pos) pos = routePoints[0];
-      const sid = `rule_${r.id}`;
-      rawStages.push({
-        id: sid, ruleId: r.id, nodeId: (r.from || []).find(id => nodeById.has(id)) || null,
-        hazards: ruleHazards,
-        label: r.name || r.id, kind: isPhase ? 'boss_phase' : (allNew.length || moveIds.length ? 'wave' : 'hazard'), triggerType: r.triggerType,
-        pos: [pos[0], pos[1]], hintY: pos[2],
-        candidateSpawn: allNew, spawnKey: sid, moveIds,
-        killIds: (r.triggerType === 'kill' || r.triggerType === 'kill_all') ? (r.from || []).filter(id => enemyById.has(id)) : [],
-        objectiveIds: [], step: r.triggerType === 'boss_phase' ? 9998 : null,
-        order: rawStages.length,
+    const raw = [];
+    // A) Initial deployed enemy clusters along route (spatial clusters, not spawn stages)
+    const initEnemies = eng.enemies.filter(e => !hiddenAtStart(e)).map(e => ({
+      e, s: nearestRouteS(routeInfo.routePlan, e.center[0], e.center[1]), yOverride: Number.isFinite(e.elevation) ? e.elevation : null,
+      g: eng.groundCached(e.center[0], e.center[1], Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId)),
+    })).sort((a, b) => a.s - b.s);
+    const clusters = [];
+    for (const item of initEnemies) {
+      const last = clusters[clusters.length - 1];
+      const iy = item.yOverride !== null ? item.yOverride : item.g.y;
+      const itemLayer = !last || last.items[0].g.layer === item.g.layer;
+      if (last && itemLayer && item.s - last.sMax <= 11 && Math.abs(iy - last.yAvg) <= 2.8) {
+        last.items.push(item); last.sMax = Math.max(last.sMax, item.s);
+        last.yAvg = last.items.reduce((s, x) => s + (x.yOverride !== null ? x.yOverride : x.g.y), 0) / last.items.length;
+      } else clusters.push({ items: [item], sMax: item.s, yAvg: iy });
+    }
+    for (const c of clusters) {
+      const ids = c.items.map(x => x.e.id);
+      const sAvg = c.items.reduce((s, x) => s + x.s, 0) / c.items.length;
+      const cx = c.items.reduce((s, x) => s + x.e.center[0], 0) / c.items.length, cz = c.items.reduce((s, x) => s + x.e.center[1], 0) / c.items.length;
+      const isBoss = c.items.some(x => x.e.tier === 'boss');
+      const matchNode = nodes.find(n => (n.kind === 'combat' || n.kind === 'boss') && (n.objectives || []).some(o => o.type === 'kill_enemies' && (o.targetIds || []).some(id => ids.includes(id))));
+      raw.push({
+        id: `init_${raw.length}`, label: matchNode?.title || (isBoss ? '首领遭遇' : `敌群 · ${c.items.length} 个目标`), kind: isBoss ? 'boss' : 'combat',
+        pos: [cx, cz], s: sAvg, playerS: sAvg, enemyIds: ids, hazards: [], nodeId: matchNode?.id || null, prereqs: [],
+        objKillIds: ids, candidateSpawn: [], ruleIds: [],
       });
     }
 
-    // 2) Story combat / boss nodes (merge with spawn rule belonging to this node if matched)
-    for (const n of nodes) {
-      const objIds = [];
-      for (const o of n.objectives || []) if (o.type === 'kill_enemies') for (const id of o.targetIds || []) objIds.push(id);
-      const isCombat = n.kind === 'combat' || n.kind === 'boss' || objIds.length > 0;
-      const pos = Array.isArray(n.position) ? [n.position[0], n.position[1]] : objCenter(roomById.get(n.roomId));
-      if (!pos) continue;
-      const nodeActions = [...(n.onEnterActions || [])];
-      if (n.cutsceneId) {
-        for (const id of cutsceneSpawnIds(n.cutsceneId)) nodeActions.push({ type: 'spawn_npc', targetId: id });
+    // B) Spawn / cutscene / pure hazard rule beats
+    const claimed = new Set();
+    for (const r of rules) {
+      const acts = r.actions || [];
+      const ids = [];
+      const csIds = [];
+      for (const a of acts) {
+        if (a.type === 'spawn_npc' && a.targetId) ids.push(a.targetId);
+        if (a.type === 'spawn_wave') for (const id of a.enemyIds || []) ids.push(id);
+        if (a.type === 'play_cutscene') for (const id of cutsceneSpawnIds(a.cutsceneId || a.targetId)) csIds.push(id);
       }
-      const nodeSpawn = [];
-      for (const a of nodeActions) {
-        if (a.type === 'spawn_npc' && a.targetId) nodeSpawn.push(a.targetId);
-        if (a.type === 'spawn_wave') for (const id of a.enemyIds || []) nodeSpawn.push(id);
-        if (a.type === 'play_cutscene') for (const id of cutsceneSpawnIds(a.cutsceneId || a.targetId)) nodeSpawn.push(id);
+      if (r.triggerType === 'boss_phase') {
+        const hz = extractDamageAreaHazards(acts);
+        // Attach to matching boss beat below (boss phase handled inside boss timeline)
+        r._phaseHazards = hz;
+        continue;
       }
-      const uniqueNodeSpawn = [...new Set(nodeSpawn)];
-      const nodeHazards = extractDamageAreaHazards(nodeActions);
-      const isFinale = n.kind === 'finale';
-      // A cutscene/dialogue node that spawns enemies or a finale node is also a stage beat.
-      if (!isCombat && !uniqueNodeSpawn.length && !nodeHazards.length && !isFinale) continue;
-      const s = nearestRouteS(routePoints, pos[0], pos[1]);
-      const match = rawStages.find(st => !st.nodeId && (st.candidateSpawn.some(id => objIds.includes(id)) || Math.hypot(st.pos[0] - pos[0], st.pos[1] - pos[1]) < 4.5) && (st.kind === 'wave' || n.kind === 'boss'));
-      if (match && !isFinale) {
-        match.nodeId = n.id; match.label = n.title || match.label; match.step = n.step ?? null;
-        match.objectiveIds = [...new Set([...match.objectiveIds, ...objIds])];
-        match.candidateSpawn.push(...uniqueNodeSpawn);
-        match.hazards = [...(match.hazards || []), ...nodeHazards];
+      const allIds = [...new Set([...ids, ...csIds])];
+      const hz = extractDamageAreaHazards(acts);
+      if (!allIds.length && !hz.length) continue;
+      const freshIds = allIds.filter(id => !claimed.has(id) && enemyById.has(id));
+      if (!freshIds.length && !hz.length) continue;
+      for (const id of freshIds) claimed.add(id);
+      let pos = null;
+      if (freshIds.length) {
+        const ex = freshIds.map(id => enemyById.get(id)).filter(Boolean);
+        pos = [ex.reduce((a, e) => a + e.center[0], 0) / ex.length, ex.reduce((a, e) => a + e.center[1], 0) / ex.length];
+      } else if (hz.length) {
+        pos = [hz.reduce((a, h) => a + h.x, 0) / hz.length, hz.reduce((a, h) => a + h.z, 0) / hz.length];
       } else {
-        const bossIds = uniqueNodeSpawn.filter(id => enemyById.get(id)?.tier === 'boss');
-        rawStages.push({
-          id: `node_${n.id}`, ruleId: null, nodeId: n.id, label: n.title || n.id, hazards: nodeHazards,
-          kind: isFinale ? 'resolution' : (n.kind === 'boss' || bossIds.length ? 'boss' : (isCombat ? 'combat' : (uniqueNodeSpawn.length ? 'wave' : 'hazard'))), triggerType: 'storyNode',
-          pos, hintY: n.position?.[2], candidateSpawn: uniqueNodeSpawn, spawnKey: `node_${n.id}`,
-          moveIds: [], killIds: [], objectiveIds: objIds, step: n.step ?? null, order: rawStages.length,
+        for (const fid of r.from || []) { pos = sourcePos(fid); if (pos) break; }
+      }
+      if (!pos) pos = [routeInfo.routePlan[0][0], routeInfo.routePlan[0][1]];
+      pos = [Number(pos[0]) || 0, Number(pos[1]) || 0];
+      const nodeRef = nodes.find(n => (n.onEnterActions || []).some(a => a.cutsceneId && ids.length) || (n.objectives || []).some(o => (o.targetIds || []).some(id => freshIds.includes(id))));
+      const isBossSpawn = freshIds.some(id => enemyById.get(id)?.tier === 'boss');
+      let cutLeadSec = 0;
+      if (isBossSpawn) {
+        for (const a of acts) if (a.type === 'play_cutscene') cutLeadSec = Math.max(cutLeadSec, Number(cutsceneById.get(a.cutsceneId || a.targetId)?.duration) || 0);
+        // Also cutscene spawned via storyNode cutsceneId later attached below
+      }
+      raw.push({
+        id: `rule_${r.id}`, ruleId: r.id, label: r.name || (hz.length ? '预警陷阱区' : '增援波次'),
+        kind: hz.length && !allIds.length ? 'hazard' : (isBossSpawn ? 'boss' : 'wave'),
+        pos: [pos[0], pos[1]], s: nearestRouteS(routeInfo.routePlan, pos[0], pos[1]), playerS: nearestRouteS(routeInfo.routePlan, pos[0], pos[1]),
+        enemyIds: freshIds, candidateSpawn: freshIds, hazards: hz, objKillIds: [],
+        nodeId: nodeRef?.id || null, prereqs: nodeRef?.prereqs || [], leadCutsceneSec: cutLeadSec, cutsceneIds: acts.filter(a => a.type === 'play_cutscene').map(a => a.cutsceneId || a.targetId), isRepeatableHazard: Boolean(r.triggerConfig?.repeatable || r.triggerType === 'capture_point'),
+        killIds: (r.triggerType === 'kill' || r.triggerType === 'kill_all') ? (r.from || []).filter(id => enemyById.has(id)) : [],
+        order: raw.length,
+      });
+    }
+
+    // C) StoryNodes: link combat titles to initial clusters; cutscene-spawned bosses & finale nodes
+    for (const n of nodes) {
+      const nodeActions = [...(n.onEnterActions || [])];
+      const nIds = [];
+      for (const o of n.objectives || []) if (o.type === 'kill_enemies') for (const id of o.targetIds || []) nIds.push(id);
+      const spawnIds = [];
+      for (const a of nodeActions) {
+        if (a.type === 'spawn_npc' && a.targetId) spawnIds.push(a.targetId);
+        if (a.type === 'spawn_wave') for (const id of a.enemyIds || []) spawnIds.push(id);
+        if (a.type === 'play_cutscene') for (const id of cutsceneSpawnIds(a.cutsceneId || a.targetId)) spawnIds.push(id);
+      }
+      if (n.cutsceneId) for (const id of cutsceneSpawnIds(n.cutsceneId)) spawnIds.push(id);
+      const uniqueSpawn = [...new Set(spawnIds)].filter(id => enemyById.has(id));
+      const fresh = uniqueSpawn.filter(id => !claimed.has(id));
+      const pos = Array.isArray(n.position) ? [n.position[0], n.position[1]] : null;
+      const hz = extractDamageAreaHazards(nodeActions);
+      if (n.kind === 'finale') {
+        raw.push({ id: `node_${n.id}`, nodeId: n.id, label: n.title || '收尾', kind: 'resolution', pos: pos || [0, 0], s: pos ? nearestRouteS(routeInfo.routePlan, pos[0], pos[1]) : routeInfo.L_m, playerS: pos ? nearestRouteS(routeInfo.routePlan, pos[0], pos[1]) : routeInfo.L_m, enemyIds: [], candidateSpawn: [], hazards: [], objKillIds: [], prereqs: n.prereqs || [], order: raw.length, durationOverride: (n.cutsceneId && Number(cutsceneById.get(n.cutsceneId)?.duration)) || 6 });
+        continue;
+      }
+      if (!fresh.length && n.kind === 'cutscene' && hz.length) {
+        raw.push({ id: `node_${n.id}`, nodeId: n.id, label: n.title || '预警段落', kind: 'hazard', pos: pos || [0, 0], s: pos ? nearestRouteS(routeInfo.routePlan, pos[0], pos[1]) : 0, playerS: pos ? nearestRouteS(routeInfo.routePlan, pos[0], pos[1]) : 0, enemyIds: [], candidateSpawn: [], hazards: hz, objKillIds: [], prereqs: n.prereqs || [], order: raw.length });
+        continue;
+      }
+      if (!nIds.length && !fresh.length) continue;
+      // Match an initial cluster or existing beat
+      const match = raw.find(st => !st.matchedNode && nIds.length && st.objKillIds.length && nIds.some(id => st.objKillIds.includes(id)));
+      if (match) {
+        match.nodeId = match.nodeId || n.id; match.matchedNode = true; match.label = n.title || match.label; match.prereqs = [...new Set([...(match.prereqs || []), ...(n.prereqs || [])])];
+      } else {
+        for (const id of fresh) claimed.add(id);
+        const isBoss = fresh.some(id => enemyById.get(id)?.tier === 'boss') || n.kind === 'boss';
+        let cutLead = 0;
+        for (const a of nodeActions) if (a.type === 'play_cutscene') cutLead = Math.max(cutLead, Number(cutsceneById.get(a.cutsceneId || a.targetId)?.duration) || 0);
+        if (n.cutsceneId) cutLead = Math.max(cutLead, Number(cutsceneById.get(n.cutsceneId)?.duration) || 0);
+        raw.push({
+          id: `node_${n.id}`, nodeId: n.id, label: n.title || '战斗段', kind: isBoss ? 'boss' : (fresh.length ? 'wave' : 'combat'),
+          pos: pos || (fresh[0] ? [enemyById.get(fresh[0]).center[0], enemyById.get(fresh[0]).center[1]] : [0, 0]),
+          s: pos ? nearestRouteS(routeInfo.routePlan, pos[0], pos[1]) : 0, playerS: pos ? nearestRouteS(routeInfo.routePlan, pos[0], pos[1]) : 0,
+          enemyIds: fresh.length ? fresh : nIds.filter(id => enemyById.has(id)), candidateSpawn: fresh, hazards: hz, objKillIds: nIds, prereqs: n.prereqs || [], leadCutsceneSec: cutLead, order: raw.length,
         });
       }
     }
 
-    // Claim first-time spawns deterministically after sorting candidates by rough position/dependency order.
-    // Merge pure-hazard micro-triggers that lie along the same corridor segment (route gap < 12m)
-    // into one corridor hazard stage, so repeated trap-tile rules do not create dozens of micro-beats.
-    const nonHazardStages = rawStages.filter(s => s.kind !== 'hazard');
-    const pureHazards = rawStages.filter(s => s.kind === 'hazard').map(s => ({ ...s, _s: nearestRouteS(routePoints, s.pos[0], s.pos[1]) })).sort((a, b) => a._s - b._s || a.order - b.order);
-    const groupedHazards = [];
-    for (const st of pureHazards) {
-      const last = groupedHazards[groupedHazards.length - 1];
-      if (last && st._s - last._maxS <= 12) {
-        last._items.push(st); last._maxS = Math.max(last._maxS, st._s);
-      } else {
-        groupedHazards.push({ _maxS: st._s, _items: [st] });
-      }
+    // Remove pure-hazard rules that actually belong to boss arena (within 14m of a boss beat and overlapping boss hazards)?
+    // Keep corridor hazards ordered along route; merge adjacent pure-hazard beats within 14m along route.
+    const nonHaz = raw.filter(s => s.kind !== 'hazard');
+    const hazList = raw.filter(s => s.kind === 'hazard').sort((a, b) => a.s - b.s);
+    const mergedHaz = [];
+    for (const h of hazList) {
+      const last = mergedHaz[mergedHaz.length - 1];
+      if (last && h.s - last.sMax <= 14) {
+        last.sMax = Math.max(last.sMax, h.s); last._items.push(h);
+      } else mergedHaz.push({ s: h.s, sMax: h.s, _items: [h] });
     }
-    const mergedHazardStages = groupedHazards.map((g, gi) => {
-      if (g._items.length === 1) return g._items[0];
-      const seen = new Set(), hazards = [];
-      for (const h of g._items.flatMap(s => s.hazards || [])) {
-        const key = `${Math.round(h.x * 2)}|${Math.round(h.z * 2)}|${Math.round(h.radius * 2)}`;
-        if (!seen.has(key)) { seen.add(key); hazards.push(h); }
+    const hazardBeats = mergedHaz.map((g, gi) => {
+      const items = g._items;
+      if (items.length === 1) {
+        const one = items[0];
+        const hzs = (one.hazards || []).map(h => nearestRouteS(routeInfo.routePlan, h.x, h.z)).filter(Number.isFinite);
+        const lo = hzs.length ? Math.min(...hzs) : (one.s || 0), hi = hzs.length ? Math.max(...hzs) : (one.s || 0) + 6;
+        return { ...one, sStartSpan: Math.max(0, Math.min(routeInfo.L_m, lo - 2)), sEndSpan: Math.max(0, Math.min(routeInfo.L_m, Math.max(lo + 4, hi + 2))) };
       }
-      const ax = g._items.reduce((s, x) => s + x.pos[0], 0) / g._items.length, az = g._items.reduce((s, x) => s + x.pos[1], 0) / g._items.length;
-      return { ...g._items[0], id: `hazard_corridor_${gi}`, ruleId: null, label: '连续预警区', pos: [ax, az], hazards, hazardCount: hazards.length, order: Math.min(...g._items.map(x => x.order)) };
+      const hazards = [];
+      for (const h of items.flatMap(x => x.hazards || [])) if (!hazards.some(k => Math.hypot(k.x - h.x, k.z - h.z) < 1.2)) hazards.push(h);
+      const sMin = Math.min(...items.map(x => x.s)), sMax = Math.max(...items.map(x => x.s));
+      const labelCount = new Map();
+      for (const it of items) if (it.label) labelCount.set(it.label, (labelCount.get(it.label) || 0) + 1);
+      let bestLabel = '连续预警区', bestLc = 0;
+      for (const [lbl, cnt] of labelCount.entries()) if (cnt > bestLc) { bestLc = cnt; bestLabel = lbl; }
+      const hzS = hazards.map(h => nearestRouteS(routeInfo.routePlan, h.x, h.z));
+      const hMinS = hzS.length ? Math.max(0, Math.min(sMin, ...hzS) - 2) : sMin, hMaxS = hzS.length ? Math.min(routeInfo.L_m, Math.max(sMax, ...hzS) + 2) : sMax;
+      return { id: `hazard_seg_${gi}`, label: bestLabel, hazardRepeatable: items.some(x => x.isRepeatableHazard), kind: 'hazard', pos: [(Math.min(...items.map(x => x.pos[0])) + Math.max(...items.map(x => x.pos[0]))) / 2, (Math.min(...items.map(x => x.pos[1])) + Math.max(...items.map(x => x.pos[1]))) / 2], s: (sMin + sMax) / 2, playerS: (sMin + sMax) / 2, sStartSpan: hMinS, sEndSpan: hMaxS, enemyIds: [], candidateSpawn: [], hazards, objKillIds: [], prereqs: [], order: Math.min(...items.map(x => x.order || 0)) };
     });
-    rawStages = [...nonHazardStages, ...mergedHazardStages];
 
-    // Topological edges: rule triggered by killing enemies spawned in stage A must run after A.
-    const stById = new Map(rawStages.map(s => [s.id, s]));
-    const edges = new Map(rawStages.map(s => [s.id, new Set()]));
-    const spawnedIn = id => {
-      for (const s of rawStages) if (s.candidateSpawn.includes(id)) return s;
-      return null;
-    };
-    for (const s of rawStages) {
-      // Enemy-causality via kill/kill_all/boss_phase from spawned enemies
-      if (s.killIds.length || s.triggerType === 'boss_phase') {
-        for (const eid of [...s.killIds, ...(s.triggerType === 'boss_phase' ? (rules.find(r => r.id === s.ruleId)?.from || []) : [])]) {
-          const prev = spawnedIn(eid);
-          if (prev && prev.id !== s.id) edges.get(prev.id).add(s.id);
-        }
-      }
-      // boss_phase (HP threshold) happens BEFORE the story node that kills that boss completes.
-      if (s.triggerType === 'boss_phase') {
-        const bossIds = rules.find(r => r.id === s.ruleId)?.from || [];
-        for (const other of rawStages) {
-          if (other.id !== s.id && other.kind === 'boss' && bossIds.some(id => other.objectiveIds.includes(id))) {
-            edges.get(s.id).add(other.id);
+    const allBeats = integrateMechanicBeats({ nonHaz, hazardBeats, rules, mapData, eng, routeInfo, profiles, nodes, nodeById, cutsceneById, sourcePos });
+    // Causal edges for topological ordering (kill_all from wave A -> wave B; storyNode prereqs; boss_phase order inside boss handled separately)
+    const idToBeat = new Map(allBeats.map(b => [b.id, b]));
+    const edges = new Map(allBeats.map(b => [b.id, new Set()]));
+    const spawnedInBeat = id => allBeats.find(b => (b.candidateSpawn || []).includes(id));
+    for (const b of allBeats) {
+      for (const eid of b.killIds || []) { const prev = spawnedInBeat(eid); if (prev && prev.id !== b.id) edges.get(prev.id).add(b.id); }
+      for (const pid of b.prereqs || []) { const pb = allBeats.find(x => x.nodeId === pid); if (pb && pb.id !== b.id) edges.get(pb.id).add(b.id); }
+      // Spawning boss cutscene beat must precede boss_phase? boss_phase handled inside boss beat below.
+    }
+    const remaining = new Set(allBeats.map(b => b.id)), ordered = [];
+    while (remaining.size) {
+      let ready = [...remaining].filter(id => ![...edges.entries()].some(([src, dsts]) => dsts.has(id) && remaining.has(src)));
+      if (!ready.length) ready = [...remaining];
+      ready.sort((a, b) => idToBeat.get(a).s - idToBeat.get(b).s || (idToBeat.get(a).order || 0) - (idToBeat.get(b).order || 0));
+      remaining.delete(ready[0]); ordered.push(idToBeat.get(ready[0]));
+    }
+
+    // Attach boss_phase mechanics rules into matching boss beat by boss identity; split boss fight into phases by hpPercent.
+    const usedPhaseRules = new Set();
+    const resultBeats = [];
+    for (const b of ordered) {
+      const bossIdsInBeat = (b.enemyIds || []).filter(id => enemyById.get(id)?.tier === 'boss');
+      if (b.kind === 'boss' && bossIdsInBeat.length) {
+        // Find associated boss kill node if not already merged: attach kill node objective label if present
+        const killNode = nodes.find(n => n.kind === 'boss' && (n.objectives || []).some(o => o.type === 'kill_enemies' && (o.targetIds || []).some(id => bossIdsInBeat.includes(id))));
+        const killIds = (killNode ? (killNode.objectives || []).flatMap(o => o.targetIds || []) : b.objKillIds).filter(id => enemyById.has(id));
+        // Link kill node's prereqs that reference an earlier cutscene node -> cutscene lead duration if cutscene spawns this boss
+        let cutLead = b.leadCutsceneSec || 0;
+        if (killNode) {
+          for (const pid of killNode.prereqs || []) {
+            const pn = nodeById.get(pid);
+            if (pn?.cutsceneId && cutsceneSpawnIds(pn.cutsceneId).some(id => bossIdsInBeat.includes(id))) cutLead = Math.max(cutLead, Number(cutsceneById.get(pn.cutsceneId)?.duration) || 0);
           }
         }
-      }
-      // Story node prerequisites
-      if (s.nodeId) {
-        const node = nodeById.get(s.nodeId);
-        for (const pid of node?.prereqs || []) {
-          const pn = rawStages.find(x => x.nodeId === pid);
-          if (pn && pn.id !== s.id) edges.get(pn.id).add(s.id);
+        // Merge pure-spawn boss beat with its kill node into ONE boss fight (no duplicate boss beats!)
+        const existing = resultBeats.find(rb => rb.kind === 'boss' && (rb.bossIds || []).some(id => bossIdsInBeat.includes(id)));
+        if (existing) {
+          existing.objKillIds = [...new Set([...existing.objKillIds, ...killIds])];
+          existing.label = killNode?.title || existing.label;
+          existing.leadCutsceneSec = Math.max(existing.leadCutsceneSec || 0, cutLead);
+          for (const id of killIds) if (!existing.enemyIds.includes(id) && enemyById.has(id)) existing.enemyIds.push(id);
+          continue;
         }
+        const phaseRules = bossPhaseRules.filter(r => (r.from || []).includes(bossIdsInBeat[0]) || (r.from || []).some(id => bossIdsInBeat.includes(id)));
+        for (const r of phaseRules) usedPhaseRules.add(r.id);
+        phaseRules.sort((a, b) => (Number(b.triggerConfig?.hpPercent) || 50) - (Number(a.triggerConfig?.hpPercent) || 50));
+        const subs = [{ label: `${enemyById.get(bossIdsInBeat[0])?.name || '首领'} · 一阶段`, hazards: b.hazards || [], frac0: 0, frac1: 1, phaseIdx: 0 }];
+        let prevF = 0;
+        for (const pr of phaseRules) {
+          const f = Math.max(prevF + 0.05, Math.min(0.9, (100 - (Number(pr.triggerConfig?.hpPercent) || 50)) / 100));
+          subs[subs.length - 1].frac1 = f;
+          subs.push({ label: pr.name || `二阶段 · ${pr.triggerConfig?.hpPercent || 50}%`, hazards: pr._phaseHazards || extractDamageAreaHazards(pr.actions), frac0: f, frac1: 1, phaseIdx: subs.length });
+          prevF = f;
+        }
+        resultBeats.push({ ...b, bossIds: bossIdsInBeat, label: killNode?.title || b.label, objKillIds: killIds, prereqs: [...new Set([...(b.prereqs || []), ...(killNode?.prereqs || [])])], leadCutsceneSec: cutLead, subPhases: subs, hazards: [] });
+      } else if (b.kind !== 'hazard' || !bossIdsInBeat.length) {
+        resultBeats.push(b);
       }
-    }
-    const remaining = new Set(rawStages.map(s => s.id));
-    const ordered = [];
-    const sortKey = s => (s.pos && routePoints.length ? nearestRouteS(routePoints, s.pos[0], s.pos[1]) : 0);
-    while (remaining.size) {
-      let ready = [...remaining].filter(id => ![...edges.entries()].some(([src, dsts]) => dsts.has(id) && remaining.has(src) && src !== id));
-      // Break accidental cycles deterministically instead of looping
-      if (!ready.length) ready = [...remaining];
-      ready.sort((a, b) => {
-        const sa = stById.get(a), sb = stById.get(b);
-        if (sa.step !== null && sb.step !== null && sa.step !== sb.step) return sa.step - sb.step;
-        return sortKey(sa) - sortKey(sb) || (sa.step ?? 0) - (sb.step ?? 0) || sa.order - sb.order;
-      });
-      const nextId = ready[0];
-      remaining.delete(nextId);
-      ordered.push(stById.get(nextId));
     }
 
-    // Simulate deployment & alive roster across stages. Unspawned enemies are never in opening.
-    const allAliveInitially = eng.enemies.filter(e => !hiddenAtStart(e)).map(e => e.id);
-    const alive = new Set(allAliveInitially);
-    const everSpawned = new Set();
-    const stages = [];
-    // Opening stage pressure filled by caller once spatial peak known
-    stages.push({
-      index: 0, id: 'stage_initial', label: '开局部署', kind: 'opening', triggerType: null,
-      s: 0, position: null, newlySpawnedIds: [], objectiveIds: [], enemyIds: [...allAliveInitially],
-      activeIds: [...allAliveInitially], activeCount: allAliveInitially.length, count: allAliveInitially.filter(id => enemyById.get(id)?.branch !== 'optional').length,
-      waveCount: 0, p: 0, wavePressure: 0, basis: 'predicted',
+    // Estimate durations & lay out contiguous timeline with travel gaps between encounters
+    const travelSpeed = Number(pacingCfg.travelSpeedMps) || Math.max(2.2, Number(mapData.meta?.player?.walkSpeed) || 4.2) * 0.85;
+    const fightFactor = Number(pacingCfg.fightTimeFactor) || 2.4;
+    const minRest = Number(pacingCfg.minRestSec) || 4.5;
+    let t = 0;
+    const timeline = []; // timeline segments including travel/cutscene/fight
+    let prevS = 0;
+    const beatSummaries = [];
+    for (const b of resultBeats) {
+      const enemyS = (b.enemyIds || []).map(id => { const e = enemyById.get(id); return e ? nearestRouteS(routeInfo.routePlan, e.center[0], e.center[1]) : null; }).filter(v => v !== null);
+      const rawDestS = enemyS.length ? enemyS.reduce((a, v) => a + v, 0) / enemyS.length : (b.playerS ?? b.s);
+      const destS = Number.isFinite(rawDestS) ? Math.max(0, Math.min(routeInfo.L_m, rawDestS)) : prevS;
+      b.playerS = destS;
+      let travelT = Math.max(minRest, Math.abs(destS - prevS) / travelSpeed);
+      if (b.kind === 'hazard' && Number.isFinite(b.sStartSpan)) {
+        // Entering hazard corridor directly from its start
+        const enterT = Math.max(2, Math.abs(b.sStartSpan - prevS) / travelSpeed);
+        travelT = enterT;
+      }
+      const tTravelStart = t, tTravelEnd = t + travelT;
+      if (travelT > 0.05) timeline.push({ kind: 'travel', label: '行进与喘息', tStart: tTravelStart, tEnd: tTravelEnd, sFrom: prevS, sTo: b.kind === 'hazard' && Number.isFinite(b.sStartSpan) ? b.sStartSpan : destS, beatId: b.id });
+      t = tTravelEnd;
+
+      const beatStart = t;
+      if (b.leadCutsceneSec > 0) {
+        const ct = Math.min(30, b.leadCutsceneSec);
+        timeline.push({ kind: 'cutscene', label: b.label + ' · 剧情演出', tStart: t, tEnd: t + ct, sFrom: destS, sTo: destS, beatId: b.id });
+        t += ct;
+      }
+      if (b.kind === 'resolution') {
+        const dur = b.durationOverride || 6;
+        timeline.push({ kind: 'resolution', label: b.label, tStart: t, tEnd: t + dur, sFrom: destS, sTo: destS, beatId: b.id, beat: b });
+        b._tStart = beatStart; b._tEnd = t + dur; b._dur = dur + Math.max(0, t - beatStart);
+        t += dur;
+        prevS = destS;
+        continue;
+      }
+      const hpSum = (b.enemyIds || []).reduce((s, id) => { const e = enemyById.get(id); return s + (Number(e?.hp) || (e?.tier === 'boss' ? 500 : 60)); }, 0);
+      let fightDur;
+      if (b.kind === 'boss' && b.subPhases) {
+        fightDur = Math.max(22, Math.min(95, (hpSum / eng.effectiveDPS) * 1.35));
+        for (const sp of b.subPhases) {
+          const d = fightDur * (sp.frac1 - sp.frac0);
+          timeline.push({ kind: 'boss_phase', label: sp.label, tStart: t, tEnd: t + d, sFrom: destS, sTo: destS, beatId: b.id, beat: b, subPhase: sp });
+          t += d;
+        }
+        b._dur = t - beatStart;
+        b._tStart = beatStart; b._tEnd = t; prevS = destS;
+        continue;
+      } else if (b.kind === 'hazard') {
+        const spanLen = Number.isFinite(b.sStartSpan) ? Math.max(4, (b.sEndSpan - b.sStartSpan)) : 8;
+        const cautionSpeed = travelSpeed * 0.55;
+        fightDur = Math.max(6, spanLen / cautionSpeed + 2.5);
+        const s0 = Number.isFinite(b.sStartSpan) ? b.sStartSpan : destS, s1 = Number.isFinite(b.sEndSpan) ? b.sEndSpan : s0 + 8;
+        timeline.push({ kind: 'hazard', label: b.label, tStart: t, tEnd: t + fightDur, sFrom: s0, sTo: s1, beatId: b.id, beat: b });
+        t += fightDur;
+        b._dur = fightDur;
+        prevS = s1;
+        b._tStart = beatStart; b._tEnd = t;
+        continue;
+      } else {
+        fightDur = Math.max(9, Math.min(48, (hpSum / eng.effectiveDPS) * fightFactor));
+      }
+      if (b.kind === 'mechanic') {
+        const prof = mechanicProfileFor(b.mechanicType, mapData, b.profileOverrides || {});
+        const corridor = Boolean(prof.corridor || b.mechanicType === 'barrage' || Number.isFinite(b.sStartSpan) && b.sEndSpan > b.sStartSpan + 1);
+        let dur = Number(b.profileOverrides?.durationSec || b.mechanicDurationSec) || prof.defaultDurationSec || 10;
+        if (b.mechanicType === 'barrage') {
+          const spanLen = Number.isFinite(b.sStartSpan) && Number.isFinite(b.sEndSpan) ? Math.max(5, b.sEndSpan - b.sStartSpan) : 10;
+          dur = Math.max(dur * 0.75, spanLen / (travelSpeed * 0.6) + 2.5);
+        }
+        dur = Math.max(4, Math.min(48, dur));
+        const s0 = Number.isFinite(b.sStartSpan) ? b.sStartSpan : destS;
+        const s1 = corridor ? (Number.isFinite(b.sEndSpan) ? b.sEndSpan : s0) : s0;
+        timeline.push({ kind: 'mechanic', label: b.label, tStart: t, tEnd: t + dur, sFrom: s0, sTo: s1, beatId: b.id, beat: b, mechanicType: b.mechanicType, profileOverrides: b.profileOverrides || {}, confinement: b.confinement || 1 });
+        t += dur;
+        b._dur = dur; b._tStart = beatStart; b._tEnd = t; prevS = s1;
+        continue;
+      }
+      timeline.push({ kind: b.kind || 'combat', label: b.label, tStart: t, tEnd: t + fightDur, sFrom: destS, sTo: destS, beatId: b.id, beat: b, centerS: destS });
+      t += fightDur;
+      b._tStart = beatStart; b._tEnd = t; b._dur = fightDur;
+      prevS = destS;
+    }
+    return { timeline, beats: resultBeats, hiddenAtStart, effectiveDPS: eng.effectiveDPS };
+  }
+
+  function simulatePredicted(mapData, eng, plan, routeInfo, wallOcclusion, cfg = {}) {
+    const pacingCfg = mapData.meta?.pacing || {};
+    const dt = 0.25;
+    const totalT = plan.timeline.length ? plan.timeline[plan.timeline.length - 1].tEnd : 0;
+    const tauUp = Number(pacingCfg.tauUpSec) || 1.6;
+    const tauHold = Number(pacingCfg.tauHoldSec) || 9.0;   // Booth: minimal decay while actively engaged
+    const tauRelax = Number(pacingCfg.tauRelaxSec) || 7.0; // decay during relief/travel
+    const saturation = Number(pacingCfg.saturation) || 8.5;
+    const peakThresh = Number(pacingCfg.peakThreshold) || 6.2;
+    const exitThresh = peakThresh * 0.72;
+    const sustainMinSec = Number(pacingCfg.sustainSec) || 4.0; // L4D Sustain Peak 3-5s
+    const profilesMap = resolveMechanicProfiles(mapData);
+
+    const samples = [];
+    let I = 0.3, mode = 'build', modeT = 0, beatIdx = -1;
+
+    for (let t = 0; t <= totalT + 1e-6; t += dt) {
+      // Advance timeline segment index
+      while (beatIdx < plan.timeline.length - 1 && plan.timeline[beatIdx + 1].tStart <= t) beatIdx++;
+      const seg = plan.timeline[Math.max(0, beatIdx)] || plan.timeline[0];
+      if (!seg) break;
+      const prog = Math.max(0, Math.min(1, (t - seg.tStart) / Math.max(0.01, seg.tEnd - seg.tStart)));
+      let sPos = seg.sFrom;
+      if (seg.kind === 'travel' || seg.kind === 'hazard' || (seg.kind === 'mechanic' && Math.abs(seg.sTo - seg.sFrom) > 0.01)) sPos = seg.sFrom + (seg.sTo - seg.sFrom) * prog;
+      let pos = routeInfo.posAt(sPos);
+
+      let stimItems = [], P_haz = 0, U = 0, nearbyNow = [], engaged = false, tuUse = tauUp, thUse = tauHold, outRelaxNow = false;
+      const inFight = seg.kind === 'combat' || seg.kind === 'wave' || seg.kind === 'boss' || seg.kind === 'boss_phase';
+      if (seg.kind === 'travel') {
+        // Ambient sight info for map marker only — does NOT feed emotional intensity during travel relief
+        const ambient = eng.enemies.filter(e => !plan.hiddenAtStart(e)).map(e => resolvedEnemyItem(eng, e));
+        nearbyNow = eng.pressureAt(pos.x, pos.z, pos.y, pos.layer, ambient, wallOcclusion).nearby.slice(0, 6);
+      } else if (inFight || seg.kind === 'hazard') {
+        const eb = plan.beats.find(b => b.id === seg.beatId);
+        const aliveEnemies = (eb && inFight) ? eng.enemies.filter(e => (eb.enemyIds || []).includes(e.id)) : [];
+        let aliveFactor = 1, phaseScale = 1;
+        if (seg.kind === 'boss_phase' || seg.kind === 'boss') {
+          aliveFactor = (0.92 + 0.08 * (1 - prog)) * Math.min(1, prog * 10 + 0.2);
+          phaseScale = 1 + 0.22 * (seg.subPhase?.phaseIdx || 0);
+        } else {
+          aliveFactor = Math.min(1, prog * 5 + 0.1) * (1 - 0.88 * Math.pow(prog, 1.6));
+        }
+        stimItems = aliveEnemies.map(e => {
+          const base = resolvedEnemyItem(eng, e);
+          return { ...base, weight: base.weight * Math.max(0, aliveFactor) };
+        });
+        let baseY = pos.y, baseLayer = pos.layer;
+        if (aliveEnemies.length) {
+          const cx = aliveEnemies.reduce((sum, e) => sum + e.center[0], 0) / aliveEnemies.length;
+          const cz = aliveEnemies.reduce((sum, e) => sum + e.center[1], 0) / aliveEnemies.length;
+          const cg = eng.groundCached(cx, cz, pos.y);
+          baseY = cg.found ? cg.y : pos.y; baseLayer = cg.found ? cg.layer : pos.layer;
+          const isBossFight = seg.kind === 'boss_phase' || seg.kind === 'boss';
+          const orbR = isBossFight ? 3.6 : 2.8;
+          const ang = (2 * Math.PI * (t - seg.tStart)) / Math.max(4.5, (seg.tEnd - seg.tStart) * 0.35);
+          const px = cx + orbR * Math.cos(ang), pz = cz + orbR * Math.sin(ang);
+          const pg = eng.groundCached(px, pz, baseY);
+          pos = { ...pos, x: px, z: pz, y: pg.found && Math.abs(pg.y - baseY) < 2.5 ? pg.y : baseY, layer: pg.layer !== undefined && Math.abs(pg.y - baseY) < 2.5 ? pg.layer : baseLayer };
+        }
+        const ep = eng.pressureAt(pos.x, pos.z, pos.y, pos.layer, stimItems, wallOcclusion);
+        const hzList = seg.subPhase ? (seg.subPhase.hazards || []) : (seg.hazards || (seg.beat ? seg.beat.hazards : []) || []);
+        P_haz = hazardPressureAt(eng, pos.x, pos.y, pos.z, hzList) * (0.8 + 0.2 * aliveFactor);
+        const enemyP = ep.p * ((seg.kind === 'boss_phase' || seg.kind === 'boss') ? 0.72 : 1);
+        const Ptot = (enemyP + P_haz * 2.2) * phaseScale;
+        U = 10 * (1 - Math.exp(-Ptot / saturation));
+        // Mechanic tags attached to a combat/wave beat add pulse texture (modifier hook, does not split the fight)
+        if (seg.beat?.mechanicTags?.length) {
+          const mp = mechanicProfileFor(seg.beat.mechanicTags[0], mapData, seg.beat.profileOverrides || {});
+          const per = Math.max(1.2, Number(mp.pulsePeriodSec) || 2.6);
+          const ph = ((t - seg.tStart) % per) / per;
+          const pw = Math.exp(-Math.pow((ph - 0.32) / (Number(mp.pulseWidth) || 0.45), 2));
+          U = Math.min(10, U + (Number(mp.peak) || 7) * 0.09 * pw);
+        }
+        nearbyNow = ep.nearby;
+        engaged = (stimItems.length > 0 || P_haz > 0.3) && (U > 0.02 || I > 3.0);
+      } else if (seg.kind === 'mechanic') {
+        // Standalone mechanic gameplay segment (QTE / barrage / parkour / pursuit / stealth / custom special)
+        const mt = seg.mechanicType || 'special';
+        const prof = { ...(profilesMap[mt] || DEFAULT_MECHANIC_PROFILES.special), ...(seg.profileOverrides || {}) };
+        const dur = Math.max(0.5, seg.tEnd - seg.tStart), lt = t - seg.tStart;
+        const ramp = Math.max(0.25, Number(prof.rampSec) || 1.2);
+        const smooth01 = x => { const c = Math.max(0, Math.min(1, x)); return c * c * (3 - 2 * c); };
+        const env = smooth01(Math.min(1, lt / ramp)) * smooth01(Math.min(1, (dur - lt) / Math.max(1.0, Math.min(3.5, dur * 0.2))));
+        const period = Math.max(1.2, Number(prof.pulsePeriodSec) || 2.6);
+        const ph = (((lt % period) + period) % period) / period;
+        const pw = Math.exp(-Math.pow((ph - 0.32) / (Number(prof.pulseWidth) || 0.45), 2));
+        const base = Number(prof.base) || 3.2, pk = Number(prof.peak) || 7.2;
+        // Lateral weave (dodging) so player physically crosses hazard telegraph circles along route
+        const pA = routeInfo.posAt(Math.max(0, sPos - 2)), pB = routeInfo.posAt(Math.min(routeInfo.L_m, sPos + 2));
+        let tx = pB.x - pA.x, tz = pB.z - pA.z; const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+        const weave = mt === 'qte' || mt === 'stealth' ? 0.3 : 1.15 * Math.sin(lt * 2.1);
+        const px = pos.x - tz * weave, pz = pos.z + tx * weave;
+        const pg = eng.groundCached(px, pz, pos.y);
+        pos = { ...pos, x: px, z: pz, y: pg.found && Math.abs(pg.y - pos.y) < 2 ? pg.y : pos.y };
+        const hzList = seg.beat?.hazards || [];
+        P_haz = hazardPressureAt(eng, pos.x, pos.y, pos.z, hzList) * (0.8 + 0.2 * env);
+        const pulseMix = mt === 'qte' ? (0.38 + 0.62 * pw) : (0.58 + 0.42 * pw);
+        const uWave = base + (pk - base) * env * pulseMix;
+        // Spatial hazard pressure is fused (weighted mean, never unbounded sum) so mechanic corridors don't blow past boss climax
+        const conf = Number(seg.confinement) || 1;
+        const uHazEmotion = 10 * (1 - Math.exp(-(P_haz * conf * 2.2) / saturation));
+        const hazW = Math.min(0.38, P_haz * 0.18);
+        U = Math.max(0, Math.min(10, (1 - hazW) * uWave + hazW * uHazEmotion * (0.45 + 0.55 * env)));
+        tuUse = Number(prof.tauUpSec) || tauUp;
+        thUse = Number(prof.tauHoldSec) || tauHold;
+        engaged = env >= 0.08;
+      }
+
+      if (seg.kind === 'cutscene') {
+        U = 4.6 + 1.8 * prog;
+        I += (U - I) * (1 - Math.exp(-dt / 2.6));
+        engaged = true;
+      } else if (seg.kind === 'resolution') {
+        outRelaxNow = true;
+        I += (0.4 - I) * (1 - Math.exp(-dt / (tauRelax * 0.8)));
+      } else if (engaged) {
+        if (U >= I) I += (U - I) * (1 - Math.exp(-dt / tuUse));
+        else I += (Math.max(U, 0.2) - I) * (1 - Math.exp(-dt / thUse));
+      } else {
+        I += (0.2 - I) * (1 - Math.exp(-dt / tauRelax));
+      }
+      I = Math.max(0, Math.min(10, I));
+
+      // Annotative 4-phase rhythm state (Booth-style) for hover/diagnostics
+      modeT += dt;
+      if (mode === 'build' && I >= peakThresh) { mode = 'sustain'; modeT = 0; }
+      else if (mode === 'sustain' && modeT >= sustainMinSec) { mode = 'fade'; modeT = 0; }
+      else if (mode === 'fade' && I < exitThresh) { mode = 'relax'; modeT = 0; }
+      else if (mode === 'relax' && ((engaged && I >= peakThresh * 0.85) || modeT >= 45)) { mode = 'build'; modeT = 0; }
+
+      samples.push({
+        s: Number(t.toFixed(2)), t: Number(t.toFixed(2)), p: Number(I.toFixed(3)),
+        n: nearbyNow.length, nearby: nearbyNow.slice(0, 6),
+        x: Number(pos.x.toFixed(2)), y: Number(pos.y.toFixed(2)), z: Number(pos.z.toFixed(2)),
+        room: eng.roomAt(pos.x, pos.z, pos.y)?.id || null, phase: mode, beatKind: seg.kind, label: seg.label,
+      });
+    }
+
+    if (!samples.length) {
+      const calmDur = Math.max(30, routeInfo.L_m / 3.5);
+      for (let t = 0; t <= calmDur + 1e-6; t += 0.5) {
+        const pos = routeInfo.posAt((routeInfo.L_m * t) / calmDur);
+        samples.push({ s: Number(t.toFixed(2)), t: Number(t.toFixed(2)), p: 0.6, n: 0, nearby: [], x: Number(pos.x.toFixed(2)), y: Number(pos.y.toFixed(2)), z: Number(pos.z.toFixed(2)), room: eng.roomAt(pos.x, pos.z, pos.y)?.id || null, phase: 'relax', beatKind: 'travel', label: '行进' });
+      }
+    }
+    const L = Math.max(totalT || 1, samples[samples.length - 1].s || 1);
+    let bestI = 0;
+    for (let i = 1; i < samples.length; i++) if (samples[i].p > samples[bestI].p) bestI = i;
+    const peak = { i: bestI, v: samples[bestI].p, s: samples[bestI].s, t: samples[bestI].t, room: samples[bestI].room, x: samples[bestI].x, z: samples[bestI].z, y: samples[bestI].y };
+    const concurrentPeak = samples.reduce((m, s) => Math.max(m, s.n), 0);
+    const restThreshold = Math.max(1.8, peak.v * 0.28);
+    const rest = [];
+    let start = null;
+    samples.forEach((sm, idx) => {
+      if (sm.p < restThreshold) { if (start === null) start = idx; }
+      else {
+        if (start !== null && sm.s - samples[start].s >= 4) rest.push([samples[start].s, samples[idx - 1].s]);
+        start = null;
+      }
+    });
+    if (start !== null && L - samples[start].s >= 4) rest.push([samples[start].s, L]);
+
+    // Beat summaries with real durations and simulated peak/mean intensity
+    const stages = plan.beats.map((b, idx) => {
+      const pool = samples.filter(s => s.s >= (b._tStart || 0) - 0.01 && s.s <= (b._tEnd || 0) + 0.01);
+      const maxP = pool.length ? pool.reduce((m, x) => Math.max(m, x.p), 0) : 0;
+      const meanP = pool.length ? pool.reduce((s, x) => s + x.p, 0) / pool.length : maxP;
+      const tStart = b._tStart || 0, tEnd = b._tEnd || tStart + 1;
+      const midSample = samples.reduce((acc, s) => Math.abs(s.s - (tStart + tEnd) / 2) < Math.abs(acc.s - (tStart + tEnd) / 2) ? s : acc, samples[0]);
+      return {
+        index: idx, id: b.id, label: b.label, kind: b.kind, tStart: Number(tStart.toFixed(2)), tEnd: Number(tEnd.toFixed(2)), durationSec: Number((tEnd - tStart).toFixed(2)),
+        s: Number(midSample.s.toFixed(2)), x: midSample.x, z: midSample.z, y: midSample.y, p: Number(maxP.toFixed(3)), meanP: Number(meanP.toFixed(3)),
+        activeCount: (b.enemyIds || []).length, waveCount: (b.candidateSpawn || []).length, hazardCount: (b.hazards || []).length + (b.subPhases ? b.subPhases.reduce((n, sp) => n + (sp.hazards?.length || 0), 0) : 0),
+        beatKind: b.kind, mechanicType: b.mechanicType || null, confinement: b.confinement ?? null, walkableWidthM: b.walkableWidthM ?? null,
+      };
     });
 
-    for (const st of ordered) {
-      // Enemies killed by the previous stage's objectives or this stage's kill-trigger are dead now
-      const prevStage = stages[stages.length - 1];
-      if (st.kind !== 'boss_phase') for (const id of prevStage.objectiveIds || []) alive.delete(id);
-      for (const id of st.killIds || []) alive.delete(id);
-      // Story nodes with kill_enemies between rules
-      const fresh = [];
-      for (const id of [...new Set([...st.candidateSpawn, ...st.moveIds])]) {
-        if (!enemyById.has(id)) continue;
-        if (!everSpawned.has(id)) { fresh.push(id); everSpawned.add(id); }
-        alive.add(id);
-      }
-      const activeIds = [...alive];
-      stages.push({
-        index: stages.length, id: st.id, label: st.label, kind: st.kind, triggerType: st.triggerType,
-        ruleId: st.ruleId, nodeId: st.nodeId, s: nearestRouteS(routePoints, st.pos[0], st.pos[1]),
-        position: [st.pos[0], st.pos[1], st.hintY], newlySpawnedIds: fresh, objectiveIds: st.objectiveIds,
-        enemyIds: activeIds, activeIds, activeCount: activeIds.length,
-        count: activeIds.filter(id => enemyById.get(id)?.branch !== 'optional').length,
-        hazards: st.hazards || [], hazardCount: (st.hazards || []).length,
-        waveCount: fresh.length, p: 0, meanP: 0, wavePressure: 0, hazardPressure: 0, basis: 'predicted',
-      });
+    // Stage / beat view on TIME axis: envelope of peak per beat + smooth midline on time
+    const envelope = [];
+    for (const st of stages) {
+      envelope.push({ s: st.tStart, p: st.meanP, label: st.label, stageIndex: st.index, n: st.activeCount });
+      envelope.push({ s: (st.tStart + st.tEnd) / 2, p: st.p, label: st.label, stageIndex: st.index, n: st.activeCount });
+      envelope.push({ s: st.tEnd, p: st.meanP, label: st.label, stageIndex: st.index, n: st.activeCount });
     }
-    return { stages, hiddenAtStart, initiallyActiveIds: allAliveInitially };
+    envelope.sort((a, b) => a.s - b.s);
+    let sPeak = stages[0] || { p: 0, label: '', tStart: 0, tEnd: 0, index: 0 };
+    for (const st of stages) if (st.p > sPeak.p) sPeak = st;
+
+    return {
+      L, routeLengthM: routeInfo.L_m, samples, peak, concurrentPeak, restThreshold, rest,
+      stages, stagePacing: {
+        mode: 'time_beats', L, bars: stages.map(st => ({ a: st.tStart, b: st.tEnd, p: st.p, meanP: st.meanP, label: st.label, kind: st.kind })),
+        samples: envelope, peak: { i: stages.indexOf(sPeak), v: sPeak.p, s: (sPeak.tStart + sPeak.tEnd) / 2, label: sPeak.label, stageIndex: sPeak.index },
+        restThreshold, rest, waveCount: stages.filter(s => s.waveCount > 0).length,
+      },
+    };
+  }
+
+  function resolvedEnemyItem(eng, e) {
+    const hint = Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId);
+    const g = eng.groundCached(e.center[0], e.center[1], hint);
+    return { enemy: e, weight: eng.weights[e.enemyType] ?? eng.weights[e.archetype] ?? weightOf(e, {}), x: e.center[0], y: Number.isFinite(e.elevation) ? e.elevation : g.y, z: e.center[1], layer: g.layer };
+  }
+
+  // Diagnostics adapted from MIT-licensed `fun-curve` (bunhine0452, https://github.com/bunhine0452/ai-game-designer)
+  function diagnoseInterestCurve(curveSamples, beatsMeta, durationSec, cfgIn = {}) {
+    const cfg = {
+      hookWindow: 0.10, hookMin: 6.0, flatTolerance: 1.0, flatMin: 0.12, peakMin: 6.2,
+      reliefWindow: 0.14, reliefDrop: 2.0, climaxMin: 0.65, high: 8.0, low: 3.0,
+      highShare: 0.35, lowShare: 0.45, sustainMax: 0.18, curiosityGap: 0.30,
+      ...(cfgIn || {}),
+    };
+    const T = Math.max(1, durationSec);
+    const N = 400, curve = [];
+    for (let k = 0; k <= N; k++) {
+      const t = (T * k) / N;
+      let j = 0;
+      while (j < curveSamples.length - 2 && curveSamples[j + 1].s < t) j++;
+      const a = curveSamples[j] || curveSamples[0], b = curveSamples[Math.min(curveSamples.length - 1, j + 1)] || a;
+      const f = Math.max(0, Math.min(1, (t - a.s) / Math.max(1e-6, b.s - a.s)));
+      curve.push([t, a.p + (b.p - a.p) * f]);
+    }
+    const diag = [];
+    const add = (code, severity, message, suggestion, tStart = null, tEnd = null) => diag.push({ code, severity, message, suggestion, tStart, tEnd });
+
+    const hookEnd = T * cfg.hookWindow;
+    const hookPeak = curve.filter(([t]) => t <= hookEnd).reduce((m, [, v]) => Math.max(m, v), 0);
+    if (hookPeak < cfg.hookMin) add('MISSING_HOOK', 'high', `开场 ${Math.round(cfg.hookWindow * 100)}% 内缺少足够强的钩子峰值（最高 ${hookPeak.toFixed(1)}/10，参考 ≥${cfg.hookMin}）`, '在前 10–20 秒安排一个能体现核心幻想的小高潮或遭遇，再回落教学。', 0, hookEnd);
+
+    let i = 0;
+    while (i < curve.length) {
+      let lo = curve[i][1], hi = curve[i][1], j = i;
+      while (j + 1 < curve.length && Math.max(hi, curve[j + 1][1]) - Math.min(lo, curve[j + 1][1]) <= cfg.flatTolerance) {
+        lo = Math.min(lo, curve[j + 1][1]); hi = Math.max(hi, curve[j + 1][1]); j++;
+      }
+      const len = curve[j][0] - curve[i][0];
+      if (len >= T * cfg.flatMin) {
+        const meanV = curve.slice(i, j + 1).reduce((s, c) => s + c[1], 0) / (j - i + 1);
+        const lowFlat = meanV < 4, highFlat = meanV >= 7;
+        add('FLAT_ZONE', lowFlat ? 'high' : 'medium', `${fmtClock(curve[i][0])}–${fmtClock(curve[j][0])} 出现长时间平段（均值 ${meanV.toFixed(1)}/10，持续 ${Math.round(len)}s）：${lowFlat ? '长时间低平，易无聊走神' : highFlat ? '持续高位平台，易麻木疲劳' : '情绪强度停滞缺少变化'}`, '插入变化节拍（新机制组合、地形/视野转折、奖励或明确蓄势目标）。', curve[i][0], curve[j][0]);
+        i = j + 1;
+      } else i++;
+    }
+
+    // Peaks detection on curve with non-max suppression (plateaus count as one peak)
+    const localMaxima = [];
+    for (let k = 1; k < curve.length - 1; k++) {
+      if (curve[k][1] >= cfg.peakMin && curve[k][1] >= curve[k - 1][1] && curve[k][1] >= curve[k + 1][1] && (curve[k][1] > curve[k - 1][1] || curve[k][1] > curve[k + 1][1])) localMaxima.push(curve[k]);
+    }
+    const minSep = Math.max(10, T * 0.035);
+    const peaks = [];
+    for (const cand of localMaxima.slice().sort((a, b) => b[1] - a[1] || a[0] - b[0])) {
+      if (!peaks.some(p => Math.abs(p[0] - cand[0]) < minSep)) peaks.push(cand);
+    }
+    peaks.sort((a, b) => a[0] - b[0]);
+    let climaxIdx = 0;
+    for (let k = 1; k < curve.length; k++) if (curve[k][1] > curve[climaxIdx][1]) climaxIdx = k;
+    const climaxPos = curve[climaxIdx][0] / T;
+    for (const [t, v] of peaks) {
+      // Skip the climax itself (its release is the resolution/denouement, not a mid-level valley)
+      if (Math.abs(t - curve[climaxIdx][0]) < minSep * 0.5 || v >= curve[climaxIdx][1] - 0.25 || t + T * cfg.reliefWindow > T) continue;
+      const after = curve.filter(([tt]) => tt >= t + 5 && tt <= t + T * cfg.reliefWindow).map(([, vv]) => vv);
+      if (after.length && Math.min(...after) > v - cfg.reliefDrop) {
+        add('NO_RELIEF', 'medium', `${fmtClock(t)} 的峰值（${v.toFixed(1)}/10）之后缺少明显回落释放`, '峰值后安排一段清空安全区、拾取补给或机关喘息，让下一次升高更突出。', t, t + T * cfg.reliefWindow);
+      }
+    }
+    if (climaxPos < cfg.climaxMin) {
+      add('EARLY_CLIMAX', 'medium', `全关最高强度点出现在 ${Math.round(climaxPos * 100)}% 处（偏早，后段缺少更高点）`, '检查末段 Boss 机制是否有真正升级；若后段遭遇强度持平或降低，会造成高潮提前。', curve[climaxIdx][0], curve[climaxIdx][0]);
+    } else if (T - curve[climaxIdx][0] > 0.22 * T) {
+      add('LONG_TAIL', 'low', `最高点之后还有约 ${Math.round(((T - curve[climaxIdx][0]) / T) * 100)}% 的尾段时间`, '缩短高潮后的收尾拖沓段落，或在尾部安排一段短促逃生/撤离高潮。', curve[climaxIdx][0], T);
+    }
+
+    if (peaks.length >= 3) {
+      const xs = peaks.map(p => p[0]), ys = peaks.map(p => p[1]);
+      const mx = xs.reduce((a, b) => a + b, 0) / xs.length, my = ys.reduce((a, b) => a + b, 0) / ys.length;
+      const den = xs.reduce((s, x) => s + (x - mx) * (x - mx), 0);
+      const slope = den > 0 ? xs.reduce((s, x, k) => s + (x - mx) * (ys[k] - my), 0) / den : 0;
+      if (slope * T <= -0.3) add('NO_ESCALATION', 'medium', '中段各波峰值没有随进程递增（峰值趋势线下降或持平）', '逐步升级遭遇构成（组合兵种、地形压力、机制叠加），而不是只换位置不换强度。');
+    }
+
+    // High/low share & sustained high
+    const vals = curve.map(c => c[1]);
+    const highShare = vals.filter(v => v >= cfg.high).length / vals.length;
+    const lowShare = vals.filter(v => v <= cfg.low).length / vals.length;
+    if (highShare > cfg.highShare) add('FATIGUE_RISK', 'medium', `高强度（≥${cfg.high}/10）时间占比达 ${Math.round(highShare * 100)}%，容易疲劳麻木`, '把持续高压拆成两峰，中间留出明确回落。');
+    if (lowShare > cfg.lowShare) add('DOWNTIME_RISK', 'medium', `低强度（≤${cfg.low}/10）时间占比达 ${Math.round(lowShare * 100)}%，容易冷场`, '缩短空走/重复路段，或在移动段加入环境叙事与悬念引导。');
+    let run = 0;
+    for (const v of vals) { run = v >= cfg.high ? run + 1 : 0; if (run * (T / N) > T * cfg.sustainMax) { add('SUSTAINED_PEAK', 'medium', `连续高强度平台持续过长（>${Math.round(T * cfg.sustainMax)}s），缺少起伏对比`); break; } }
+
+    const fresh = (beatsMeta || []).filter(b => b.new).map(b => b.time).sort((a, b) => a - b);
+    if (fresh.length >= 2) {
+      const endLimit = curve[climaxIdx][0];
+      let prev = 0, worst = 0;
+      for (const ft of [...fresh.filter(t => t < endLimit), endLimit]) {
+        if (ft - prev > worst) worst = ft - prev;
+        prev = ft;
+      }
+      if (worst > T * cfg.curiosityGap) add('CURIOSITY_GAP', 'medium', `高潮前有长达 ${Math.round(worst)}s（${Math.round((worst / T) * 100)}% 流程）没有新机制、新敌人组合或剧情信息出现`, '在重复战斗之间插入新敌人兵种、地形规则变化或剧情线索（趣味来自不断解决新悬念）。');
+    }
+
+    const penalty = { high: 15, medium: 8, low: 3 };
+    const score = Math.max(0, Math.min(100, 100 - diag.reduce((s, d) => s + (penalty[d.severity] || 0), 0)));
+    return { score, diagnostics: diag.slice(0, 12), diagnosticTotal: diag.length };
+  }
+
+  function fmtClock(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  // Measured emotional intensity integrated from real playtest telemetry samples.
+  function computeMeasuredTrace(rawSamples, opts = {}) {
+    if (!Array.isArray(rawSamples) || rawSamples.length < 2) return null;
+    const pts = rawSamples.filter(s => s && Number.isFinite(s.t)).slice().sort((a, b) => a.t - b.t);
+    if (pts.length < 2 || pts[pts.length - 1].t - pts[0].t < 1) return null;
+    const dmgGain = Number(opts.damageGain) || 0.075, killGain = Number(opts.killGain) || 0.3;
+    const tauRelax = Number(opts.tauRelaxSec) || 8.5;
+    let I = Number(pts[0].initI) || 1.0;
+    const out = [{ s: 0, t: 0, p: Number(I.toFixed(3)), n: Number(pts[0].eng) || 0 }];
+    let peak = out[0], sum = 0;
+    for (let k = 1; k < pts.length; k++) {
+      const dt = Math.max(0.01, Math.min(2, pts[k].t - pts[k - 1].t));
+      const t = pts[k].t - pts[0].t, dmg = Number(pts[k].dmg) || 0, kill = Number(pts[k].kill) || 0, eng = Number(pts[k].eng) || 0, cs = Number(pts[k].cs) || 0;
+      const jmp = Number(pts[k].jmp) || 0, ddg = Number(pts[k].ddg) || 0;
+      I += dmg * dmgGain + kill * killGain + jmp * 0.45 + ddg * 0.35; // event spikes: damage, kills, jumps & dodge rolls
+      if (cs > 0) I += (3.8 - I) * (1 - Math.exp(-dt / 4));
+      else if (eng > 0) I += (Math.min(9.0, 5.0 + eng * 0.65) - I) * (1 - Math.exp(-dt / 6)) * 0.5; // sustained fight builds without runaway
+      else I *= Math.exp(-dt / tauRelax); // decay once disengaged
+      I = Math.max(0, Math.min(10, I));
+      const sample = { s: Number(t.toFixed(2)), t: Number(t.toFixed(2)), p: Number(I.toFixed(3)), n: eng };
+      out.push(sample); sum += sample.p;
+      if (sample.p > peak.p) peak = sample;
+    }
+    return { basis: 'measured', scale: '0-10', durationSec: out[out.length - 1].s, samples: out, peak: { i: 0, v: peak.p, s: peak.s, t: peak.t }, meanP: Number((sum / out.length).toFixed(3)) };
   }
 
   const compute = (options = {}) => {
     const mapData = asMapData(options);
-    const routes = mapData.routes || [], enemies = mapData.enemies || [];
-    const main = routes.find(route => route.kind === 'main') || routes[0];
-    const exit = routes.find(route => route.kind === 'exit');
-    if (!main || !Array.isArray(main.points) || !main.points.length) return null;
-    const lambda = Number.isFinite(options.lambda) && options.lambda > 0 ? options.lambda : (mapData.meta?.pacing?.lambda || 5.5);
-    const aggro = Number.isFinite(options.aggro) && options.aggro > 0 ? options.aggro : (mapData.meta?.pacing?.aggro || 8);
-    const step = Number.isFinite(options.step) && options.step > 0 ? options.step : (mapData.meta?.pacing?.step || 1);
-    const wallOcclusion = options.wallOcclusion === true;
-    const elevation = new Map((mapData.floors || []).map(f => [f.id, f.elevation]));
-    const route = main.points.concat(exit ? exit.points.slice(1) : []);
-    const eng = createEngine(mapData, {
-      lambda, aggro, weights: options.weights || mapData.meta?.pacing?.weights || {},
-      wallAttenuation: options.wallAttenuation, skipRoom: options.skipRoom, overrides: options.overrides,
-    });
+    const main = (mapData.routes || []).find(r => r.kind === 'main') || (mapData.routes || [])[0];
+    if (!main || !Array.isArray(main.points) || main.points.length < 2) return null;
+    const wallOcclusion = options.wallOcclusion !== false && options.wallOcclusion !== undefined ? Boolean(options.wallOcclusion) : true;
+    const eng = createEngine(mapData, { lambda: options.lambda, wallAttenuation: options.wallAttenuation, weights: options.weights, overrides: options.overrides });
+    const routeInfo = buildRouteProfile(mapData, eng);
+    if (!routeInfo.pts.length) return null;
+    const plan = planBeats(mapData, eng, routeInfo);
+    const sim = simulatePredicted(mapData, eng, plan, routeInfo, wallOcclusion, options);
 
-    const routePoints = [
-      ...main.points.map(p => [p[0], p[1], Number.isFinite(p[2]) ? p[2] : elevation.get(main.floorId)]),
-      ...(exit ? exit.points.slice(1).map(p => [p[0], p[1], Number.isFinite(p[2]) ? p[2] : elevation.get(exit.floorId)]) : []),
-    ];
-    // Ground continuity for 2D route points: carry prior ground Y so routes on bridges stay on deck.
-    if (eng.hasTerrain && (main.points || []).some(p => !Number.isFinite(p[2]))) {
-      let prevY = routePoints[0]?.[2] ?? eng.elevOf(main.floorId);
-      for (let i = 0; i < routePoints.length; i++) {
-        const src = i < main.points.length ? main.points[i] : exit?.points?.[i - main.points.length + 1];
-        if (src && Number.isFinite(src[2])) { prevY = src[2]; routePoints[i][2] = src[2]; continue; }
-        const g = eng.groundCached(routePoints[i][0], routePoints[i][1], prevY);
-        routePoints[i][2] = g.y; prevY = g.y;
-      }
-    }
-    const stageModel = computeStageModel(mapData, eng, routePoints, null);
-    const allInitial = eng.enemies.filter(e => !stageModel.hiddenAtStart(e) && e.branch !== 'optional');
-    const resolvedOf = e => {
-      const g = eng.groundCached(e.center[0], e.center[1], Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId));
-      return { enemy: e, weight: eng.weights[e.enemyType] ?? eng.weights[e.archetype] ?? weightOf(e, {}), x: e.center[0], y: g.y, z: e.center[1], layer: g.layer };
-    };
-    const prebuiltSubset = allInitial.map(resolvedOf);
-
-    const samples = resample(routePoints, step).map(([s, x, z, yHint]) => {
-      const g = eng.groundCached(x, z, Number.isFinite(yHint) ? yHint : eng.elevOf(main.floorId));
-      const res = eng.pressureAt(x, z, g.y, g.layer, prebuiltSubset, wallOcclusion);
-      const roomObj = eng.roomAt(x, z, g.y);
-      return { s, x, z, y: g.y, p: res.p, n: res.nearby.length, nearby: res.nearby, room: roomObj?.id || null, surfaceId: g.surfaceId || null, layer: g.layer };
-    });
-    if (!samples.length) return null;
-    const L = samples[samples.length - 1].s;
-    let best = 0;
-    for (let i = 1; i < samples.length; i++) if (samples[i].p > samples[best].p) best = i;
-    const peak = { i: best, v: samples[best].p, s: samples[best].s, room: samples[best].room, x: samples[best].x, z: samples[best].z, y: samples[best].y };
-    const concurrentPeak = samples.reduce((value, sample) => Math.max(value, sample.n), 0);
-    const { restThreshold, rest } = restSpans(samples, L);
-    const bands = [];
-    let current = null;
-    samples.forEach(sample => {
-      const bandKey = sample.room || (sample.surfaceId && sample.room === null && eng.rooms.length === 0 ? sample.surfaceId : null);
-      if (bandKey) {
-        if (current && current.key === bandKey) current.b = sample.s;
-        else { current = { key: bandKey, room: sample.room, surfaceId: sample.room ? null : sample.surfaceId, a: sample.s, b: sample.s }; bands.push(current); }
-      } else current = null;
-    });
-
+    // Initial main curve compatibility fields (all on time axis: s = seconds)
     const mainAll = eng.enemies.filter(e => e.branch !== 'optional');
-    const initialMainEnemies = allInitial;
-    const distances = initialMainEnemies.map(enemy => {
-      let minimum = 1e9;
-      for (let i = 0; i < route.length - 1; i++) minimum = Math.min(minimum, segDist(enemy.center, route[i], route[i + 1]));
-      return minimum;
-    });
-    const sorted = distances.slice().sort((a, b) => a - b);
+    const initMain = eng.enemies.filter(e => !plan.hiddenAtStart(e) && e.branch !== 'optional');
+    const distances = initMain.map(e => {
+      let m = 1e9;
+      for (let i = 0; i < routeInfo.routePlan.length - 1; i++) m = Math.min(m, segDist(e.center, routeInfo.routePlan[i], routeInfo.routePlan[i + 1]));
+      return m;
+    }).sort((a, b) => a - b);
 
-    // Stage intensity = peak encounter-zone pressure along route around stage position,
-    // combining alive enemy threat (same engine as spatial curve) + scripted damage_area hazards.
-    const allEnemyResolved = id => {
-      const e = eng.enemies.find(x => x.id === id);
-      return e ? resolvedOf(e) : null;
-    };
-    const hazardPressureAt = (x, y, z, hazards) => {
-      const vals = [];
-      for (const h of hazards || []) {
-        const hy = Number.isFinite(h.y) ? h.y : (eng.groundCached(h.x, h.z, y)?.y ?? y);
-        const dy = y - hy, dyAbs = Math.abs(dy);
-        const d3 = Math.hypot(x - h.x, z - h.z, dy);
-        const rad = Math.max(1.2, h.radius || 3);
-        const hw = Math.min(4.5, Math.max(0.35, (h.damage || 20) / 25)) * Math.min(1.8, Math.max(0.6, rad / 3));
-        const vFactor = Math.exp(-Math.max(0, dyAbs - 1.0) / eng.verticalLambda);
-        if (vFactor < 0.01) continue;
-        const v = hw * Math.exp(-d3 / Math.max(1.5, rad)) * vFactor;
-        if (v > 0.01) vals.push(v);
-      }
-      if (!vals.length) return 0;
-      vals.sort((a, b) => b - a);
-      // Avoidable telegraphs do not stack 100% simultaneously: top + partial secondary overlaps
-      return (vals[0] || 0) + 0.35 * (vals[1] || 0) + 0.12 * (vals[2] || 0);
-    };
+    const profilesC = resolveMechanicProfiles(mapData);
+    const kindColors = { combat: '#b58a3c', wave: '#c16d3a', hazard: '#d99b2b', boss: '#a34f40', boss_phase: '#8a3f68', cutscene: '#6f6fb0', resolution: '#5e8c6a', ...Object.fromEntries(Object.entries(profilesC).map(([k, v]) => ['mech:' + k, v.color])) };
+    const bands = [];
+    for (const st of sim.stages) {
+      const col = st.mechanicType ? (profilesC[st.mechanicType]?.color || '#6a55b8') : (kindColors[st.kind] || '#b58a3c');
+      bands.push({ a: st.tStart, b: st.tEnd, label: st.label, kind: st.kind, mechanicType: st.mechanicType || null, color: col });
+    }
 
-    const stages = stageModel.stages;
-    for (const st of stages) {
-      if (st.kind === 'opening') {
-        st.p = Number(peak.v.toFixed(4)); st.meanP = st.p; st.wavePressure = st.p; st.hazardPressure = 0; st.hazardCount = 0;
-        st.s = peak.s; st.position = [peak.x, peak.z, peak.y];
-      } else {
-        const anchorSample = samples.reduce((acc, s) => Math.abs(s.s - st.s) < Math.abs(acc.s - st.s) ? s : acc, samples[0]);
-        let zone = samples.filter(smp => Math.abs(smp.s - anchorSample.s) <= 12);
-        if (zone.length < 5) zone = samples.slice().sort((a, b) => Math.abs(a.s - anchorSample.s) - Math.abs(b.s - anchorSample.s)).slice(0, Math.min(5, samples.length));
-        const activeSet = st.activeIds.map(allEnemyResolved).filter(Boolean);
-        const waveSet = st.newlySpawnedIds.map(allEnemyResolved).filter(Boolean);
-        let maxTotal = -1, maxEnemy = 0, maxHaz = 0, sumTotal = 0, maxWave = 0;
-        for (const zs of zone) {
-          const ep = eng.pressureAt(zs.x, zs.z, zs.y, zs.layer, activeSet, wallOcclusion).p;
-          const hz = hazardPressureAt(zs.x, zs.y, zs.z, st.hazards);
-          const tot = ep + hz;
-          sumTotal += tot;
-          maxWave = Math.max(maxWave, eng.pressureAt(zs.x, zs.z, zs.y, zs.layer, waveSet, wallOcclusion).p);
-          if (tot > maxTotal) { maxTotal = tot; maxEnemy = ep; maxHaz = hz; }
+    // Novelty markers from actual enemy archetypes / kinds entering for the first time & boss sub-phases
+    const seenArch = new Set(), seenKinds = new Set();
+    const beatMeta = [];
+    for (const st of sim.stages) {
+      const b = plan.beats.find(x => x.id === st.id);
+      let isNew = false;
+      if (b) {
+        for (const id of b.enemyIds || []) {
+          const e = eng.enemies.find(x => x.id === id);
+          const key = e ? (e.archetype || e.enemyType || e.tier || 'normal') : 'x';
+          if (e && !seenArch.has(key)) { seenArch.add(key); isNew = true; }
         }
-        st.p = Number(maxTotal.toFixed(4));
-        st.meanP = Number((sumTotal / Math.max(1, zone.length)).toFixed(4));
-        st.wavePressure = Number(maxWave.toFixed(4));
-        st.hazardPressure = Number(maxHaz.toFixed(4));
+        if (b.kind === 'boss' && !seenKinds.has('boss')) { seenKinds.add('boss'); isNew = true; }
+        if (b.kind === 'hazard' && !seenKinds.has('hazard')) { seenKinds.add('hazard'); isNew = true; }
+        for (const mt of [...(b.mechanicTags || []), ...(b.mechanicType ? [b.mechanicType] : [])]) {
+          const mKey = 'mech:' + mt;
+          if (!seenKinds.has(mKey)) {
+            seenKinds.add(mKey);
+            if ((profilesC[mt]?.novelty !== false)) isNew = true;
+          }
+        }
+      }
+      beatMeta.push({ time: st.tStart, intensity: st.p, type: st.kind, label: st.label, new: isNew });
+      if (b?.subPhases && b.subPhases.length > 1) {
+        const phaseSegs = (plan.timeline || []).filter(sg => sg.beatId === b.id && sg.kind === 'boss_phase');
+        for (const sg of phaseSegs.slice(1)) {
+          if (!beatMeta.some(x => Math.abs(x.time - sg.tStart) < 2)) beatMeta.push({ time: sg.tStart, intensity: st.p, type: 'phase', label: sg.label, new: true });
+        }
       }
     }
-    const stageSamples = stages.map(st => {
-      const ns = samples.reduce((acc, s) => Math.abs(s.s - (st.s || 0)) < Math.abs(acc.s - (st.s || 0)) ? s : acc, samples[0]);
-      return { s: st.index, x: ns.x, z: ns.z, y: ns.y, p: st.p, n: st.activeCount, stageIndex: st.index, label: st.label, kind: st.kind, waveCount: st.waveCount, routeS: st.s };
-    });
-    let sPeakI = 0;
-    for (let i = 1; i < stageSamples.length; i++) if (stageSamples[i].p > stageSamples[sPeakI].p) sPeakI = i;
-    const stageRestInfo = restSpans(stageSamples, Math.max(1, stages.length - 1));
-    const stagePacing = {
-      mode: 'predicted_stages', basis: 'predicted',
-      L: Math.max(1, stages.length - 1), samples: stageSamples,
-      peak: { i: sPeakI, v: stageSamples[sPeakI]?.p || 0, s: sPeakI, label: stages[sPeakI]?.label || '', stageIndex: sPeakI },
-      restThreshold: stageRestInfo.restThreshold, rest: stageRestInfo.rest,
-      concurrentPeak: stages.reduce((m, s) => Math.max(m, s.count), 0),
-      waveCount: stages.reduce((n, s) => n + (s.waveCount > 0 ? 1 : 0), 0),
-    };
+
+    const diag = diagnoseInterestCurve(sim.samples, beatMeta, sim.L, mapData.meta?.pacing?.diagnostics || options.diagnostics);
+    let measured = null;
+    if (options.playtestTrace) {
+      const arr = Array.isArray(options.playtestTrace) ? options.playtestTrace : options.playtestTrace.samples;
+      measured = computeMeasuredTrace(arr, options.measuredOpts);
+    }
 
     return {
-      L, samples, peak, concurrentPeak, restThreshold, rest, bands,
-      route: routePoints.map(p => [p[0], p[1], p[2]]),
-      wallOcclusion: Boolean(wallOcclusion),
-      median: sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0,
-      offPath: distances.filter(value => value > offPathOr(options)).length,
-      mainCount: initialMainEnemies.length,
-      optionalCount: eng.enemies.filter(e => !stageModel.hiddenAtStart(e) && e.branch === 'optional').length,
-      totalMainCount: mainAll.length,
-      waveEnemyCount: eng.enemies.filter(e => stageModel.hiddenAtStart(e)).length,
-      basis: 'predicted',
-      stages, stagePacing,
+      L: Number(sim.L.toFixed(2)), routeLengthM: Number(sim.routeLengthM.toFixed(1)), durationSec: Number(sim.L.toFixed(2)),
+      scale: '0-10', basis: 'predicted', samples: sim.samples, peak: sim.peak, concurrentPeak: sim.concurrentPeak,
+      restThreshold: sim.restThreshold, rest: sim.rest, bands, route: routeInfo.routePlan,
+      wallOcclusion: Boolean(wallOcclusion), median: distances.length ? Number(distances[Math.floor(distances.length / 2)].toFixed(1)) : 0,
+      offPath: distances.filter(d => d > 7).length,
+      mainCount: initMain.length, optionalCount: eng.enemies.filter(e => !plan.hiddenAtStart(e) && e.branch === 'optional').length,
+      totalMainCount: mainAll.length, waveEnemyCount: eng.enemies.filter(e => plan.hiddenAtStart(e)).length,
+      stages: sim.stages, stagePacing: sim.stagePacing,
+      referenceCurve: REFERENCE_SHAPE.map(([f, v]) => ({ s: Number((f * sim.L).toFixed(2)), p: Number((v * 10).toFixed(2)) })),
+      mechanicSegments: sim.stages.filter(st => st.mechanicType || st.kind === 'mechanic').map(st => ({ label: st.label, mechanicType: st.mechanicType || st.kind, tStart: st.tStart, tEnd: st.tEnd, durationSec: st.durationSec, p: st.p, meanP: st.meanP, confinement: st.confinement, walkableWidthM: st.walkableWidthM })),
+      diagnostics: diag.diagnostics, healthScore: diag.score, diagnosticTotal: diag.diagnosticTotal,
+      measured,
     };
   };
-  function offPathOr(options) { return Number.isFinite(options.offPath) ? options.offPath : 7; }
 
-  // Unified pressure heatmap over actual walkable rooms + walkable terrain surfaces.
+  // Multi-source Dijkstra Influence Map on walkable grid per layer (blocked by walls & chasms).
+  class SimpleHeap {
+    constructor() { this.a = []; }
+    get size() { return this.a.length; }
+    push(item) {
+      const a = this.a; a.push(item);
+      let i = a.length - 1;
+      while (i > 0) { const p = (i - 1) >> 1; if (a[p][0] <= a[i][0]) break; const t = a[p]; a[p] = a[i]; a[i] = t; i = p; }
+    }
+    pop() {
+      const a = this.a; if (!a.length) return null;
+      const top = a[0], last = a.pop();
+      if (a.length) {
+        a[0] = last;
+        let i = 0;
+        while (true) {
+          const l = i * 2 + 1, r = l + 1; let m = i;
+          if (l < a.length && a[l][0] < a[m][0]) m = l;
+          if (r < a.length && a[r][0] < a[m][0]) m = r;
+          if (m === i) break;
+          const t = a[m]; a[m] = a[i]; a[i] = t; i = m;
+        }
+      }
+      return top;
+    }
+  }
+
   function computeHeat(mapData, opts = {}) {
     mapData = mapData || {};
-    const eng = createEngine(mapData, { lambda: opts.lambda, aggro: opts.aggro, weights: opts.weights, wallOcclusion: opts.wallOcclusion, overrides: opts.overrides });
+    const eng = createEngine(mapData, { lambda: opts.lambda, weights: opts.weights, overrides: opts.overrides });
     const floorId = opts.floorId || 'all';
     const parsedFloors = floorId === 'all' ? null : String(floorId).split(/[,\s]+/).filter(Boolean);
-    const onFloor = e => !parsedFloors || parsedFloors.includes(e.floorId);
     const wallOcclusion = opts.wallOcclusion !== false;
+    const surfaceFilter = Array.isArray(opts.surfaceIds) && opts.surfaceIds.length ? new Set(opts.surfaceIds) : null;
 
-    const model = computeStageModel(mapData, eng, (mapData.routes || []).find(r => r.kind === 'main')?.points || [], null);
-    let pool = eng.enemies.filter(e => !model.hiddenAtStart(e) && onFloor(e));
-    if (opts.stageIndex !== null && opts.stageIndex !== undefined && model.stages[opts.stageIndex]) {
-      const ids = new Set(model.stages[opts.stageIndex].activeIds);
-      pool = pool.filter(e => ids.has(e.id) || (model.stages[opts.stageIndex].newlySpawnedIds || []).includes(e.id));
+    let pool = eng.enemies.slice();
+    if (!opts.includeHidden) {
+      const G = eng.G;
+      const rules = G?.collectTriggerRules ? G.collectTriggerRules(mapData) : [...(mapData.events || []), ...(mapData.links || [])];
+      const sp = new Set();
+      for (const r of rules) for (const a of r.actions || []) if (a.type === 'spawn_npc' && a.targetId) sp.add(a.targetId);
+      pool = pool.filter(e => !e.initialHidden && !sp.has(e.id));
     }
+    if (parsedFloors) pool = pool.filter(e => !e.floorId || parsedFloors.includes(e.floorId));
     if (opts.includeOptional === false) pool = pool.filter(e => e.branch !== 'optional');
-    if (!pool.length) return null;
 
-    const subset = pool.map(e => {
-      const g = eng.groundCached(e.center[0], e.center[1], Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId));
-      return { enemy: e, weight: eng.weights[e.enemyType] ?? eng.weights[e.archetype] ?? weightOf(e, {}), x: e.center[0], y: g.y, z: e.center[1], layer: g.layer };
-    });
-
-    const rooms = eng.rooms.filter(r => Array.isArray(r.points) && r.points.length >= 3 && (!parsedFloors || parsedFloors.includes(r.floorId)));
+    const rooms = (mapData.rooms || []).filter(r => Array.isArray(r.points) && r.points.length >= 3 && (!parsedFloors || parsedFloors.includes(r.floorId)) && !surfaceFilter);
     const terrainSurfs = (mapData.terrain?.surfaces || []).filter(s => {
-      if (!parsedFloors) return s.walkable !== false && s.kind !== 'riverbed';
-      if (s.floorId) return parsedFloors.includes(s.floorId);
-      // Surfaces without explicit floorId match if they have geometry near the selected floor elevations
-      const fElev = parsedFloors.map(id => eng.elevOf(id));
-      const ys = s.mesh?.vertices ? s.mesh.vertices.map(v => v[1]) : (s.points || []).map(p => p[2]).filter(Number.isFinite);
-      if (!ys.length) return true;
-      return ys.some(y => fElev.some(fe => Math.abs(y - fe) <= 8));
+      if (s.walkable === false || s.kind === 'riverbed') return false;
+      if (surfaceFilter) return surfaceFilter.has(s.id);
+      if (parsedFloors && s.floorId) return parsedFloors.includes(s.floorId);
+      return true;
     });
-    const filterSurfaces = Array.isArray(opts.surfaceIds) && opts.surfaceIds.length ? new Set(opts.surfaceIds) : null;
-    const boundSurfaces = filterSurfaces ? (mapData.terrain?.surfaces || []).filter(s => filterSurfaces.has(s.id)) : terrainSurfs;
-    if (!rooms.length && !boundSurfaces.length) return null;
+    if (!rooms.length && !terrainSurfs.length) return null;
 
     const xs = [], zs = [];
-    for (const r of filterSurfaces ? [] : rooms) for (const p of r.points) { xs.push(p[0]); zs.push(p[1]); }
-    for (const s of boundSurfaces) {
+    for (const r of rooms) for (const p of r.points) { xs.push(p[0]); zs.push(p[1]); }
+    for (const s of terrainSurfs) {
       if (Array.isArray(s.points)) for (const p of s.points) { xs.push(p[0]); zs.push(p[1]); }
       else if (s.mesh?.vertices) for (const v of s.mesh.vertices) { xs.push(v[0]); zs.push(v[2]); }
     }
     const minX0 = Math.min(...xs) - 1, maxX0 = Math.max(...xs) + 1, minZ0 = Math.min(...zs) - 1, maxZ0 = Math.max(...zs) + 1;
-    const cell = opts.cell || Math.max(0.45, Math.max(maxX0 - minX0, maxZ0 - minZ0) / 170);
-    const nx = Math.min(260, Math.max(2, Math.ceil((maxX0 - minX0) / cell)));
-    const nz = Math.min(260, Math.max(2, Math.ceil((maxZ0 - minZ0) / cell)));
-    const values = new Float32Array(nx * nz).fill(-1);
-    let max = 0;
+    const cell = opts.cell || Math.max(0.6, Math.min(2.5, Math.max(maxX0 - minX0, maxZ0 - minZ0) / 150));
+    const nx = Math.min(220, Math.max(2, Math.ceil((maxX0 - minX0) / cell)));
+    const nz = Math.min(220, Math.max(2, Math.ceil((maxZ0 - minZ0) / cell)));
+    const N = nx * nz;
 
-    const surfaceById = new Map((mapData.terrain?.surfaces || []).map(s => [s.id, s]));
-    const surfaceFilter = Array.isArray(opts.surfaceIds) && opts.surfaceIds.length ? new Set(opts.surfaceIds) : null;
+    const layerOf = new Int16Array(N).fill(-1), yOf = new Float32Array(N);
+    const surfById = new Map((mapData.terrain?.surfaces || []).map(s => [s.id, s]));
+    const layerInfo = []; // [{ key, layer, surfaceId }]
+    const layerIdFor = (key, layer, surfaceId) => {
+      let i = layerInfo.findIndex(x => x.key === key);
+      if (i < 0) { i = layerInfo.length; layerInfo.push({ key, layer, surfaceId }); }
+      return i;
+    };
     for (let j = 0; j < nz; j++) {
       const z = maxZ0 - (j + 0.5) * cell;
       for (let i = 0; i < nx; i++) {
-        const x = minX0 + (i + 0.5) * cell;
-        const cands = [];
-        for (const r of surfaceFilter ? [] : rooms) {
-          if (inPoly([x, z], r.points)) {
-            const ry = eng.elevOf(r.floorId);
-            cands.push({ y: ry, layer: `floor:${r.floorId || 'default'}`, roomOnly: true });
-          }
-        }
+        const x = minX0 + (i + 0.5) * cell, idx = j * nx + i;
+        let chosen = null;
         if (eng.hasTerrain) {
+          const cand = [];
           for (const h of eng.T.sampleAllLayersAt(mapData, x, z, { compiled: eng.compiled })) {
-            const raw = surfaceById.get(h.surfaceId);
-            if (surfaceFilter ? !surfaceFilter.has(h.surfaceId) : (parsedFloors && raw?.floorId && !parsedFloors.includes(raw.floorId))) continue;
-            if (!surfaceFilter && !terrainSurfs.some(s => s.id === h.surfaceId)) continue;
-            cands.push({ y: h.y, layer: h.layer ?? 0, surfaceId: h.surfaceId, roomOnly: false });
+            const raw = surfById.get(h.surfaceId);
+            if (surfaceFilter ? !surfaceFilter.has(h.surfaceId) : (raw?.floorId && parsedFloors && !parsedFloors.includes(raw.floorId))) continue;
+            if (!surfaceFilter && raw && (raw.walkable === false || raw.kind === 'riverbed')) continue;
+            cand.push({ y: h.y, layer: h.layer ?? 0, surfaceId: h.surfaceId, key: `l${h.layer ?? 0}:${h.surfaceId}` });
+          }
+          cand.sort((a, b) => b.y - a.y);
+          if (cand.length) {
+            chosen = cand[0];
+            if (parsedFloors) {
+              const fe = parsedFloors.map(id => eng.elevOf(id));
+              const near = cand.find(c => fe.some(v => Math.abs(v - c.y) < 3.5));
+              if (near) chosen = near;
+            }
           }
         }
-        if (!cands.length) continue;
-        // Pick the visible/top layer for this cell (bridge over ground draws bridge heat on bridge footprint)
-        cands.sort((a, b) => b.y - a.y);
-        let chosen = cands[0];
-        if (parsedFloors) {
-          const fe = parsedFloors.map(id => eng.elevOf(id));
-          const near = cands.find(c => fe.some(v => Math.abs(v - c.y) < 3.5));
-          if (near) chosen = near;
+        if (!chosen && !surfaceFilter) {
+          for (const r of rooms) if (inPoly([x, z], r.points)) { chosen = { y: eng.elevOf(r.floorId), layer: -1, surfaceId: null, key: `room:${r.floorId}` }; break; }
         }
-        const p = eng.pressureAt(x, z, chosen.y, chosen.layer, subset, wallOcclusion).p;
-        values[j * nx + i] = p;
-        if (p > max) max = p;
+        if (chosen) { layerOf[idx] = layerIdFor(chosen.key, chosen.layer, chosen.surfaceId); yOf[idx] = chosen.y; }
       }
     }
-    return { values, nx, nz, bounds: { minX: minX0, maxX: minX0 + nx * cell, minZ: maxZ0 - nz * cell, maxZ: maxZ0 }, max, cell, enemyCount: pool.length, basis: 'predicted' };
+
+    // Wall segments for blocking heat bleed-through between adjacent grid cells (doorways stay open)
+    const crossCache = new Map();
+    const crossesWall = (ax, az, bx, bz, ay, by) => {
+      if (!wallOcclusion) return false;
+      const key = `${ax.toFixed(2)},${az.toFixed(2)},${bx.toFixed(2)},${bz.toFixed(2)}`;
+      if (crossCache.has(key)) return crossCache.get(key);
+      let hit = false;
+      for (const segs of [eng.blockersAt(ay), eng.blockersAt(by)]) {
+        for (let i = 0; i < segs.length; i++) {
+          const p = segs[i][0], q = segs[i][1];
+          if (Math.max(p[0], q[0]) < Math.min(ax, bx) || Math.min(p[0], q[0]) > Math.max(ax, bx) || Math.max(p[1], q[1]) < Math.min(az, bz) || Math.min(p[1], q[1]) > Math.max(az, bz)) continue;
+          const d1x = bx - ax, d1z = bz - az, d2x = q[0] - p[0], d2z = q[1] - p[1];
+          const den = d1x * d2z - d1z * d2x;
+          if (Math.abs(den) < 1e-9) continue;
+          const t = ((p[0] - ax) * d2z - (p[1] - az) * d2x) / den;
+          const u = ((p[0] - ax) * d1z - (p[1] - az) * d1x) / den;
+          if (t > 0.03 && t < 0.97 && u > 0.02 && u < 0.98) { hit = true; break; }
+        }
+        if (hit) break;
+      }
+      if (crossCache.size < 120000) crossCache.set(key, hit);
+      return hit;
+    };
+
+    const lambda = Number(opts.influenceLambda) || Math.min(12, Math.max(5, eng.lambda * 1.25));
+    const maxDist = lambda * 3.2;
+    const softProd = new Float32Array(N).fill(1);
+    const NB = [[1, 0, cell], [-1, 0, cell], [0, 1, cell], [0, -1, cell], [1, 1, cell * Math.SQRT2], [1, -1, cell * Math.SQRT2], [-1, 1, cell * Math.SQRT2], [-1, -1, cell * Math.SQRT2]];
+
+    // Group sources by target layerId and run bounded Dijkstra propagation per source on that layer only.
+    const byLayer = new Map();
+    const addToLayer = (li, src) => { if (!byLayer.has(li)) byLayer.set(li, []); byLayer.get(li).push(src); };
+    for (const e of pool) {
+      const g = eng.groundCached(e.center[0], e.center[1], Number.isFinite(e.elevation) ? e.elevation : eng.elevOf(e.floorId));
+      let bestLi = -1, bestDiff = Infinity;
+      for (let li = 0; li < layerInfo.length; li++) {
+        const info = layerInfo[li];
+        const d = info.layer === -1 ? 0.5 : Math.abs((info.layer ?? g.layer) - g.layer);
+        if (surfaceFilter && info.surfaceId && !surfaceFilter.has(info.surfaceId)) continue;
+        if (d < bestDiff) { bestDiff = d; bestLi = li; }
+      }
+      if (bestLi >= 0) addToLayer(bestLi, { x: e.center[0], z: e.center[1], weight: (eng.weights[e.enemyType] ?? eng.weights[e.archetype] ?? weightOf(e, {})) * 2.4 });
+    }
+    if (opts.includeHazards !== false) {
+      const seenHz = new Set();
+      for (const ev of mapData.events || []) for (const a of ev.actions || []) {
+        for (const h of extractDamageAreaHazards([a])) {
+          const k = `${Math.round(h.x)}|${Math.round(h.z)}`;
+          if (seenHz.has(k)) continue;
+          seenHz.add(k);
+          const g = eng.groundCached(h.x, h.z, Number.isFinite(h.y) ? h.y : 0);
+          let bestLi = -1, bestDiff = Infinity;
+          for (let li = 0; li < layerInfo.length; li++) {
+            const info = layerInfo[li];
+            if (info.layer !== -1 && Math.abs(info.layer - g.layer) > 0.01) continue;
+            const d = Math.abs((info.layer ?? g.layer) - g.layer);
+            if (d < bestDiff) { bestDiff = d; bestLi = li; }
+          }
+          if (bestLi >= 0) addToLayer(bestLi, { x: h.x, z: h.z, weight: Math.min(3, Math.max(0.8, (h.damage || 20) / 22)) * 2.2 });
+        }
+      }
+    }
+
+    for (const [li, srcs] of byLayer.entries()) {
+      const subProd = new Float32Array(N).fill(1);
+      for (const src of srcs) {
+        const ci = Math.round((src.x - minX0) / cell - 0.5), cj = Math.round((maxZ0 - src.z) / cell - 0.5);
+        let seedIdx = -1, bestD = Infinity;
+        for (let dj = -2; dj <= 2; dj++) for (let di = -2; di <= 2; di++) {
+          const ii = ci + di, jj = cj + dj;
+          if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
+          const id = jj * nx + ii;
+          if (layerOf[id] !== li) continue;
+          const d = Math.hypot(minX0 + (ii + 0.5) * cell - src.x, maxZ0 - (jj + 0.5) * cell - src.z);
+          if (d < bestD) { bestD = d; seedIdx = id; }
+        }
+        if (seedIdx < 0) continue;
+        const dist = new Float32Array(N).fill(Infinity);
+        dist[seedIdx] = 0;
+        const heap = new SimpleHeap();
+        heap.push([0, seedIdx]);
+        while (heap.size) {
+          const [dcur, u] = heap.pop();
+          if (dcur > dist[u] + 1e-6 || dcur > maxDist) continue;
+          const w = src.weight * Math.exp(-dcur / lambda);
+          if (w > 0.03) subProd[u] *= (1 - Math.min(0.95, w / 10));
+          const uj = Math.floor(u / nx), ui = u % nx;
+          const ux = minX0 + (ui + 0.5) * cell, uz = maxZ0 - (uj + 0.5) * cell;
+          for (let k = 0; k < 8; k++) {
+            const vi = ui + NB[k][0], vj = uj + NB[k][1];
+            if (vi < 0 || vj < 0 || vi >= nx || vj >= nz) continue;
+            const v = vj * nx + vi;
+            if (layerOf[v] !== li) continue;
+            const nd = dcur + NB[k][2];
+            if (nd >= dist[v] || nd > maxDist) continue;
+            const vx = minX0 + (vi + 0.5) * cell, vz = maxZ0 - (vj + 0.5) * cell;
+            if (crossesWall(ux, uz, vx, vz, yOf[u], yOf[v])) continue;
+            dist[v] = nd;
+            heap.push([nd, v]);
+          }
+        }
+      }
+      for (let idx = 0; idx < N; idx++) if (layerOf[idx] === li) softProd[idx] *= subProd[idx];
+    }
+
+    const values = new Float32Array(N).fill(-1);
+    let max = 0;
+    for (let idx = 0; idx < N; idx++) {
+      if (layerOf[idx] < 0) continue;
+      const v = (1 - softProd[idx]) * 10;
+      values[idx] = v;
+      if (v > max) max = v;
+    }
+    return { values, nx, nz, bounds: { minX: minX0, maxX: minX0 + nx * cell, minZ: maxZ0 - nz * cell, maxZ: maxZ0 }, max, cell, scale: '0-10', basis: 'influence_field', model: 'dijkstra_influence_map' };
   }
 
-  const api = { compute, computeHeat, inPoly, resample, segDist, segmentsCross, buildFloorWalls, countWallCrossings, occludedFactor };
+  const api = { compute, computeHeat, computeMeasuredTrace, diagnoseInterestCurve, REFERENCE_SHAPE, MECHANIC_PROFILES: DEFAULT_MECHANIC_PROFILES, parseMechanicBrief, extractEntityMechanics, resolveMechanicProfiles, inPoly, resample, segDist, segmentsCross, buildFloorWalls, countWallCrossings, occludedFactor };
   if (typeof window !== 'undefined') window.ViewerPacing = api;
   if (typeof module === 'object' && module.exports) module.exports = api;
 })();
@@ -13400,7 +14273,261 @@
     };
   }
 
-  function buildOfflineDraftFromBrief(rawBrief, opts = {}) {
+    // Offline generator <-> pacing bridge: turns brief-requested gameplay mechanics (QTE, barrage/meteor dodging,
+  // parkour jumps, pursuit, special/custom mechanic profiles) into REAL playable entities/events/storyNodes that
+  // carry the exact same `mechanics` / `pacingPressure` metadata consumed by ViewerPacing and the 3D runtime.
+  // Safety gate: if injected content adds schema errors, event errors or hard warnings, roll back and record honestly.
+  function applyRequestedMechanicsToDraft(built, rawBrief, opts = {}) {
+    if (!built || !built.data) return built;
+    const { G, V, P } = getDeps();
+    const T = root.WorkbenchTerrain;
+    const data = built.data;
+    const parsed = P?.parseMechanicBrief ? P.parseMechanicBrief(rawBrief) : { types: [] };
+    const reqTypes = Array.isArray(opts.mechanics) && opts.mechanics.length ? opts.mechanics.map(String) : parsed.types;
+    if (!reqTypes.length) return built;
+
+    const profiles = P?.resolveMechanicProfiles ? P.resolveMechanicProfiles(data) : {};
+    // Prefer gameplay-flow ordering along progression: traversal -> set-piece QTE -> barrage -> special -> chase near climax
+    const flowOrder = ['parkour', 'qte', 'barrage', 'stealth', 'special', 'pursuit'];
+    const orderRank = t => { const i = flowOrder.indexOf(t); return i < 0 ? flowOrder.indexOf('special') : i; };
+    const uniqueTypes = [...new Set(reqTypes)].sort((a, b) => orderRank(a) - orderRank(b));
+
+    const mainRoute = (data.routes || []).find(r => r.kind === 'main') || (data.routes || [])[0];
+    const routePts = [];
+    if (mainRoute && Array.isArray(mainRoute.points) && mainRoute.points.length >= 2) {
+      let acc = 0;
+      for (let i = 0; i < mainRoute.points.length; i++) {
+        const p = mainRoute.points[i];
+        const yHint = Number.isFinite(p[2]) ? p[2] : (data.floors?.find(f => f.id === (mainRoute.floorId || data.floors?.[0]?.id))?.elevation || 0);
+        if (i > 0) acc += Math.hypot(p[0] - routePts[i - 1].x, p[1] - routePts[i - 1].z);
+        routePts.push({ s: acc, x: p[0], z: p[1], y: yHint });
+      }
+    } else if ((data.rooms || []).length) {
+      data.rooms.forEach((r, i) => {
+        const xs = (r.points || []).map(p => p[0]), zs = (r.points || []).map(p => p[1]);
+        routePts.push({ s: i * 14, x: xs.reduce((a, b) => a + b, 0) / (xs.length || 1), z: zs.reduce((a, b) => a + b, 0) / (zs.length || 1), y: data.floors?.find(f => f.id === r.floorId)?.elevation || 0 });
+      });
+    }
+    if (routePts.length < 2) return built;
+    const Lm = routePts[routePts.length - 1].s || 1;
+    const posAt = sMeters => {
+      const sc = Math.max(0, Math.min(Lm, sMeters));
+      for (let i = 1; i < routePts.length; i++) {
+        if (routePts[i].s >= sc) {
+          const a = routePts[i - 1], b = routePts[i], f = (sc - a.s) / Math.max(1e-6, b.s - a.s);
+          const dx = b.x - a.x, dz = b.z - a.z, dl = Math.hypot(dx, dz) || 1;
+          return { x: a.x + dx * f, z: a.z + dz * f, y: a.y + (b.y - a.y) * f, nx: -dz / dl, nz: dx / dl };
+        }
+      }
+      const l = routePts[routePts.length - 1];
+      return { ...l, nx: 1, nz: 0 };
+    };
+    const projectS = (x, z) => {
+      let best = 0, bd = Infinity;
+      for (let i = 0; i < routePts.length - 1; i++) {
+        const a = routePts[i], b = routePts[i + 1], dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz || 1;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / l2));
+        const d = Math.hypot(x - (a.x + dx * t), z - (a.z + dz * t));
+        if (d < bd) { bd = d; best = a.s + (b.s - a.s) * t; }
+      }
+      return best;
+    };
+
+    const groundInfo = (x, z, hintY) => {
+      if (T?.sampleAllLayersAt && data.terrain?.surfaces?.length) {
+        try {
+          const hits = T.sampleAllLayersAt(data, x, z, {});
+          const usable = hits.filter(h => {
+            const raw = (data.terrain.surfaces || []).find(s => s.id === h.surfaceId);
+            return !raw || (raw.walkable !== false && raw.kind !== 'riverbed');
+          });
+          if (usable.length) {
+            usable.sort((a, b) => Math.abs(a.y - hintY) - Math.abs(b.y - hintY));
+            return { y: usable[0].y, surfaceId: usable[0].surfaceId };
+          }
+        } catch (_) {}
+      }
+      const rm = (data.rooms || []).find(r => Array.isArray(r.points) && G?.pointInPolygon ? G.pointInPolygon([x, z], r.points) : false);
+      const f = data.floors?.find(fl => fl.id === rm?.floorId) || data.floors?.[0];
+      return { y: Number.isFinite(f?.elevation) ? f.elevation : hintY, surfaceId: undefined, floorId: rm?.floorId || f?.id, roomId: rm?.id };
+    };
+
+    const solidObjects = (data.objects || []).filter(o => o.solid !== false && Array.isArray(o.points));
+    const clearOfSolids = (cx, cz, r) => {
+      for (const o of solidObjects) {
+        const pts = o.points;
+        if (G?.pointInPolygon?.([cx, cz], pts)) return false;
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i], b = pts[(i + 1) % pts.length];
+          const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz || 1;
+          const t = Math.max(0, Math.min(1, ((cx - a[0]) * dx + (cz - a[1]) * dz) / l2));
+          if (Math.hypot(cx - (a[0] + dx * t), cz - (a[1] + dz * t)) < r) return false;
+        }
+      }
+      return true;
+    };
+
+    // Pre-mutation baseline snapshot & validation gate
+    const snapshot = JSON.stringify(data);
+    const baseVal = V.validate(data);
+    const baseHardWarn = (baseVal.warnings || []).filter(w => HARD_WARNING_CODES.has(w.code)).map(w => w.code).sort().join('|');
+    const baseEvErr = G.validateEvents ? G.validateEvents(data).length : 0;
+
+    const usedIds = new Set(JSON.parse(JSON.stringify([
+      ...(data.floors || []), ...(data.rooms || []), ...(data.objects || []), ...(data.enemies || []), ...(data.doors || []),
+      ...(data.windows || []), ...(data.routes || []), ...(data.stairs || []), ...(data.water || []), ...(data.links || []),
+      ...(data.events || []), ...(data.storyNodes || []), ...(data.cutscenes || []), ...(data.art || []), ...(data.vfx || []),
+    ])).map(x => x.id));
+    const uid = prefix => { let id = prefix, n = 2; while (usedIds.has(id)) id = `${prefix}_${n++}`; usedIds.add(id); return id; };
+    const rect = (cx, cz, w, d) => [[cx - w / 2, cz - d / 2], [cx + w / 2, cz - d / 2], [cx + w / 2, cz + d / 2], [cx - w / 2, cz + d / 2]];
+    const firstFloorId = data.floors?.[0]?.id || '1F';
+
+    data.objects = data.objects || []; data.events = data.events || []; data.enemies = data.enemies || [];
+    data.storyNodes = data.storyNodes || []; data.vfx = data.vfx || [];
+
+    const minS = Math.min(Lm * 0.2, 16);
+    let maxS = Math.min(Lm - 10, Lm * 0.82);
+    const bossEnemy = (data.enemies || []).find(e => e.tier === 'boss');
+    if (bossEnemy?.center) maxS = Math.max(minS + 12, Math.min(maxS, projectS(bossEnemy.center[0], bossEnemy.center[1]) - 10));
+    const slotS = i => uniqueTypes.length === 1 ? (minS + maxS) / 2 : minS + ((maxS - minS) * i) / Math.max(1, uniqueTypes.length - 1);
+    const fromIdFor = (gi, x, z) => {
+      if (gi.surfaceId) return gi.surfaceId;
+      const rm = (data.rooms || []).find(r => Array.isArray(r.points) && G?.pointInPolygon?.([x, z], r.points));
+      if (rm) return rm.id;
+      return null;
+    };
+
+    const applied = [];
+    uniqueTypes.forEach((mType, idx) => {
+      const s = slotS(idx);
+      const rp = posAt(s);
+      const gi = groundInfo(rp.x, rp.z, rp.y);
+      const floorId = gi.floorId || rp.floorId || mainRoute?.floorId || firstFloorId;
+      const surfPart = gi.surfaceId ? { surfaceId: gi.surfaceId } : {};
+      const profile = profiles[mType] || {};
+      const label = profile.label || mType;
+      const fromId = fromIdFor(gi, rp.x, rp.z);
+
+      if (mType === 'qte') {
+        // QTE lever interaction beside route (keeps route centerline clear)
+        let place = null;
+        for (const off of [2.4, -2.4, 3.8, -3.8, 0]) {
+          const px = rp.x + rp.nx * off, pz = rp.z + rp.nz * off;
+          const gTry = groundInfo(px, pz, gi.y);
+          const inRoomOk = gTry.surfaceId || (data.rooms || []).some(r => Array.isArray(r.points) && G?.pointInPolygon?.([px, pz], r.points));
+          if (inRoomOk && clearOfSolids(px, pz, 1.1)) { place = { px, pz, gi: gTry }; break; }
+        }
+        if (!place) place = { px: rp.x + 2.4, pz: rp.z, gi };
+        const oid = uid(`obj_qte_${idx}`);
+        const qFloor = place.gi.floorId || floorId;
+        const qRm = !place.gi.surfaceId && (data.rooms || []).find(r => Array.isArray(r.points) && G?.pointInPolygon?.([place.px, place.pz], r.points));
+        data.objects.push({ id: oid, name: 'QTE 限时机关', kind: 'interaction', floorId: qRm?.floorId || qFloor, ...(qRm ? { roomId: qRm.id } : {}), ...(place.gi.surfaceId ? { surfaceId: place.gi.surfaceId } : {}), solid: true, height: 1.3, points: rect(place.px, place.pz, 1.0, 1.0) });
+        const evId = uid(`ev_qte_${idx}`), nodeId = uid(`node_qte_${idx}`);
+        data.events.push({ id: evId, name: 'QTE 限时反应机关', triggerType: 'interact', from: [oid], triggerConfig: { repeatable: true, holdSec: 0.7, timeLimitSec: 2.8 }, actions: [{ type: 'show_message', text: '限时反应：快速连续互动完成 QTE！' }] });
+        data.storyNodes.push({ id: nodeId, title: '限时机关 QTE', kind: 'interact', floorId: qRm?.floorId || qFloor, ...(qRm ? { roomId: qRm.id } : {}), ...(place.gi.surfaceId ? { surfaceId: place.gi.surfaceId } : {}), position: [rp.x, rp.z, gi.y], triggerRadius: 3.2, mechanics: ['qte'], pacingPressure: { durationSec: 10, peak: 8.0 }, objectives: [{ type: 'interact', targetIds: [oid] }], prereqs: [] });
+        applied.push({ type: 'qte', label: '限时机关 QTE', anchor: [rp.x, rp.z], eventId: evId, nodeId });
+      } else if (mType === 'barrage') {
+        const actions = [];
+        for (const [k, offM] of [[-7, -0.8], [-3.5, 0.9], [0, -0.7], [3.5, 0.8], [7, 0]].entries()) {
+          const sp = posAt(s + offM), gx = sp.x + sp.nx * k, gz = sp.z + sp.nz * k;
+          const g2 = groundInfo(gx, gz, gi.y);
+          actions.push({ type: 'damage_area', at: [Number(gx.toFixed(2)), Number(gz.toFixed(2)), Number(g2.y.toFixed(2))], radius: 2.5, damage: 20, telegraphSec: 0.95 });
+        }
+        const evId = uid(`ev_barrage_${idx}`), nodeId = uid(`node_barrage_${idx}`);
+        const trigFrom = fromId || oidFallback() || (data.rooms?.[0]?.id || firstFloorId);
+        function oidFallback() { return data.objects[0]?.id || null; }
+        data.events.push({ id: evId, name: `${label}走廊`, triggerType: 'enter_zone', from: [trigFrom], triggerConfig: { repeatable: true, radius: 1.4 }, actions, mechanics: ['barrage'], pacingPressure: { durationSec: 12, peak: 7.8 } });
+        data.storyNodes.push({ id: nodeId, title: `${label}走廊`, kind: 'explore', floorId, ...surfPart, position: [rp.x, rp.z, gi.y], triggerRadius: 4, objectives: [{ type: 'enter_zone' }], prereqs: [] });
+        applied.push({ type: 'barrage', label: `${label}走廊`, anchor: [rp.x, rp.z], eventId: evId, nodeId });
+      } else if (mType === 'parkour') {
+        data.meta.player = { ...(data.meta.player || {}), jump: { ...((data.meta.player || {}).jump || {}), enabled: true, targetHeight: Math.max(0.9, data.meta.player?.jump?.targetHeight || 0.9) } };
+        for (let k = 0; k < 4; k++) {
+          const sp = posAt(s - 5.4 + k * 3.6), side = 1.8;
+          const px = sp.x + sp.nx * side, pz = sp.z + sp.nz * side, g2 = groundInfo(px, pz, gi.y);
+          data.objects.push({ id: uid(`obj_jump_${idx}_${k}`), name: `跑酷跳台 ${k + 1}`, kind: 'platform', floorId: g2.floorId || floorId, ...(g2.surfaceId ? { surfaceId: g2.surfaceId } : {}), walkable: true, solid: false, height: 0.5, points: rect(px, pz, 2.2, 2.2) });
+        }
+        const evId = uid(`ev_parkour_${idx}`), nodeId = uid(`node_parkour_${idx}`);
+        const trigFrom = fromId || data.objects[0]?.id || firstFloorId;
+        data.events.push({ id: evId, name: '连续跳跃跑酷段', triggerType: 'enter_zone', from: [trigFrom], triggerConfig: { repeatable: false, radius: 2.5 }, actions: [{ type: 'show_message', text: '连续跳跃通过高低跳台！' }] });
+        data.storyNodes.push({ id: nodeId, title: '特殊跳跃/跑酷段', kind: 'explore', floorId, ...surfPart, position: [rp.x, rp.z, gi.y], triggerRadius: 4, mechanics: ['parkour'], pacingPressure: { durationSec: 12, peak: 7.0 }, objectives: [{ type: 'enter_zone' }], prereqs: [] });
+        applied.push({ type: 'parkour', label: '特殊跳跃/跑酷段', anchor: [rp.x, rp.z], eventId: evId, nodeId });
+      } else if (mType === 'pursuit') {
+        const eids = [];
+        for (let k = 0; k < 3; k++) {
+          const sp = posAt(s - 7 - k * 1.6), lat = (k - 1) * 2.0;
+          let ex = sp.x + sp.nx * lat, ez = sp.z + sp.nz * lat, eg = groundInfo(ex, ez, gi.y), roomObj = null;
+          if (!eg.surfaceId) {
+            const roomsList = data.rooms || [];
+            roomObj = roomsList.find(r => Array.isArray(r.points) && G?.pointInPolygon?.([ex, ez], r.points)) || null;
+            if (!roomObj && roomsList.length) {
+              // Find nearest room with an interior point near the target
+              let bestR = null, bestD = Infinity, bestPt = null;
+              for (const r of roomsList) {
+                if (!Array.isArray(r.points) || r.points.length < 3) continue;
+                const xs = r.points.map(pt => pt[0]), zs = r.points.map(pt => pt[1]);
+                const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cz = (Math.min(...zs) + Math.max(...zs)) / 2;
+                for (const [ox, oz] of [[0, 0], [1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5], [-2, -2], [2, 2], [2, -2], [-2, 2]]) {
+                  const px = cx + ox, pz = cz + oz;
+                  if (G?.pointInPolygon?.([px, pz], r.points)) {
+                    const d = Math.hypot(px - ex, pz - ez);
+                    if (d < bestD) { bestD = d; bestR = r; bestPt = [px, pz]; }
+                  }
+                }
+              }
+              roomObj = bestR;
+              if (bestPt) { ex = bestPt[0]; ez = bestPt[1]; }
+            }
+            eg = groundInfo(ex, ez, gi.y);
+          }
+          const eid = uid(`e_chase_${idx}_${k}`);
+          const eFloor = roomObj ? roomObj.floorId : (eg.floorId || floorId);
+          const eElev = roomObj ? (data.floors?.find(fl => fl.id === roomObj.floorId)?.elevation ?? eg.y) : eg.y;
+          data.enemies.push({ id: eid, name: '追击猎手', center: [Number(ex.toFixed(2)), Number(ez.toFixed(2))], elevation: Number(eElev.toFixed(2)), floorId: eFloor, ...(roomObj ? { roomId: roomObj.id } : {}), ...(eg.surfaceId ? { surfaceId: eg.surfaceId } : {}), tier: 'normal', enemyType: 'melee', archetype: 'swarmer', branch: 'main', hp: 45, speed: 5.0, initialHidden: true });
+          eids.push(eid);
+        }
+        const evId = uid(`ev_pursuit_${idx}`), nodeId = uid(`node_pursuit_${idx}`);
+        const trigFrom = fromId || data.objects[0]?.id || firstFloorId;
+        data.events.push({ id: evId, name: '追逐逃亡增援', triggerType: 'enter_zone', from: [trigFrom], triggerConfig: { repeatable: false, radius: 1.6 }, actions: [{ type: 'spawn_wave', enemyIds: eids }], mechanics: ['pursuit'], pacingPressure: { durationSec: 14, peak: 8.0 } });
+        data.storyNodes.push({ id: nodeId, title: '追逐逃亡', kind: 'explore', floorId, ...surfPart, position: [rp.x, rp.z, gi.y], triggerRadius: 4, objectives: [{ type: 'enter_zone' }], prereqs: [] });
+        applied.push({ type: 'pursuit', label: '追逐逃亡', anchor: [rp.x, rp.z], eventId: evId, nodeId });
+      } else {
+        // 'special' or custom profile key (meta.pacing.mechanicProfiles) -> timed interaction carrier + mechanic tag
+        const oid = uid(`obj_special_${idx}`);
+        let spPlace = null;
+        for (const off of [2.4, -2.4, 3.8, -3.8]) {
+          const px = rp.x + rp.nx * off, pz = rp.z + rp.nz * off, gTry = groundInfo(px, pz, gi.y);
+          const inRoomOk = gTry.surfaceId || (data.rooms || []).some(r => Array.isArray(r.points) && G?.pointInPolygon?.([px, pz], r.points));
+          if (inRoomOk && clearOfSolids(px, pz, 1.1)) { spPlace = { px, pz, gi: gTry }; break; }
+        }
+        if (!spPlace) spPlace = { px: rp.x, pz: rp.z, gi };
+        const spRm = !spPlace.gi.surfaceId && (data.rooms || []).find(r => Array.isArray(r.points) && G?.pointInPolygon?.([spPlace.px, spPlace.pz], r.points));
+        data.objects.push({ id: oid, name: `${label}交互核心`, kind: 'interaction', floorId: spRm?.floorId || spPlace.gi.floorId || floorId, ...(spRm ? { roomId: spRm.id } : {}), ...(spPlace.gi.surfaceId ? { surfaceId: spPlace.gi.surfaceId } : {}), solid: true, height: 1.3, points: rect(spPlace.px, spPlace.pz, 1.0, 1.0) });
+        const evId = uid(`ev_special_${idx}`), nodeId = uid(`node_special_${idx}`);
+        data.events.push({ id: evId, name: `${label}事件`, triggerType: 'interact', from: [oid], triggerConfig: { repeatable: true, holdSec: 0.8 }, actions: [{ type: 'show_message', text: `${label}：特殊操作阶段开始！` }] });
+        data.storyNodes.push({ id: nodeId, title: label, kind: 'interact', floorId, ...surfPart, position: [rp.x, rp.z, gi.y], triggerRadius: 3.2, mechanics: [mType], pacingPressure: { durationSec: profile.defaultDurationSec || 12, peak: profile.peak || 7.4 }, objectives: [{ type: 'interact', targetIds: [oid] }], prereqs: [] });
+        applied.push({ type: mType, label, anchor: [rp.x, rp.z], eventId: evId, nodeId });
+        built.offlineLimitations = [...(built.offlineLimitations || []), `特殊玩法「${label}」已按共享机制档案与限时交互白盒落地并进入压力曲线；其专属小游戏判定/物理规则需在运行时进一步定制。`];
+      }
+    });
+
+    const afterVal = V.validate(data);
+    const afterHardWarn = (afterVal.warnings || []).filter(w => HARD_WARNING_CODES.has(w.code)).map(w => w.code).sort().join('|');
+    const afterEvErr = G.validateEvents ? G.validateEvents(data).length : 0;
+    if (afterVal.errors.length > baseVal.errors.length || afterEvErr > baseEvErr || afterHardWarn !== baseHardWarn) {
+      const clean = JSON.parse(snapshot);
+      for (const k of Object.keys(data)) delete data[k];
+      Object.assign(data, clean);
+      built.offlineLimitations = [...(built.offlineLimitations || []), '离线机制注入因引入新几何/可达性硬告警已自动回滚，未破坏地图硬约束。'];
+      built.mechanicsAdded = [];
+      return built;
+    }
+
+    built.mechanicsAdded = applied;
+    return built;
+  }
+
+
+function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     const archetype = detectNextGenArchetype(rawBrief, opts);
     if (archetype === 'composed') return composeProceduralLevelFromBrief(rawBrief, opts);
     if (archetype) return buildNaturalTerrainArchetype(archetype, rawBrief, opts);
@@ -13735,6 +14862,12 @@
     return { data: snapped.data, validation, fixes: snapped.fixes, intent };
   }
 
+
+  function buildOfflineDraftFromBrief(rawBrief, opts = {}) {
+    const built = buildOfflineDraftFromBriefCore(rawBrief, opts);
+    return applyRequestedMechanicsToDraft(built, rawBrief, opts);
+  }
+
   function buildGenerationPrompt(brief, designIntent = null) {
     const { G } = getDeps();
     const intent = G?.normalizeDesignIntent ? G.normalizeDesignIntent(designIntent || {}, brief) : null;
@@ -13769,6 +14902,18 @@
       'DESIGN INTENT & HEURISTICS (adapt to genre & creative intent—do NOT apply a one-size-fits-all template):',
       intent ? `Active Design Intent: ${JSON.stringify(intent)}` : 'Shape topology, pacing curve, cover density, and branch payoffs to match the genre and emotional goal in the brief.',
       '',
+      '',
+      'EMOTIONAL PACING & SPECIAL GAMEPLAY MECHANICS (one shared schema used by runtime AND ViewerPacing curve):',
+      '- Curve is TIME-DOMAIN (seconds, intensity 0-10, Booth L4D integration + Schell reference). Never equal-width stage spacing.',
+      '- When brief includes QTE / 跑酷跳跃 / 弹雨弹幕陨石 / 追逐逃亡 / 特殊小游戏玩法, actually build playable entities AND tag them with mechanics + optional pacingPressure:',
+      '  * QTE: interaction object (kind:"interaction") + event { triggerType:"interact", triggerConfig:{ repeatable:true, holdSec:0.7, timeLimitSec:2.8 }, actions:[{type:"show_message",text:"限时反应..."}] , mechanics:["qte"], pacingPressure:{ durationSec:10, peak:8 } } (and/or storyNode kind:"interact", mechanics:["qte"]).',
+      '  * Barrage / meteor rain: corridor of >=3 overlapping damage_area actions (radius 2.5-3.5, telegraphSec 0.8-1.3, damage 16-26) with triggerConfig:{ repeatable:true } and mechanics:["barrage"]; narrow kind:"bridge" surfaces automatically amplify confinement pressure.',
+      '  * Parkour / special jumps: set meta.player.jump:{ enabled:true, targetHeight:0.9 } + low walkable jump platforms along route + storyNode/event with mechanics:["parkour"].',
+      '  * Pursuit / escape: initialHidden fast enemies + enter_zone spawn_wave + mechanics:["pursuit"].',
+      '  * Custom/new mechanic: declare custom profile in meta.pacing.mechanicProfiles { <key>: { label, base, peak, defaultDurationSec, pulsePeriodSec, keywords:[...] } } and tag entities mechanics:["<key>"]; or use meta.pacing.extraBeats [{ label, mechanic, s, durationSec, peak }].',
+      '  * Boss fights: use boss_phase rules with triggerConfig.hpPercent (e.g. 50) so later mechanics escalate inside ONE boss encounter; end with storyNode kind:"finale" for resolution relief.',
+      '- After generating, validate_and_analyze returns pacingSummary (durationSec, peakAtTimeSec, healthScore, diagnostics such as MISSING_HOOK / FLAT_ZONE / EARLY_CLIMAX / CURIOSITY_GAP) — check it and tune pacing peaks toward the golden-ratio climax window rather than ignoring it.',
+      '',
       `Level design brief: ${brief}`,
     ].join('\n');
   }
@@ -13778,6 +14923,7 @@
       'You are a level designer applying a focused incremental patch to an existing AI_MAP_SPEC v1 map.',
       'Return ONLY a raw JSON object of shape { "patch": { "meta":{}, "upsertRooms":[], "upsertObjects":[], "upsertEnemies":[], "upsertDoors":[], "upsertWindows":[], "upsertRoutes":[], "upsertStairs":[], "upsertWater":[], "upsertLinks":[], "upsertEvents":[], "removeIds":[] } }.',
       'Keep architecture explicit: new/changed rooms carry spaceType + roofCoverage (+ edgeOverrides / windows / roof objects when the structure changes).',
+      'Special gameplay (QTE / barrage / parkour / pursuit / custom mechanic) must carry mechanics tags + playable actions so runtime and ViewerPacing curve stay in sync (curve time axis is seconds, scale 0-10).',
       'Only include entities that must be created, modified, or removed. Never touch unrelated entities. Respect meta.designIntent.',
       '',
       `Edit request: ${brief}`,
@@ -13866,12 +15012,16 @@
         eventErrors,
         metrics,
         pacingSummary: pacing ? {
-          mainLengthM: Number(pacing.L.toFixed(1)),
+          curveUnit: 's', scale: '0-10', basis: 'predicted',
+          durationSec: Number(pacing.L.toFixed(1)), routeLengthM: Number((pacing.routeLengthM ?? 0).toFixed(1)),
+          mainLengthM: Number((pacing.routeLengthM ?? 0).toFixed(1)),
           peakValue: Number(pacing.peak.v.toFixed(2)),
-          peakAtM: Number(pacing.peak.s.toFixed(1)),
+          peakAtTimeSec: Number(pacing.peak.s.toFixed(1)),
           restSegments: pacing.rest.length,
+          healthScore: pacing.healthScore,
+          diagnostics: (pacing.diagnostics || []).slice(0, 5).map(d => ({ code: d.code, message: d.message })),
+          mechanicSegments: (pacing.mechanicSegments || []).map(sg => ({ mechanicType: sg.mechanicType, tStart: sg.tStart, durationSec: sg.durationSec, p: sg.p })),
           wallOcclusion: pacing.wallOcclusion,
-          basis: 'predicted',
         } : null,
       };
     };
