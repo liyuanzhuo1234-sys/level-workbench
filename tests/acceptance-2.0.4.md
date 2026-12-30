@@ -45,3 +45,12 @@
 3. **阶段推演范围**：从触发器因果（`spawn_npc`/`spawn_wave`/`move_npc`/`kill`/`kill_all`/`boss_phase`）、过场 `signal` 刷怪和 `storyNodes` 的 `objectives`/`prereqs` 推导顺序与在场存活集合；它是关卡节奏估计，不逐帧模拟玩家走位风筝或精确计时脱战。
 4. **外观内接拟合**：默认 `fit: "box"` 在候选内点网格上求最大内接矩形并用 5×5 采样网格验证在多边形内（三角形、旋转矩形、常见凹多边形均不越出 `points`）。极端细颈形不规则轮廓会保守缩到内接矩形尺寸；`overhang: true`（或 `fit: false`）显式声明非碰撞外挑（如树冠）。可用只读诊断 `view3d.visualAudit()` 验证。
 5. **特殊物件表现层边界**：可移动箱子把外观作为子网格挂在实时箱子网格上；`gate`/状态物件跟随 `present`/`points`/`height` 并显示状态环；`pressure-plate` 保留原生压板反馈不被替换。
+
+## 5. 2.0.5 补充（Boss 阶段机制压力）
+
+用户反馈“测试关卡 Boss 阶段压力节奏没波动”。定位为两个通用原因：空间曲线只画开局已部署敌人（Boss 为 `initialHidden` 故尾部为 0）；阶段 `p` 只取单一路线锚点的敌人距离压力且完全未计 `damage_area` 机制伤害，Boss 二阶段主要是地面落雷 AoE 而不刷增援怪。
+
+- 阶段 `p` 改为阶段路线遭遇窗口（±12m）内的峰值压力（附 `meanP`），叠加 `damage_area` 的 `damage`/`radius` 推导的预警范围压力（`hazardPressure`，多预警圈按 `top + 0.35×次 + 0.12×三` 可闪避重叠上限计算）。
+- 过场 `spawn_wave` 刷出的 Boss 正确生成出场阶段；`boss_phase` 排在 Boss 击杀节点之前；`finale` 节点生成 `resolution` 收尾段（Boss 死亡后压力自然回落）。相邻（路线 12m 内）纯预警触发器合并为一个 `连续预警区` 阶段，避免地砖级微触发刷屏。
+- 2.0.5 后台 8 套测试全部通过，并原位安装至真机 `namespace: "local"` 验证 `validate_and_analyze`：阶段序列为 `4.59 / 2.10 / 2.08 / 4.59 / 4.05 → 连续预警区 0.82 → Boss登场 6.00 → 碎星震地 6.93（阶段峰值，hazardCount=5） → Boss战 6.00 → 小满获救收尾 0.00`，`stagePeakLabel: "碎星震地"`。全部标记 `basis: "predicted"`（预测模型，非实测）。
+- 验证全程在后台进行，未操作用户桌面。

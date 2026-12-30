@@ -185,6 +185,31 @@ function handleToolInRealm(brain, tool, args) {
     assert(pure.wPressures.every(p => p > 0.5), 'each wave stage has non-zero pressure: ' + JSON.stringify(pure.wPressures));
     assert(pure.hasBossPhaseStage && pure.stageBasis === 'predicted', 'boss phase stage and predictive basis');
     assert(pure.crossLayerMezzGain > 0.15, 'open cross-layer mezzanine pressure must reach ground below (universal cross/non-cross-layer): ' + pure.crossLayerMezzGain);
+
+    // Boss mechanic pressure: boss_phase with damage_area hazards has higher p than without, plus finale resolution drop
+    const bossCurve = await page.evaluate(m => {
+      const VP = window.ViewerPacing;
+      const base = JSON.parse(JSON.stringify(m));
+      base.enemies = base.enemies.filter(e => ['enc3_a', 'enc2_a'].includes(e.id));
+      base.enemies.push({ id: 'boss_x', name: '首领', center: [0, 64], elevation: 6, floorId: 'hall', roomId: 'r_hall', tier: 'boss', branch: 'main' });
+      base.events = [{ id: 'bp', name: '二阶段落雷', triggerType: 'boss_phase', from: ['boss_x'], triggerConfig: { hpPercent: 50 }, actions: [{ type: 'damage_area', at: [0, 64, 6], radius: 3.5, damage: 30, telegraphSec: 1.0 }, { type: 'damage_area', at: [2, 66, 6], radius: 3.5, damage: 30, telegraphSec: 1.0 }] }];
+      base.storyNodes = [
+        { id: 'bn', step: 2, title: '首领战', kind: 'boss', position: [0, 62, 6], roomId: 'r_hall', prereqs: [], objectives: [{ type: 'kill_enemies', targetIds: ['boss_x'] }] },
+        { id: 'fn', step: 3, title: '通关收尾', kind: 'finale', position: [0, 76, 6], roomId: 'r_hall', prereqs: ['bn'], objectives: [{ type: 'enter_zone' }] },
+      ];
+      const noHaz = JSON.parse(JSON.stringify(base));
+      noHaz.events[0].actions = [{ type: 'show_message', text: '转阶段' }];
+      const mH = VP.compute({ data: base, wallOcclusion: false });
+      const mN = VP.compute({ data: noHaz, wallOcclusion: false });
+      const sH = mH.stages.find(s => s.kind === 'boss_phase');
+      const sN = mN.stages.find(s => s.kind === 'boss_phase');
+      const last = mH.stages[mH.stages.length - 1];
+      return { pHaz: sH.p, pNoHaz: sN.p, hCount: sH.hazardCount, hPressure: sH.hazardPressure, lastKind: last.kind, lastP: last.p, bossP: mH.stages.find(s => s.id === 'node_bn')?.p };
+    }, map);
+    assert(bossCurve.hCount === 2 && bossCurve.hPressure > 0.5, 'boss phase AoE hazard pressure counted: ' + JSON.stringify(bossCurve));
+    assert(bossCurve.pHaz > bossCurve.pNoHaz + 0.5, `damage_area hazards raise phase peak (with=${bossCurve.pHaz} without=${bossCurve.pNoHaz})`);
+    assert.equal(bossCurve.lastKind, 'resolution', 'finale node produces resolution stage');
+    assert(bossCurve.lastP < bossCurve.pHaz, `finale release pressure drops after boss defeated (${bossCurve.lastP} < ${bossCurve.pHaz})`);
     // 5) Heatmap covers non-room walkable terrain and per-layer bridge
     assert(pure.outdoorTerrainHeatCells > 150, 'heatmap covers freeform terrain outside rooms');
     assert(pure.bridgeHeatCells > 10, 'per-layer bridge heatmap computed');

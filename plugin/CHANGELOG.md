@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.0.5] - 2026-12-30
+
+- Stage pressure `p` now evaluates peak pressure over the stage's ±12m route encounter window (plus `meanP`) instead of a single route anchor point, removing arbitrary anchor-to-boss distance jumps.
+- Add scripted telegraphed AoE hazard pressure from `damage_area` actions (`hazardCount`, `hazardPressure`) so mechanic-driven `boss_phase` / meteor phases register peaks even with zero enemy spawns.
+- Cutscene-spawned bosses (`spawn_wave` inside cutscene signals) create spawn stages; `finale` story nodes appear as `resolution` beats whose pressure drops naturally once the boss is defeated. Story node sorting uses `step` only when both stages declare one.
+
 ## [2.0.4] - 2026-12-30
 
 ### P0 — Unified Spatial & Stage Pacing + Terrain Heatmaps

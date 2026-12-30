@@ -3540,7 +3540,7 @@
       modeBtn.setAttribute('aria-pressed', String(isStage));
     }
     $('pacingSummary').textContent = isStage
-      ? (zh ? `阶段 ${m.stages.length} · 波次 ${m.stagePacing.waveCount} · 峰值 ${peakV.toFixed(2)}（${m.stages[sp.i]?.label || ''}）· 预测` : `Stages ${m.stages.length} · Waves ${m.stagePacing.waveCount} · Peak ${peakV.toFixed(2)} (predicted)`)
+      ? (zh ? `阶段 ${m.stages.length} · 新增刷怪段 ${m.stagePacing.waveCount} · 峰值 ${peakV.toFixed(2)}（${m.stages[sp.i]?.label || ''}）· 预测` : `Stages ${m.stages.length} · Spawn waves ${m.stagePacing.waveCount} · Peak ${peakV.toFixed(2)} (predicted)`)
       : (zh ? `主线 ${m.L.toFixed(0)} m · 初始敌 ${m.mainCount}+${m.optionalCount}${m.waveEnemyCount ? `（待刷 ${m.waveEnemyCount}）` : ''} · 峰值 ${peakV.toFixed(2)}@${sp.s.toFixed(0)}m${state.pacingOcclusion ? ' · 遮挡修正' : ' · 直距'}` : `Main ${m.L.toFixed(0)} m · Initial ${m.mainCount}+${m.optionalCount} · Peak ${peakV.toFixed(2)} @ ${sp.s.toFixed(0)}m (predicted)`);
     $('pacingNote').textContent = isStage
       ? (zh ? '预测分析（非试玩日志）：按刷怪/增援/Boss 阶段触发器、过场动作与剧情节点的因果关系排序；未刷出的敌人不计入开局，同点连刷多波在横轴依次展开。悬停查看该阶段，点击定位到地图。' : 'Predicted analysis (not playtest telemetry): stages ordered by causal spawn/kill/boss-phase triggers and story nodes; unspawned enemies are excluded from opening pressure. Hover to inspect, click to locate.')

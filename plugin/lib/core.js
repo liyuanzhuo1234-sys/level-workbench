@@ -11115,7 +11115,25 @@
       return matches[0];
     };
 
-    return { mapData, T, S, G, hasTerrain, compiled, rooms, floors, elevOf, groundAt, groundCached, blockersAt, pressureAt, roomAt, enemies, weights, lambda, aggro };
+    return { mapData, T, S, G, hasTerrain, compiled, rooms, floors, elevOf, groundAt, groundCached, blockersAt, pressureAt, roomAt, enemies, weights, lambda, aggro, verticalLambda };
+  }
+
+  // Extract scripted telegraphed AoE hazards (damage_area actions) for stage hazard pressure.
+  function extractDamageAreaHazards(actions) {
+    const out = [];
+    for (const a of actions || []) {
+      if (a?.type !== 'damage_area') continue;
+      const at = Array.isArray(a.at) ? a.at : [];
+      const x = Number(at[0]), z = Number(at[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+      out.push({
+        x, z, y: Number.isFinite(Number(at[2])) ? Number(at[2]) : null,
+        radius: Number(a.radius) > 0 ? Number(a.radius) : 3,
+        damage: Number(a.damage) > 0 ? Number(a.damage) : 20,
+        telegraphSec: Number(a.telegraphSec) > 0 ? Number(a.telegraphSec) : 0.9,
+      });
+    }
+    return out;
   }
 
   // Build causal, ordered encounter stages from initial deployment + event/link spawns,
@@ -11171,7 +11189,7 @@
     };
 
     // Candidate non-initial stages
-    const rawStages = [];
+    let rawStages = [];
 
     // 1) Rule-driven spawns / waves / boss phases
     for (const r of rules) {
@@ -11192,7 +11210,8 @@
       }
       const allNew = [...new Set([...directIds, ...cutsceneIds])];
       const isPhase = r.triggerType === 'boss_phase';
-      if (!allNew.length && !isPhase && !moveIds.length) continue;
+      const ruleHazards = extractDamageAreaHazards(acts);
+      if (!allNew.length && !isPhase && !moveIds.length && !ruleHazards.length) continue;
       let pos = null;
       if (r._movePos) pos = r._movePos;
       else if (r.triggerType === 'kill' || r.triggerType === 'kill_all' || r.triggerType === 'boss_phase') {
@@ -11205,7 +11224,8 @@
       const sid = `rule_${r.id}`;
       rawStages.push({
         id: sid, ruleId: r.id, nodeId: (r.from || []).find(id => nodeById.has(id)) || null,
-        label: r.name || r.id, kind: isPhase ? 'boss_phase' : 'wave', triggerType: r.triggerType,
+        hazards: ruleHazards,
+        label: r.name || r.id, kind: isPhase ? 'boss_phase' : (allNew.length || moveIds.length ? 'wave' : 'hazard'), triggerType: r.triggerType,
         pos: [pos[0], pos[1]], hintY: pos[2],
         candidateSpawn: allNew, spawnKey: sid, moveIds,
         killIds: (r.triggerType === 'kill' || r.triggerType === 'kill_all') ? (r.from || []).filter(id => enemyById.has(id)) : [],
@@ -11232,26 +11252,54 @@
         if (a.type === 'play_cutscene') for (const id of cutsceneSpawnIds(a.cutsceneId || a.targetId)) nodeSpawn.push(id);
       }
       const uniqueNodeSpawn = [...new Set(nodeSpawn)];
-      // A cutscene/dialogue node that spawns enemies is itself a wave/spawn stage.
-      if (!isCombat && !uniqueNodeSpawn.length) continue;
+      const nodeHazards = extractDamageAreaHazards(nodeActions);
+      const isFinale = n.kind === 'finale';
+      // A cutscene/dialogue node that spawns enemies or a finale node is also a stage beat.
+      if (!isCombat && !uniqueNodeSpawn.length && !nodeHazards.length && !isFinale) continue;
       const s = nearestRouteS(routePoints, pos[0], pos[1]);
       const match = rawStages.find(st => !st.nodeId && (st.candidateSpawn.some(id => objIds.includes(id)) || Math.hypot(st.pos[0] - pos[0], st.pos[1] - pos[1]) < 4.5) && (st.kind === 'wave' || n.kind === 'boss'));
-      if (match) {
+      if (match && !isFinale) {
         match.nodeId = n.id; match.label = n.title || match.label; match.step = n.step ?? null;
         match.objectiveIds = [...new Set([...match.objectiveIds, ...objIds])];
         match.candidateSpawn.push(...uniqueNodeSpawn);
+        match.hazards = [...(match.hazards || []), ...nodeHazards];
       } else {
         const bossIds = uniqueNodeSpawn.filter(id => enemyById.get(id)?.tier === 'boss');
         rawStages.push({
-          id: `node_${n.id}`, ruleId: null, nodeId: n.id, label: n.title || n.id,
-          kind: n.kind === 'boss' || bossIds.length ? 'boss' : (isCombat ? 'combat' : 'wave'), triggerType: 'storyNode',
-          pos, hintY: n.position?.[2], candidateSpawn: nodeSpawn, spawnKey: `node_${n.id}`,
+          id: `node_${n.id}`, ruleId: null, nodeId: n.id, label: n.title || n.id, hazards: nodeHazards,
+          kind: isFinale ? 'resolution' : (n.kind === 'boss' || bossIds.length ? 'boss' : (isCombat ? 'combat' : (uniqueNodeSpawn.length ? 'wave' : 'hazard'))), triggerType: 'storyNode',
+          pos, hintY: n.position?.[2], candidateSpawn: uniqueNodeSpawn, spawnKey: `node_${n.id}`,
           moveIds: [], killIds: [], objectiveIds: objIds, step: n.step ?? null, order: rawStages.length,
         });
       }
     }
 
     // Claim first-time spawns deterministically after sorting candidates by rough position/dependency order.
+    // Merge pure-hazard micro-triggers that lie along the same corridor segment (route gap < 12m)
+    // into one corridor hazard stage, so repeated trap-tile rules do not create dozens of micro-beats.
+    const nonHazardStages = rawStages.filter(s => s.kind !== 'hazard');
+    const pureHazards = rawStages.filter(s => s.kind === 'hazard').map(s => ({ ...s, _s: nearestRouteS(routePoints, s.pos[0], s.pos[1]) })).sort((a, b) => a._s - b._s || a.order - b.order);
+    const groupedHazards = [];
+    for (const st of pureHazards) {
+      const last = groupedHazards[groupedHazards.length - 1];
+      if (last && st._s - last._maxS <= 12) {
+        last._items.push(st); last._maxS = Math.max(last._maxS, st._s);
+      } else {
+        groupedHazards.push({ _maxS: st._s, _items: [st] });
+      }
+    }
+    const mergedHazardStages = groupedHazards.map((g, gi) => {
+      if (g._items.length === 1) return g._items[0];
+      const seen = new Set(), hazards = [];
+      for (const h of g._items.flatMap(s => s.hazards || [])) {
+        const key = `${Math.round(h.x * 2)}|${Math.round(h.z * 2)}|${Math.round(h.radius * 2)}`;
+        if (!seen.has(key)) { seen.add(key); hazards.push(h); }
+      }
+      const ax = g._items.reduce((s, x) => s + x.pos[0], 0) / g._items.length, az = g._items.reduce((s, x) => s + x.pos[1], 0) / g._items.length;
+      return { ...g._items[0], id: `hazard_corridor_${gi}`, ruleId: null, label: '连续预警区', pos: [ax, az], hazards, hazardCount: hazards.length, order: Math.min(...g._items.map(x => x.order)) };
+    });
+    rawStages = [...nonHazardStages, ...mergedHazardStages];
+
     // Topological edges: rule triggered by killing enemies spawned in stage A must run after A.
     const stById = new Map(rawStages.map(s => [s.id, s]));
     const edges = new Map(rawStages.map(s => [s.id, new Set()]));
@@ -11294,7 +11342,8 @@
       if (!ready.length) ready = [...remaining];
       ready.sort((a, b) => {
         const sa = stById.get(a), sb = stById.get(b);
-        return (sa.step ?? 5000 + sortKey(sa)) - (sb.step ?? 5000 + sortKey(sb)) || (sa.step !== null && sb.step !== null ? sa.step - sb.step : 0) || sortKey(sa) - sortKey(sb) || sa.order - sb.order;
+        if (sa.step !== null && sb.step !== null && sa.step !== sb.step) return sa.step - sb.step;
+        return sortKey(sa) - sortKey(sb) || (sa.step ?? 0) - (sb.step ?? 0) || sa.order - sb.order;
       });
       const nextId = ready[0];
       remaining.delete(nextId);
@@ -11333,7 +11382,8 @@
         position: [st.pos[0], st.pos[1], st.hintY], newlySpawnedIds: fresh, objectiveIds: st.objectiveIds,
         enemyIds: activeIds, activeIds, activeCount: activeIds.length,
         count: activeIds.filter(id => enemyById.get(id)?.branch !== 'optional').length,
-        waveCount: fresh.length, p: 0, wavePressure: 0, basis: 'predicted',
+        hazards: st.hazards || [], hazardCount: (st.hazards || []).length,
+        waveCount: fresh.length, p: 0, meanP: 0, wavePressure: 0, hazardPressure: 0, basis: 'predicted',
       });
     }
     return { stages, hiddenAtStart, initiallyActiveIds: allAliveInitially };
@@ -11410,23 +11460,55 @@
     });
     const sorted = distances.slice().sort((a, b) => a - b);
 
-    // Fill stage pressures using the exact same pressure model.
+    // Stage intensity = peak encounter-zone pressure along route around stage position,
+    // combining alive enemy threat (same engine as spatial curve) + scripted damage_area hazards.
     const allEnemyResolved = id => {
       const e = eng.enemies.find(x => x.id === id);
       return e ? resolvedOf(e) : null;
     };
+    const hazardPressureAt = (x, y, z, hazards) => {
+      const vals = [];
+      for (const h of hazards || []) {
+        const hy = Number.isFinite(h.y) ? h.y : (eng.groundCached(h.x, h.z, y)?.y ?? y);
+        const dy = y - hy, dyAbs = Math.abs(dy);
+        const d3 = Math.hypot(x - h.x, z - h.z, dy);
+        const rad = Math.max(1.2, h.radius || 3);
+        const hw = Math.min(4.5, Math.max(0.35, (h.damage || 20) / 25)) * Math.min(1.8, Math.max(0.6, rad / 3));
+        const vFactor = Math.exp(-Math.max(0, dyAbs - 1.0) / eng.verticalLambda);
+        if (vFactor < 0.01) continue;
+        const v = hw * Math.exp(-d3 / Math.max(1.5, rad)) * vFactor;
+        if (v > 0.01) vals.push(v);
+      }
+      if (!vals.length) return 0;
+      vals.sort((a, b) => b - a);
+      // Avoidable telegraphs do not stack 100% simultaneously: top + partial secondary overlaps
+      return (vals[0] || 0) + 0.35 * (vals[1] || 0) + 0.12 * (vals[2] || 0);
+    };
+
     const stages = stageModel.stages;
     for (const st of stages) {
       if (st.kind === 'opening') {
-        st.p = Number(peak.v.toFixed(4)); st.wavePressure = st.p;
+        st.p = Number(peak.v.toFixed(4)); st.meanP = st.p; st.wavePressure = st.p; st.hazardPressure = 0; st.hazardCount = 0;
         st.s = peak.s; st.position = [peak.x, peak.z, peak.y];
       } else {
-        // Find grounded route point near stage's route anchor s (not naive planar extrapolation)
-        const nearestSample = samples.reduce((acc, s) => Math.abs(s.s - st.s) < Math.abs(acc.s - st.s) ? s : acc, samples[0]);
+        const anchorSample = samples.reduce((acc, s) => Math.abs(s.s - st.s) < Math.abs(acc.s - st.s) ? s : acc, samples[0]);
+        let zone = samples.filter(smp => Math.abs(smp.s - anchorSample.s) <= 12);
+        if (zone.length < 5) zone = samples.slice().sort((a, b) => Math.abs(a.s - anchorSample.s) - Math.abs(b.s - anchorSample.s)).slice(0, Math.min(5, samples.length));
         const activeSet = st.activeIds.map(allEnemyResolved).filter(Boolean);
         const waveSet = st.newlySpawnedIds.map(allEnemyResolved).filter(Boolean);
-        st.p = Number(eng.pressureAt(nearestSample.x, nearestSample.z, nearestSample.y, nearestSample.layer, activeSet, wallOcclusion).p.toFixed(4));
-        st.wavePressure = Number(eng.pressureAt(nearestSample.x, nearestSample.z, nearestSample.y, nearestSample.layer, waveSet, wallOcclusion).p.toFixed(4));
+        let maxTotal = -1, maxEnemy = 0, maxHaz = 0, sumTotal = 0, maxWave = 0;
+        for (const zs of zone) {
+          const ep = eng.pressureAt(zs.x, zs.z, zs.y, zs.layer, activeSet, wallOcclusion).p;
+          const hz = hazardPressureAt(zs.x, zs.y, zs.z, st.hazards);
+          const tot = ep + hz;
+          sumTotal += tot;
+          maxWave = Math.max(maxWave, eng.pressureAt(zs.x, zs.z, zs.y, zs.layer, waveSet, wallOcclusion).p);
+          if (tot > maxTotal) { maxTotal = tot; maxEnemy = ep; maxHaz = hz; }
+        }
+        st.p = Number(maxTotal.toFixed(4));
+        st.meanP = Number((sumTotal / Math.max(1, zone.length)).toFixed(4));
+        st.wavePressure = Number(maxWave.toFixed(4));
+        st.hazardPressure = Number(maxHaz.toFixed(4));
       }
     }
     const stageSamples = stages.map(st => {
