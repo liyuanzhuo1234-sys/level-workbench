@@ -4,8 +4,8 @@
   "name": "Level Workbench",
   "description": "Design 3D levels, freeform terrain, isometric ARPG & first-person gameplay, procedural art/VFX, and real-time cutscenes; export standalone playable HTML, Unity, UE or GLB.",
   "whenToUse": "Plan Design Intent, route gamedev/terrain/art/VFX/cutscene skills, author or patch AI_MAP_SPEC 3D levels, playtest First-Person or Isometric ARPG combat/triggers/cutscenes, review story nodes, or export standalone offline playable HTML, Unity, UE, or GLB.",
-  "version": "2.1.2",
-  "releaseNotes": "修复压力与热力四项底层问题：① 热力图按具体地表绑定敌人源并支持多归属网格，接壤同层地块正常扩散不漏算，桥下敌人不会给桥面加热；② 刷怪因果拓扑补全开局已存在敌群作为 kill/kill_all/clear_room 前置，远处先打波次不再被入口后续波次插队；③ 主线压力曲线排除 optional 支线与偏离主线可选路线上的敌人（branchMaxRouteDist 可调）；④ 热力颜色固定 0–10 色标不再按当前最大值归一，新增压力热力敌人集合下拉（跟随选中节点/开局/全部/指定波次），选中波次或剧情节点即更新 2D 与 3D 热力。无需新增权限。",
+  "version": "2.1.3",
+  "releaseNotes": "新增可选竞稿模式：同一AI会话比较三个轻量创意方案，以策划评价选出优胜，仅搭建一张白盒；默认关闭，支持按钮与竞稿模式关键词，不新增权限。",
   "minCindyVersion": "0.1.169",
   "entry": "main.js",
   "launch": "on-demand",
@@ -56,12 +56,126 @@
       }
     },
     {
+      "name": "submit_design_contest",
+      "description": "Optional concept contest for explicitly requested new-level creation. Compare exactly three lightweight pitches in the same AI session, rank using agent-rated design criteria, exclude unsupported concepts, and return the winning pitch and single mapKey. Not a playtest or independent review. Do not submit complete map JSONs. A contest session may build only the winning map.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "mapKey": {
+            "type": "string",
+            "description": "Fresh unused safe map key for the one winning concept."
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "playerExperience": {
+                  "type": "string"
+                },
+                "topology": {
+                  "type": "string"
+                },
+                "signatureMechanic": {
+                  "type": "string"
+                },
+                "tradeoff": {
+                  "type": "string"
+                },
+                "capabilityLimits": {
+                  "type": "string"
+                },
+                "beats": {
+                  "type": "array",
+                  "minItems": 3,
+                  "maxItems": 5,
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "runtimeFit": {
+                  "type": "string",
+                  "enum": [
+                    "supported",
+                    "limited",
+                    "unsupported"
+                  ]
+                },
+                "scores": {
+                  "type": "object",
+                  "properties": {
+                    "briefFit": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 5
+                    },
+                    "originality": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 5
+                    },
+                    "spatialPlay": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 5
+                    },
+                    "pacing": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 5
+                    },
+                    "feasibility": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 5
+                    }
+                  },
+                  "required": [
+                    "briefFit",
+                    "originality",
+                    "spatialPlay",
+                    "pacing",
+                    "feasibility"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "playerExperience",
+                "topology",
+                "signatureMechanic",
+                "tradeoff",
+                "capabilityLimits",
+                "beats",
+                "runtimeFit",
+                "scores"
+              ]
+            }
+          }
+        },
+        "required": [
+          "mapKey",
+          "candidates"
+        ]
+      }
+    },
+    {
       "name": "plan_design_intent",
       "description": "Establish and persist Design Intent, run unified scope-aware Skill Router (no ARPG fallback when genre is unspecified), and auto-deliver baseline playbooks, prioritized architecture sections, and task-matched upstream preview excerpts in skillRoute.localManualReads. Auto-delivered knowledge is only a starting baseline — assess knowledge sufficiency before designing and proactively call query_knowledge_skills({ mode: 'search' }) + mode: 'read' for uncovered topics on complex tasks.",
       "parameters": {
         "type": "object",
         "properties": {
           "brief": { "type": "string", "title": "Design Brief", "description": "User's level idea or goal summary." },
+          "creationMode": { "type": "string", "enum": ["standard", "contest"], "description": "Use contest ONLY when explicitly requested by user; three conceptual pitches, then one winning map." },
           "semanticClassification": { "type": "object", "title": "Agent Semantic Classification", "description": "Structured classification by the active Agent: { primaryGenre, secondaryGenres[], coreMechanics[], supportingMechanics[], focusAreas[], requestedUpstreamSkills[], reasoning }. For architecture, use current-request focusAreas such as walls, openings, roof, vertical, spatial, whole-building-review, worship, offices, atria, industry, healthcare, public interiors." },
           "designIntent": { "type": "object", "title": "Structured Design Intent", "description": "Explicit fields: genre, secondaryGenres, subgenre, goal, playerCapabilities, coreMechanics, supportingMechanics, targetEngine, coreLoop, targetEmotions, topology, pacingProfile, openingStyle, combatFocus, combatCoverStyle, branchPayoffTypes, keyConstraints, creativeOverrides, acceptedHeuristics, appliedSkills." },
           "mapKey": { "type": "string", "title": "Bind To Map Key", "description": "Optional existing saved map key to attach meta.designIntent onto." },

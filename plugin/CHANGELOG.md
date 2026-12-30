@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.3] - 2026-12-31
+
+- Optional concept contest (AI Co-Design toolbar, or prefix `竞稿模式：` / `/contest`): one AI session, exactly three short and materially different pitches, weighted agent-judgment rubric and capability feasibility screening; only the selected design is built. No extra model sessions, no three full maps, no offline fake competition. Default Discuss/Draft workflows remain unchanged. Contest selection is persisted with the session and map writes are gated until selection and restricted to the winning map key.
+
 ## [2.1.2] - 2026-12-31
 
 ### P0 / P1 Fixes from Repro Reports

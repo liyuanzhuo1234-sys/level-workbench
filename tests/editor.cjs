@@ -19,6 +19,22 @@ const root=path.resolve(__dirname,'../plugin');
       __workbench.loadMap('test',m);
     });
     const $=s=>page.locator('#'+s);
+    // Contest is opt-in; the toolbar prevents offline builds and resets to normal mode.
+    await $('aiGenToggleBtn').click();
+    assert.equal(await $('aiStyleContestBtn').getAttribute('aria-pressed'),'false');
+    await $('aiStyleContestBtn').click();
+    assert.equal(await $('aiStyleContestBtn').getAttribute('aria-pressed'),'true');
+    assert(await $('aiOfflineSeedBtn').isDisabled());
+    assert(await $('aiAttachMapChk').isDisabled());
+    assert(await $('aiContinueBtn').isHidden());
+    await $('aiStyleContestBtn').click();
+    assert.equal(await $('aiStyleContestBtn').getAttribute('aria-pressed'),'false');
+    assert(await $('aiOfflineSeedBtn').isEnabled());
+    await $('aiBriefInput').fill('竞稿模式：自由创作');
+    assert(await $('aiOfflineSeedBtn').isDisabled());
+    await $('aiBriefInput').fill('');
+    assert(await $('aiOfflineSeedBtn').isEnabled());
+    await $('aiGenToggleBtn').click();
     await $('navBuildBtn').click();
     await $('regionBtn').click();
     async function drag(){

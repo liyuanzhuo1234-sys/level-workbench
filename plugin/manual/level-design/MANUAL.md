@@ -16,6 +16,17 @@ For full designs, use spatialProgram as a starting sketch. Adapt it to the brief
 
 A canvas region request uses preview_region only. Keep immutable context and boundary connections intact. Return the requested local change for preview and leave confirmation to the designer.
 
+## Optional concept contest (竞稿模式)
+
+Use ONLY when a user selects the toolbar mode or explicitly requests it (e.g. `竞稿模式：做一个有趣的被淹没古城关卡` or `/contest ...`). Default workflows and local edits do not generate alternatives. This is creative concept competition, not three complete maps or independent AI reviewers.
+
+1. Call `plan_design_intent({brief, creationMode:"contest", semanticClassification})` without an existing mapKey; assess knowledge coverage and read relevant missing skills. Preserve actual user constraints.
+2. In the same session propose exactly three concise, genuinely distinct pitches: player experience, spatial topology, signature mechanic, 3–5 gameplay beats, tradeoff, runtime feasibility/limits. Prefer different ways to play over different themes or forced branches.
+3. Score each on brief fit, originality, spatial play, pacing and feasibility (integer 1–5, explicitly subjective design judgment); call `submit_design_contest({mapKey,candidates})` with a fresh unused key. The tool ranks pitches and excludes unsupported core mechanics. It returns one winner. Do not build defeated concepts or spawn extra model tasks.
+4. Briefly explain why the winner wins. Unless user explicitly asks to select, automatically build only the winning map using normal create/import/patch tools and real shared runtime mechanisms. Run normal validation, pacing analysis and light self-review, max 3 hard-constraint repair passes. Show the comparison plus honest validation results; unsupported mechanics remain explicit, never fake playability to improve a score.
+
+Cindy co-design sessions have a persisted pending/selected guard: no map creation/patch before selection, only the winning key afterward. Direct tool calls without a session ID can compare concepts but cannot enforce session writes. Offline seed is not a creative judge. The pitches and scores are planning records, not playable exports or measured fun metrics.
+
 ## 1. Non-Negotiable Workflow Rules
 
 1. **Agent-First Semantic Classification & Design Intent**: Before writing any whitebox JSON, perform semantic classification in your own reasoning (`primaryGenre`, `secondaryGenres`, `coreMechanics`, `supportingMechanics`, `focusAreas`, `requestedUpstreamSkills`, `reasoning`) and pass `semanticClassification` to `plan_design_intent`. (When omitted, the router transparently falls back to a rule-based weighted keyword matcher labeled `heuristic_keyword_fallback`—never misrepresented as an independent LLM call.)

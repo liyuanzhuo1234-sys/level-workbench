@@ -66,6 +66,9 @@
       exitTool: 'Exit Tool (Esc)',
       styleDiscuss: '💬 Discuss First (Align Plan -> Build)',
       styleDraft: '⚡ Draft First -> Iterate',
+      styleContest: 'Concept Contest · Pick One of Three',
+      contestPlaceholder: 'Describe the theme and constraints; AI compares three concepts and builds only the winner…',
+      contestOfflineDisabled: 'Concept Contest requires Cindy AI co-design; offline seed cannot judge creative proposals.',
       attachCurrent: 'Attach current map & notes',
       startSession: '🚀 Start Cindy Co-Design Chat',
       continueSession: '💬 Send to Bound Chat',
@@ -212,6 +215,9 @@
       exitTool: '退出当前工具 (Esc)',
       styleDiscuss: '💬 沟通先行（先对齐方案再出图）',
       styleDraft: '⚡ 先出初版白盒再迭代',
+      styleContest: '竞稿模式 · 三案选一',
+      contestPlaceholder: '描述主题与约束，AI 比较三个方案，只搭建优胜白盒…',
+      contestOfflineDisabled: '竞稿需要 Cindy AI 共创；离线底图无法评判创意方案。',
       attachCurrent: '附带当前图与批注',
       startSession: '🚀 开启 Cindy 共创对话',
       continueSession: '💬 发回当前会话继续聊',
@@ -311,6 +317,8 @@
 
   let currentLang = 'en';
   let designStyle = 'discuss';
+  const contestKeyword = brief => /^\s*(?:竞稿模式\s*[:：]|\/contest(?:\s+|[:：]))/i.test(String(brief || ''));
+  const contestActive = () => designStyle === 'contest' || contestKeyword($('aiBriefInput')?.value);
   let savedRoute = null;
   let guideDismissed = false;
   let tasksCaps = { available: false, remoteRoutes: false, messageContext: false };
@@ -528,14 +536,19 @@
     }
 
     const contBtn = $('aiContinueBtn');
-    if (contBtn) contBtn.hidden = !canDirectContinue;
+    if (contBtn) contBtn.hidden = !canDirectContinue || contestActive();
+    const attach = $('aiAttachMapChk');
+    if (attach) attach.disabled = contestActive();
+    const offline = $('aiOfflineSeedBtn');
+    if (offline) { offline.disabled = contestActive(); offline.title = contestActive() ? t('contestOfflineDisabled') : ''; }
 
     const copyCtxBtn = $('aiCopyCtxBtn');
     if (copyCtxBtn) copyCtxBtn.hidden = !isUserSideCanvas;
 
     const input = $('aiBriefInput');
     if (input) {
-      if (canDirectContinue) input.placeholder = t('briefPlaceholderContinue');
+      if (contestActive()) input.placeholder = t('contestPlaceholder');
+      else if (canDirectContinue) input.placeholder = t('briefPlaceholderContinue');
       else input.placeholder = designStyle === 'draft' ? t('briefPlaceholderDraft') : t('briefPlaceholderDiscuss');
     }
 
@@ -1083,6 +1096,7 @@
     const bar = $('aiGenBar');
     const discussBtn = $('aiStyleDiscussBtn');
     const draftBtn = $('aiStyleDraftBtn');
+    const contestBtn = $('aiStyleContestBtn');
     const pickBtn = $('aiModelPickBtn');
     const attachChk = $('aiAttachMapChk');
     const input = $('aiBriefInput');
@@ -1100,11 +1114,13 @@
     }
 
     const setStyle = next => {
-      designStyle = next === 'draft' ? 'draft' : 'discuss';
+      designStyle = ['draft','contest'].includes(next) ? next : 'discuss';
       discussBtn.classList.toggle('active', designStyle === 'discuss');
       discussBtn.setAttribute('aria-pressed', String(designStyle === 'discuss'));
       draftBtn.classList.toggle('active', designStyle === 'draft');
       draftBtn.setAttribute('aria-pressed', String(designStyle === 'draft'));
+      contestBtn.classList.toggle('active', designStyle === 'contest');
+      contestBtn.setAttribute('aria-pressed', String(designStyle === 'contest'));
       syncCoDesignUi();
     };
 
@@ -1116,6 +1132,8 @@
     });
     discussBtn.addEventListener('click', () => setStyle('discuss'));
     draftBtn.addEventListener('click', () => setStyle('draft'));
+    contestBtn.addEventListener('click', () => setStyle(designStyle === 'contest' ? 'discuss' : 'contest'));
+    input.addEventListener('input', syncCoDesignUi);
     pickBtn.addEventListener('click', openNativeModelPicker);
     attachChk.addEventListener('change', syncCoDesignUi);
 
@@ -1131,7 +1149,8 @@
       const brief = (input.value || '').trim();
       if (!brief) { setStatus(t('statusEmptyBrief'), true); return; }
       const wb = window.__workbench;
-      const attach = Boolean(attachChk.checked && wb?.state?.key);
+      const isContest = contestActive();
+      const attach = Boolean(!isContest && attachChk.checked && wb?.state?.key);
       startBtn.disabled = true;
       const prevLabel = startBtn.textContent;
       startBtn.textContent = t('working');
@@ -1140,7 +1159,7 @@
         await flushAllSaves();
         const resp = await requestBrain('start-codesign-session', {
           brief,
-          style: designStyle,
+          style: isContest ? 'contest' : designStyle,
           route: savedRoute,
           ...(attach ? { mapKey: wb.state.key, mapData: wb.state.data, selectedId: wb.state.selected || null, notes: currentReviewNotes() } : {}),
         }, { timeoutMs: 30000 });
@@ -1150,6 +1169,7 @@
         }
         if (resp.bindings) bindings = resp.bindings;
         input.value = '';
+        if (isContest) setStyle('discuss'); // one opt-in for this creation, not every later request
         syncCoDesignUi();
         setStatus(`${t('statusStarted')}${resp.title || resp.taskId}`);
       } catch (err) {
@@ -1200,11 +1220,15 @@
       const wb = window.__workbench;
       const brief = (input.value || '').trim();
       const lines = [];
-      if (brief) lines.push(brief);
-      if (wb?.state?.key) lines.push(`[Level Canvas] mapKey: ${wb.state.key}${wb.state.selected ? `, selected: ${wb.state.selected}` : ''}`);
-      const notes = currentReviewNotes();
-      if (notes.length) lines.push(`Review notes: ${JSON.stringify(notes)}`);
-      lines.push('Please read latest map via level-workbench get_edit_context / get_map, discuss or apply_patch, and refresh the canvas.');
+      if (brief) lines.push(contestActive() && !contestKeyword(brief) ? '竞稿模式：' + brief : brief);
+      if (contestActive()) {
+        lines.push('Use level-workbench plan_design_intent with creationMode: contest, submit_design_contest, then build only the winning NEW map.');
+      } else {
+        if (wb?.state?.key) lines.push(`[Level Canvas] mapKey: ${wb.state.key}${wb.state.selected ? `, selected: ${wb.state.selected}` : ''}`);
+        const notes = currentReviewNotes();
+        if (notes.length) lines.push(`Review notes: ${JSON.stringify(notes)}`);
+        lines.push('Please read latest map via level-workbench get_edit_context / get_map, discuss or apply_patch, and refresh the canvas.');
+      }
       try {
         await navigator.clipboard.writeText(lines.join('\n'));
         setStatus(t('statusCopied'));
@@ -1214,6 +1238,7 @@
     }
 
     async function runOfflineSeed() {
+      if (contestActive()) { setStatus(t('contestOfflineDisabled'), true); return; }
       const brief = (input.value || '').trim() || (currentLang === 'zh-CN' ? '双层遗迹副本，带机关和撤离点' : 'Two-floor ruins with mechanism and extraction');
       const wb = window.__workbench;
       if (!window.LevelPipeline) return;
@@ -1253,7 +1278,7 @@
     input.addEventListener('keydown', ev => {
       if (ev.key !== 'Enter') return;
       ev.preventDefault();
-      if (!continueBtn.hidden) continueBoundSession();
+      if (!continueBtn.hidden && !contestActive()) continueBoundSession();
       else startNewCoDesign();
     });
   }
