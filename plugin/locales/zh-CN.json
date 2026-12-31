@@ -1,166 +1,467 @@
 {
   "name": "白盒图台",
-  "description": "AI 驱动的三维关卡、自由地形、第一人称与斜俯视 ARPG 玩法、程序化美术特效与实时过场演出原型工作台，支持导出独立离线 HTML 试玩版及 Unity/UE/GLB。",
-  "whenToUse": "需要规划 Design Intent、调用游戏开发与自然地形/斜俯视 ARPG/程序化美术/特效/过场演出知识、共创与局部修补关卡、在 3D 第一人称或斜俯视角中试玩战斗/机关/演出、审核任务节点，或导出独立离线 HTML 试玩版及 Unity/UE/GLB 时找我。",
-  "mainView": { "title": "白盒图台" },
-  "taskView": { "title": "关卡画布" },
+  "description": "用自然语言设计、编辑并试玩 3D 白盒关卡，支持 NPC 带路护送、逐句对白、主线导航和离线 HTML 导出。",
+  "whenToUse": "暗黑式、暗黑破坏神类、Diablo-like、大菠萝、刷宝地牢等短提示可自主检索知识库并设计原创关卡。设计、生成或修改 3D 白盒关卡，NPC 带路、掉队等待、跟随和护送，流程文档逐项还原、原文对白、边走边说，MMO 主线任务指引与动态虚线导航，室内外和自然地形，斜俯视 ARPG 或第一人称试玩，程序化美术、特效、过场演出与节奏分析，导入预检、局部修复及离线 HTML、Unity、UE、GLB 导出。",
+  "mainView": {
+    "title": "白盒图台"
+  },
+  "taskView": {
+    "title": "关卡画布"
+  },
   "tools": {
-    "preview_region": { "description": "将框选区修改提案送到画布校验和预览，仅用于带票据的局部提案任务，不保存地图。" },
+    "preview_region": {
+      "description": "将框选区修改提案送到画布校验和预览，仅用于带票据的局部提案任务，不保存地图。"
+    },
     "plan_design_intent": {
-      "description": "建立并持久化 Design Intent，执行统一任务范围识别的 Skill Router（无品类时不回退 ARPG）。自动投递仅为基础知识，复杂任务设计前应评估知识充分性并主动检索精读。",
+      "description": "新关卡第一步传原话。读 MANUAL.md，主动用 query_knowledge_skills 查读技法。暗黑式等短提示按 adventurePlan 自主设计玩法、回报与指引。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 建立并持久化 Design Intent 并执行统一 Skill Router（无品类时不回退 ARPG）。自动返回并交付：npcBehaviorCapability（通用 NPC 带路/跟随/定点等待/护送/分段停留配置与默认值、7 态状态、触发器与动作、口语映射，无需用户知道字段名）、spaceSemantics（自动判定各段户外自由地块或室内 Room 及 meta.spacePlan 绑定规则）、capabilityCatalog（由运行时校验规则直接生成的合法触发器/动作类型、必填参数与示例）和 artVfxPlan（氛围/玩法反馈/剧情表现/视觉引导编排计划），并在 localManualReads.sections 自动精读对应规范速查。复杂任务主动用 query_knowledge_skills 补查。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
       "parameters": {
-        "/properties/brief": { "title": "设计需求摘要", "description": "用户的关卡想法或目标概述。" },
-        "/properties/designIntent": { "title": "结构化设计意图", "description": "显式字段：主/次品类、核心/辅助玩法、玩家能力、目标引擎、节奏与创意覆写等。" },
-        "/properties/mapKey": { "title": "绑定地图标识", "description": "可选：同步写入已有已保存地图的 meta.designIntent。" },
-        "/properties/stage": { "title": "当前阶段", "description": "工作阶段（plan/build/patch/critic/review）。" },
-        "/properties/deepResearch": { "title": "深度研究模式", "description": "复杂混合任务时放宽知识模块加载数。" },
-        "/properties/includePlaybooks": { "title": "自动附带品类与工艺手册", "description": "路由时自动返回主品类与核心工艺实战段落（默认 true）。" },
-        "/properties/includeUpstreamDigests": { "title": "自动附带上游技能要点卡", "description": "路由时为命中的 1–4 项上游游戏开发技能附带可执行摘要与章节目录（默认 true）。" }
+        "/properties/brief": {
+          "title": "设计需求摘要",
+          "description": "用户的关卡想法或目标自然语言概述（可直接包含“村民带路”“让他等我”“保护他直到目的地”“森林穿过峡谷进入神殿”等自然表述，无需字段术语）。"
+        },
+        "/properties/designIntent": {
+          "title": "结构化设计意图",
+          "description": "显式字段：主/次品类、核心/辅助玩法、玩家能力、目标引擎、节奏与创意覆写等。"
+        },
+        "/properties/mapKey": {
+          "title": "绑定地图标识",
+          "description": "可选：同步写入已有已保存地图的 meta.designIntent。"
+        },
+        "/properties/stage": {
+          "title": "当前阶段",
+          "description": "工作阶段（plan/build/patch/critic/review）。"
+        },
+        "/properties/deepResearch": {
+          "title": "深度研究模式",
+          "description": "复杂混合任务时放宽知识模块加载数。"
+        },
+        "/properties/includePlaybooks": {
+          "title": "自动附带品类与工艺手册",
+          "description": "路由时自动返回主品类与核心工艺实战段落（默认 true）。"
+        },
+        "/properties/includeUpstreamDigests": {
+          "title": "自动附带上游技能要点卡",
+          "description": "路由时为命中的 1–4 项上游游戏开发技能附带可执行摘要与章节目录（默认 true）。"
+        },
+        "/properties/semanticClassification": {
+          "description": "当前 Agent 的结构化语义分类 { primaryGenre, secondaryGenres[], coreMechanics[], focusAreas[], requestedUpstreamSkills[], reasoning }。规划室内外空间语义与玩法路由时请尽量提供（如 primaryGenre:\"isometric-arpg\", coreMechanics:[\"npc_escort\",\"companion_guide\"]）。"
+        }
       }
     },
     "query_knowledge_skills": {
-      "description": "任务范围感知 Skill Router、中英双语全库检索（本地手册+建筑空间+79项上游技能）、目录查询、原版按需精读与五阶段审计（推荐/检索/预览/精读/应用严格分离）。",
+      "description": "知识路由与中英双语全库检索（本地手册+建筑空间+79项上游技能）。NPC 引导/跟随/护送读 references/npc-behavior-orchestration.md；户外自由地块/室内 Room/室内外拼接读 references/indoor-outdoor-space-semantics.md 与 craft/natural-terrain.md；程序化美术特效主动编排读 references/art-vfx-orchestration.md 与相关 craft 模块。支持 route / search / list / read / audit。",
       "parameters": {
-        "/properties/mode": { "title": "操作模式", "description": "route（语义路由并直出要点包）、search（跨全库全文与标题检索）、list（目录筛选）、read（原版按需精读）、audit（审计日志）。" },
-        "/properties/brief": { "title": "需求摘要", "description": "用于语义路由的任务描述。" },
-        "/properties/primaryGenre": { "title": "主品类", "description": "大模型识别的主游戏品类。" },
-        "/properties/secondaryGenres": { "title": "次品类", "description": "混合玩法的次品类列表。" },
-        "/properties/coreMechanics": { "title": "核心玩法", "description": "核心玩法机制列表。" },
-        "/properties/supportingMechanics": { "title": "辅助玩法", "description": "辅助玩法机制列表。" },
-        "/properties/playerCapabilities": { "title": "玩家能力", "description": "已启用的玩家能力列表。" },
-        "/properties/targetEngine": { "title": "目标引擎", "description": "目标引擎（unity/unreal/godot 等）。" },
-        "/properties/requestedUpstreamSkills": { "title": "指定原版 Skill", "description": "由大模型语义直接挑选的原版 Skill ID。" },
-        "/properties/stage": { "title": "任务阶段", "description": "当前任务阶段。" },
-        "/properties/deepResearch": { "title": "深度研究", "description": "是否启用扩展知识组合。" },
-        "/properties/includePlaybooks": { "title": "附带品类与工艺手册", "description": "route 模式下自动返回主品类与首选工艺实战段落（默认 true）。" },
-        "/properties/includeUpstreamDigests": { "title": "附带上游技能要点卡", "description": "route 模式下自动附带上游技能摘要与章节目录（默认 true）。" },
-        "/properties/scope": { "title": "检索范围", "description": "search 模式范围：all（全库）、workbench（本地手册）、architecture（建筑与空间）、upstream（79项上游技能）。" },
-        "/properties/category": { "title": "目录分类", "description": "按分类筛选 list 结果。" },
-        "/properties/query": { "title": "检索关键词", "description": "search 或 list 模式的检索词（支持中英文多词）。" },
-        "/properties/skillId": { "title": "单个 Skill ID", "description": "按需读取的单个原版 Skill ID。" },
-        "/properties/skillIds": { "title": "多个 Skill ID", "description": "单次最多按需读取 3 份原版 Skill。" },
-        "/properties/includeReferences": { "title": "附带 References", "description": "读取时是否包含原版 references/*.md。" },
-        "/properties/referenceName": { "title": "参考文件过滤", "description": "仅读取名称匹配的参考文档。" },
-        "/properties/includeScripts": { "title": "附带脚本", "description": "读取时是否包含原版 scripts/*。" },
-        "/properties/reason": { "title": "调用理由", "description": "真实写入审计日志的加载理由。" },
-        "/properties/applicability": { "title": "适用说明", "description": "该 Skill 对本次任务的适用范围说明。" },
-        "/properties/limit": { "title": "日志条数上限", "description": "audit 模式返回条数上限（1–100）。" }
+        "/properties/mode": {
+          "title": "操作模式",
+          "description": "route（语义路由并直出要点包）、search（跨全库全文与标题检索）、list（目录筛选）、read（原版按需精读）、audit（审计日志）。"
+        },
+        "/properties/brief": {
+          "title": "需求摘要",
+          "description": "用于语义路由的任务描述。"
+        },
+        "/properties/primaryGenre": {
+          "title": "主品类",
+          "description": "大模型识别的主游戏品类。"
+        },
+        "/properties/secondaryGenres": {
+          "title": "次品类",
+          "description": "混合玩法的次品类列表。"
+        },
+        "/properties/coreMechanics": {
+          "title": "核心玩法",
+          "description": "核心玩法机制列表。"
+        },
+        "/properties/supportingMechanics": {
+          "title": "辅助玩法",
+          "description": "辅助玩法机制列表。"
+        },
+        "/properties/playerCapabilities": {
+          "title": "玩家能力",
+          "description": "已启用的玩家能力列表。"
+        },
+        "/properties/targetEngine": {
+          "title": "目标引擎",
+          "description": "目标引擎（unity/unreal/godot 等）。"
+        },
+        "/properties/requestedUpstreamSkills": {
+          "title": "指定原版 Skill",
+          "description": "由大模型语义直接挑选的原版 Skill ID。"
+        },
+        "/properties/stage": {
+          "title": "任务阶段",
+          "description": "当前任务阶段。"
+        },
+        "/properties/deepResearch": {
+          "title": "深度研究",
+          "description": "是否启用扩展知识组合。"
+        },
+        "/properties/includePlaybooks": {
+          "title": "附带品类与工艺手册",
+          "description": "route 模式下自动返回主品类与首选工艺实战段落（默认 true）。"
+        },
+        "/properties/includeUpstreamDigests": {
+          "title": "附带上游技能要点卡",
+          "description": "route 模式下自动附带上游技能摘要与章节目录（默认 true）。"
+        },
+        "/properties/scope": {
+          "title": "检索范围",
+          "description": "search 模式范围：all（全库）、workbench（本地手册）、architecture（建筑与空间）、upstream（79项上游技能）。"
+        },
+        "/properties/category": {
+          "title": "目录分类",
+          "description": "按分类筛选 list 结果。"
+        },
+        "/properties/query": {
+          "title": "检索关键词",
+          "description": "search 或 list 模式的检索词（支持中英文多词）。"
+        },
+        "/properties/skillId": {
+          "title": "单个 Skill ID",
+          "description": "按需读取的单个原版 Skill ID。"
+        },
+        "/properties/skillIds": {
+          "title": "多个 Skill ID",
+          "description": "单次最多按需读取 3 份原版 Skill。"
+        },
+        "/properties/includeReferences": {
+          "title": "附带 References",
+          "description": "读取时是否包含原版 references/*.md。"
+        },
+        "/properties/referenceName": {
+          "title": "参考文件过滤",
+          "description": "仅读取名称匹配的参考文档。"
+        },
+        "/properties/includeScripts": {
+          "title": "附带脚本",
+          "description": "读取时是否包含原版 scripts/*。"
+        },
+        "/properties/reason": {
+          "title": "调用理由",
+          "description": "真实写入审计日志的加载理由。"
+        },
+        "/properties/applicability": {
+          "title": "适用说明",
+          "description": "该 Skill 对本次任务的适用范围说明。"
+        },
+        "/properties/limit": {
+          "title": "日志条数上限",
+          "description": "audit 模式返回条数上限（1–100）。"
+        }
       }
     },
     "measure_player_metrics": {
       "description": "使用与 3D 漫游共享的 60Hz 固定步长物理实测跳高/跨距/滞空/净空裁切，并可计算地图动态可达性。",
       "parameters": {
-        "/properties/key": { "title": "地图标识", "description": "可选：读取地图的 meta.player 并执行动态可达分析。" },
-        "/properties/mapJson": { "title": "地图 JSON", "description": "可选：直接分析内联地图 JSON。" },
-        "/properties/player": { "title": "玩家能力覆写", "description": "可选：显式指定 player/climb/jump 参数。" },
-        "/properties/ceilingClearanceM": { "title": "天花板净空(m)", "description": "可选：测试低顶天花板对跳跃的裁切影响。" }
+        "/properties/key": {
+          "title": "地图标识",
+          "description": "可选：读取地图的 meta.player 并执行动态可达分析。"
+        },
+        "/properties/mapJson": {
+          "title": "地图 JSON",
+          "description": "可选：直接分析内联地图 JSON。"
+        },
+        "/properties/player": {
+          "title": "玩家能力覆写",
+          "description": "可选：显式指定 player/climb/jump 参数。"
+        },
+        "/properties/ceilingClearanceM": {
+          "title": "天花板净空(m)",
+          "description": "可选：测试低顶天花板对跳跃的裁切影响。"
+        }
       }
     },
     "list_maps": {
       "description": "列出已保存草稿与内置地图，返回当前会话绑定。",
       "parameters": {
-        "/properties/includeBuiltins": { "title": "包含内置地图", "description": "是否包含内置示例地图（默认 true）。" }
+        "/properties/includeBuiltins": {
+          "title": "包含内置地图",
+          "description": "是否包含内置示例地图（默认 true）。"
+        }
       }
     },
     "get_map": {
       "description": "按 key 读取地图，返回版本号 revision、lastEditor、历史版本摘要、校验与三层诊断。",
       "parameters": {
-        "/properties/key": { "title": "地图标识", "description": "来自 list_maps 的地图 key。" },
-        "/properties/includeJson": { "title": "包含完整 JSON", "description": "是否返回完整 JSON（默认 true，传 false 节省 token）。" }
+        "/properties/key": {
+          "title": "地图标识",
+          "description": "来自 list_maps 的地图 key。"
+        },
+        "/properties/includeJson": {
+          "title": "包含完整 JSON",
+          "description": "是否返回完整 JSON（默认 true，传 false 节省 token）。"
+        }
       }
     },
     "get_edit_context": {
       "description": "提取选中实体周边 1–2 跳最小上下文切片、revision、编辑记录、邻近机关/事件与批注。",
       "parameters": {
-        "/properties/key": { "title": "地图标识", "description": "目标地图 key。" },
-        "/properties/selectedId": { "title": "选中实体 ID", "description": "可选：聚焦的房间/物件/敌人/门/楼梯/连线/事件 ID。" },
-        "/properties/hops": { "title": "邻房跳数", "description": "邻域半径（默认选中 1 跳，未选 2 跳，最大 4）。" }
+        "/properties/key": {
+          "title": "地图标识",
+          "description": "目标地图 key。"
+        },
+        "/properties/selectedId": {
+          "title": "选中实体 ID",
+          "description": "可选：聚焦的房间/物件/敌人/门/楼梯/连线/事件 ID。"
+        },
+        "/properties/hops": {
+          "title": "邻房跳数",
+          "description": "邻域半径（默认选中 1 跳，未选 2 跳，最大 4）。"
+        }
       }
     },
     "create_or_update_map": {
-      "description": "创建或保存关卡地图，支持版本号冲突检测与 allowDraft 草稿模式。",
+      "description": "按 MANUAL.md 自主补齐设计空白。用 appliedSkills 说明实际查读的知识如何影响地图 ID，检查 adventureReview.gaps。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 创建或保存标准 AI_MAP_SPEC v1 地图（含通用 NPC faction/behavior、npc_* 触发器与 set/start/pause/resume_npc_behavior 动作、storyNodes 真实 NPC 目标、meta.spacePlan 室内外双向空间绑定）。户外流程必须用 terrain.surfaces，室内段必须真 indoor Room+顶盖+门洞且接缝可达；任务完成按 NPC 真实到达判定，玩家先跑终点不算。保存前自动预检：失败返回 preflight.fieldErrors（suggestion 与 correctExample）及 surgicalPatch——只改出错字段局部重试，勿重写整张地图。支持 preflightOnly:true 只预检不保存。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
       "parameters": {
-        "/properties/key": { "title": "地图标识", "description": "合法地图 key。" },
-        "/properties/mapJson": { "title": "地图 JSON", "description": "AI_MAP_SPEC v1（+ v1.5 玩法扩展）JSON 对象。" },
-        "/properties/designIntent": { "title": "设计意图", "description": "可选：同步写入 meta.designIntent。" },
-        "/properties/autoSnap": { "title": "自动几何吸附", "description": "自动吸附门/路线/敌人净空（默认 false）。" },
-        "/properties/allowDraft": { "title": "允许保存未完草稿", "description": "存在未解决硬约束时仍允许保存草稿（明确标为未通过硬约束）。" },
-        "/properties/expectedRevision": { "title": "期望版本号", "description": "乐观并发检测版本号。" },
-        "/properties/forceOverwrite": { "title": "强制覆盖", "description": "跳过版本冲突保护（默认 false）。" },
-        "/properties/origin": { "title": "修改来源", "description": "区分自动修复 auto_repair 与用户主动修改 user_requested。" },
-        "/properties/openCanvas": { "title": "打开侧边画布", "description": "自动打开侧边关卡画布（默认 true）。" }
+        "/properties/key": {
+          "title": "地图标识",
+          "description": "合法地图 key。"
+        },
+        "/properties/mapJson": {
+          "title": "地图 JSON",
+          "description": "AI_MAP_SPEC v1 地图 JSON（NPC 放 enemies[] 配 faction 与 behavior；事件写 events[]；空间段绑定写 meta.spacePlan.segments）。 v2.3: dialogues[], meta.flowManifest.items[], meta.questGuide, storyNodes[].guideTargetId / retryTargetId."
+        },
+        "/properties/designIntent": {
+          "title": "设计意图",
+          "description": "可选：同步写入 meta.designIntent。"
+        },
+        "/properties/autoSnap": {
+          "title": "自动几何吸附",
+          "description": "自动吸附门/路线/敌人净空（默认 false）。"
+        },
+        "/properties/allowDraft": {
+          "title": "允许保存未完草稿",
+          "description": "存在未解决硬约束时仍允许保存草稿（明确标为未通过硬约束）。"
+        },
+        "/properties/expectedRevision": {
+          "title": "期望版本号",
+          "description": "乐观并发检测版本号。"
+        },
+        "/properties/forceOverwrite": {
+          "title": "强制覆盖",
+          "description": "跳过版本冲突保护（默认 false）。"
+        },
+        "/properties/origin": {
+          "title": "修改来源",
+          "description": "区分自动修复 auto_repair 与用户主动修改 user_requested。"
+        },
+        "/properties/openCanvas": {
+          "title": "打开侧边画布",
+          "description": "自动打开侧边关卡画布（默认 true）。"
+        },
+        "/properties/preflightOnly": {
+          "title": "仅预检不保存",
+          "description": "传 true 只执行完整预检并返回 preflight 与 surgicalPatch，不写入地图库。"
+        }
       }
     },
     "apply_patch": {
-      "description": "字段级安全合并修补（或显式整对象替换）、支持无 patch 仅提交 acceptedHeuristics、版本回滚、冲突检测。",
+      "description": "收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 字段级安全合并修补（mergeMode:\"merge\" 支持 upsertEnemies/Events/Links/Routes/TerrainSurfaces/Rooms/StoryNodes 与 meta.spacePlan 合并）。用于给 NPC 改 faction/behavior、增删改 NPC 行为事件、做室内外空间段局部修正，以及修复校验报错：严格只改出错字段（优先用返回的 surgicalPatch 或仅含出错实体字段的 upsert），绝不重新生成整张地图。支持 preflightOnly:true 只预检不保存。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
       "parameters": {
-        "/properties/key": { "title": "源地图标识", "description": "待修补的地图 key。" },
-        "/properties/patch": { "title": "局部补丁对象", "description": "仅提交 acceptedHeuristics/designIntent/rollbackToRevision 时可省略。" },
-        "/properties/mergeMode": { "title": "合并语义", "description": "merge（默认字段级深合并）或 replace（整实体替换）。" },
-        "/properties/saveAsKey": { "title": "另存为标识", "description": "修改内置地图时必填。" },
-        "/properties/designIntent": { "title": "更新设计意图", "description": "合并写入 meta.designIntent。" },
-        "/properties/acceptedHeuristics": { "title": "创意例外理由", "description": "{ code, rationale } 数组，合理解释偏离启发式的设计决策。" },
-        "/properties/expectedRevision": { "title": "期望版本号", "description": "检测用户 2D 手改与 AI 并发修改冲突。" },
-        "/properties/forceOverwrite": { "title": "强制覆盖", "description": "确认合入后跳过冲突检查。" },
-        "/properties/rollbackToRevision": { "title": "回滚至版本", "description": "恢复历史快照中的指定版本号。" },
-        "/properties/allowDraft": { "title": "允许保存草稿", "description": "保留含硬约束的草稿并显式标注。" },
-        "/properties/origin": { "title": "修改来源", "description": "auto_repair（自动修复）或 user_requested（用户主动修改）。" },
-        "/properties/autoSnap": { "title": "自动吸附", "description": "修补后自动几何吸附（默认 true）。" }
+        "/properties/key": {
+          "title": "源地图标识",
+          "description": "待修补的地图 key。"
+        },
+        "/properties/patch": {
+          "title": "局部补丁对象",
+          "description": "局部补丁对象（如 { upsertEnemies:[{id,behavior:{mode:\"follow\"}}] } 或 preflight 返回的 surgicalPatch；merge 模式下未指定的字段保持原值，数组字段整体替换）。 upsertDialogues, upsertStoryNodes, meta.flowManifest."
+        },
+        "/properties/mergeMode": {
+          "title": "合并语义",
+          "description": "merge（默认字段级深合并）或 replace（整实体替换）。"
+        },
+        "/properties/saveAsKey": {
+          "title": "另存为标识",
+          "description": "修改内置地图时必填。"
+        },
+        "/properties/designIntent": {
+          "title": "更新设计意图",
+          "description": "合并写入 meta.designIntent。"
+        },
+        "/properties/acceptedHeuristics": {
+          "title": "创意例外理由",
+          "description": "{ code, rationale } 数组，合理解释偏离启发式的设计决策。"
+        },
+        "/properties/expectedRevision": {
+          "title": "期望版本号",
+          "description": "检测用户 2D 手改与 AI 并发修改冲突。"
+        },
+        "/properties/forceOverwrite": {
+          "title": "强制覆盖",
+          "description": "确认合入后跳过冲突检查。"
+        },
+        "/properties/rollbackToRevision": {
+          "title": "回滚至版本",
+          "description": "恢复历史快照中的指定版本号。"
+        },
+        "/properties/allowDraft": {
+          "title": "允许保存草稿",
+          "description": "保留含硬约束的草稿并显式标注。"
+        },
+        "/properties/origin": {
+          "title": "修改来源",
+          "description": "auto_repair（自动修复）或 user_requested（用户主动修改）。"
+        },
+        "/properties/autoSnap": {
+          "title": "自动吸附",
+          "description": "修补后自动几何吸附（默认 true）。"
+        },
+        "/properties/preflightOnly": {
+          "title": "仅预检不保存",
+          "description": "传 true 合并并预检但不保存，返回 changeLog 与 preflight 结果。"
+        }
       }
     },
     "validate_and_analyze": {
-      "description": "执行 63 条结构校验、统一触发器/事件校验、动态能力可达分析、同楼层支线回报校验与三层诊断。",
+      "description": "收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 执行结构/事件/引用/state 校验、NPC 行为与路线可达/门控恢复检查、双向室内外空间语义硬校验（spaceId 绑定、户外禁 Room、室内禁被吞、接缝寻路可达）、动态可达与视觉表现完整度 visualCompleteness（含美术/特效需求表 requirementTable 与预算）。错误附 preflight.correctExample 与 surgicalPatch 支持只改出错字段修复；节奏与热力排除友方 NPC，pacingSummary.npcCompanionSummary 提供标注为估计值的 NPC 同行时长估计。",
       "parameters": {
-        "/properties/key": { "title": "地图标识", "description": "待校验地图 key。" },
-        "/properties/mapJson": { "title": "内联地图 JSON", "description": "尚未保存时直接传入 JSON。" },
-        "/properties/designIntent": { "title": "设计意图覆写", "description": "可选：按指定设计意图校准诊断。" },
-        "/properties/wallOcclusion": { "title": "墙体遮挡节奏", "description": "启用实墙遮挡衰减压力模型（默认 true）。" },
-        "/properties/compact": { "title": "精简指标", "description": "返回精简指标摘要。" },
-        "/properties/includeCriticPacket": { "title": "附带评审包", "description": "附带 12 维 criticBrief（默认 true）。" }
+        "/properties/key": {
+          "title": "地图标识",
+          "description": "待校验地图 key。"
+        },
+        "/properties/mapJson": {
+          "title": "内联地图 JSON",
+          "description": "尚未保存时直接传入 JSON。 v2.3: dialogues[], meta.flowManifest.items[], meta.questGuide, storyNodes[].guideTargetId / retryTargetId."
+        },
+        "/properties/designIntent": {
+          "title": "设计意图覆写",
+          "description": "可选：按指定设计意图校准诊断。"
+        },
+        "/properties/wallOcclusion": {
+          "title": "墙体遮挡节奏",
+          "description": "启用实墙遮挡衰减压力模型（默认 true）。"
+        },
+        "/properties/compact": {
+          "title": "精简指标",
+          "description": "返回精简指标摘要。"
+        },
+        "/properties/includeCriticPacket": {
+          "title": "附带评审包",
+          "description": "附带 12 维 criticBrief（默认 true）。"
+        },
+        "/properties/includeCapabilityCatalog": {
+          "title": "附带能力目录",
+          "description": "传 true 强制附带运行时能力目录（合法触发器/动作、参数与示例）。"
+        }
       }
     },
     "run_design_critic": {
-      "description": "以三种明确模式执行 12 维关卡评审：light_self_review（轻量自审）、independent_agent（真正独立隔离会话）、deep_review（含 3D 截图与试玩记录）。",
+      "description": "以三种模式执行 12 维关卡评审（light_self_review / independent_agent / deep_review）。criticBrief 附 visualCompleteness（视觉表现完整度与需求表缺口）与 npcOrchestration 摘要，覆盖 NPC 行为状态达成与空间语义合理性。",
       "parameters": {
-        "/properties/key": { "title": "地图标识", "description": "待评审地图 key。" },
-        "/properties/mode": { "title": "评审模式", "description": "light_self_review / independent_agent / deep_review。" },
-        "/properties/designIntent": { "title": "设计意图覆写", "description": "可选：临时覆写 Design Intent。" },
-        "/properties/playtestLog": { "title": "3D 试玩记录", "description": "deep_review 可附带 3D 漫游操作日志。" },
-        "/properties/screenshots": { "title": "3D 截图附件", "description": "deep_review 可附带 [{ base64, name }] PNG 截图。" }
+        "/properties/key": {
+          "title": "地图标识",
+          "description": "待评审地图 key。"
+        },
+        "/properties/mode": {
+          "title": "评审模式",
+          "description": "light_self_review / independent_agent / deep_review。"
+        },
+        "/properties/designIntent": {
+          "title": "设计意图覆写",
+          "description": "可选：临时覆写 Design Intent。"
+        },
+        "/properties/playtestLog": {
+          "title": "3D 试玩记录",
+          "description": "deep_review 可附带 3D 漫游操作日志。"
+        },
+        "/properties/screenshots": {
+          "title": "3D 截图附件",
+          "description": "deep_review 可附带 [{ base64, name }] PNG 截图。"
+        }
       }
     },
     "open_canvas": {
       "description": "打开或聚焦侧边栏 2D/3D 交互画布到指定地图与实体。",
       "parameters": {
-        "/properties/key": { "title": "地图标识", "description": "地图 key。" },
-        "/properties/focusId": { "title": "聚焦实体 ID", "description": "可选：高亮聚焦的实体 ID。" }
+        "/properties/key": {
+          "title": "地图标识",
+          "description": "地图 key。"
+        },
+        "/properties/focusId": {
+          "title": "聚焦实体 ID",
+          "description": "可选：高亮聚焦的实体 ID。"
+        }
       }
     },
     "import_map": {
-      "description": "直接从工作区文件（workdirPath）、插件作品库（libraryPath）或数据目录（dataPath）一步导入大地图 JSON，无需在工具参数中手贴源码。",
+      "description": "收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 从工作区/作品库/数据目录导入地图 JSON（支持纯自由地形无 rooms 地图）。正式导入前强制预检 JSON：动作类型与参数（如 set_state 自动提示改用 set_object_state/set_door 并给 targetId、state 示例）、引用物件/state/任务节点/演出存在性、NPC 路线与室内外空间规范。失败返回 IMPORT_PREFLIGHT_FAILED 及 correctExample 与 surgicalPatch，只修出错字段后重导。支持 preflightOnly:true 只预检不导入。",
       "parameters": {
-        "/properties/workdirPath": { "title": "工作区文件路径", "description": "当前任务工作目录下的地图 JSON 相对路径（如 prism-horizon-hq.json）。" },
-        "/properties/libraryPath": { "title": "作品库文件路径", "description": "插件作品库中的相对路径（如 exports/map.json）。" },
-        "/properties/dataPath": { "title": "插件数据路径", "description": "插件私有数据目录中的相对路径。" },
-        "/properties/key": { "title": "目标地图标识", "description": "可选：导入后的地图 key（默认按文件名生成）。" },
-        "/properties/designIntent": { "title": "设计意图覆写", "description": "可选：导入时一并写入 meta.designIntent。" },
-        "/properties/expectedRevision": { "title": "期望版本号", "description": "覆盖已有已保存地图 key 时必填。" },
-        "/properties/allowDraft": { "title": "允许导入草稿", "description": "存在未解决硬约束时仍允许导入保存（默认 false）。" },
-        "/properties/autoSnap": { "title": "导入时自动吸附", "description": "导入后执行几何净空吸附（默认 false）。" },
-        "/properties/openCanvas": { "title": "打开侧边画布", "description": "导入完成后自动打开侧边画布（默认 true）。" }
+        "/properties/workdirPath": {
+          "title": "工作区文件路径",
+          "description": "当前任务工作目录下的地图 JSON 相对路径（如 prism-horizon-hq.json）。"
+        },
+        "/properties/libraryPath": {
+          "title": "作品库文件路径",
+          "description": "插件作品库中的相对路径（如 exports/map.json）。"
+        },
+        "/properties/dataPath": {
+          "title": "插件数据路径",
+          "description": "插件私有数据目录中的相对路径。"
+        },
+        "/properties/key": {
+          "title": "目标地图标识",
+          "description": "可选：导入后的地图 key（默认按文件名生成）。"
+        },
+        "/properties/designIntent": {
+          "title": "设计意图覆写",
+          "description": "可选：导入时一并写入 meta.designIntent。"
+        },
+        "/properties/expectedRevision": {
+          "title": "期望版本号",
+          "description": "覆盖已有已保存地图 key 时必填。"
+        },
+        "/properties/allowDraft": {
+          "title": "允许导入草稿",
+          "description": "存在未解决硬约束时仍允许导入保存（默认 false）。"
+        },
+        "/properties/autoSnap": {
+          "title": "导入时自动吸附",
+          "description": "导入后执行几何净空吸附（默认 false）。"
+        },
+        "/properties/openCanvas": {
+          "title": "打开侧边画布",
+          "description": "导入完成后自动打开侧边画布（默认 true）。"
+        },
+        "/properties/preflightOnly": {
+          "title": "仅导入预检",
+          "description": "传 true 只执行正式导入前预检并返回 preflight，不创建或覆盖地图。"
+        }
       }
     },
     "export_whitebox": {
-      "description": "导出独立离线 HTML 试玩版（html）或 unity/ue/glb（静态几何与地形网格）/json，支持写入工作区与作品库、系统另存为对话框并强制硬约束门禁。",
+      "description": "收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 导出独立离线 HTML 试玩版（html）或 unity/ue/glb（静态几何与地形网格）/json，支持写入工作区与作品库、系统另存为对话框并强制硬约束门禁。 移动轨迹和主线指引可独立显隐。",
       "parameters": {
-        "/properties/key": { "title": "地图标识", "description": "待导出地图 key。" },
-        "/properties/format": { "title": "导出格式", "description": "html（独立离线试玩版）/ unity / glb / ue / json。" },
-        "/properties/workdirPath": { "title": "工作区相对路径", "description": "可选：直接写入当前工作目录的安全相对路径。" },
-        "/properties/promptSaveAs": { "title": "弹出系统另存为对话框", "description": "通过 Cindy 作品库弹出原生系统保存对话框由用户自选保存目录（默认 false）。" },
-        "/properties/includeEnemies": { "title": "包含敌人占位", "description": "GLB 导出是否含敌人胶囊体（默认 true）。" },
-        "/properties/includeDebugTools": { "title": "附加调试面板", "description": "独立 HTML 试玩版默认展开调试遥测（默认 false）。" },
-        "/properties/includeReviewMemos": { "title": "包含内部审核备注", "description": "独立 HTML 试玩版是否保留内部审核备注（默认 false）。" },
-        "/properties/allowUnresolvedHardConstraints": { "title": "用户确认强制导出", "description": "仅在向用户展示未解决硬约束并获明确同意后传 true。" }
+        "/properties/key": {
+          "title": "地图标识",
+          "description": "待导出地图 key。"
+        },
+        "/properties/format": {
+          "title": "导出格式",
+          "description": "html（独立离线试玩版）/ unity / glb / ue / json。"
+        },
+        "/properties/workdirPath": {
+          "title": "工作区相对路径",
+          "description": "可选：直接写入当前工作目录的安全相对路径。"
+        },
+        "/properties/promptSaveAs": {
+          "title": "弹出系统另存为对话框",
+          "description": "通过 Cindy 作品库弹出原生系统保存对话框由用户自选保存目录（默认 false）。"
+        },
+        "/properties/includeEnemies": {
+          "title": "包含敌人占位",
+          "description": "GLB 导出是否含敌人胶囊体（默认 true）。"
+        },
+        "/properties/includeDebugTools": {
+          "title": "附加调试面板",
+          "description": "独立 HTML 试玩版默认展开调试遥测（默认 false）。"
+        },
+        "/properties/includeReviewMemos": {
+          "title": "包含内部审核备注",
+          "description": "独立 HTML 试玩版是否保留内部审核备注（默认 false）。"
+        },
+        "/properties/allowUnresolvedHardConstraints": {
+          "title": "用户确认强制导出",
+          "description": "仅在向用户展示未解决硬约束并获明确同意后传 true。"
+        }
       }
     }
   }

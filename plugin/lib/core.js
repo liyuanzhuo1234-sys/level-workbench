@@ -315,6 +315,7 @@
     const stateId = overrides[object.id] ?? object.initialState ?? states[0].id;
     current.stateId = stateId;
     const chosen = states.find(item => item.id === stateId);
+    current.interactable = chosen?.interactable !== false;
     if (chosen) {
       for (const key of ['points', 'solid', 'baseHeight', 'height', 'floorId', 'walkable', 'climbable', 'slopeDeg']) {
         if (chosen[key] !== undefined) current[key] = chosen[key];
@@ -560,6 +561,7 @@
         inWorld: true,
         carried: false,
         isLiveCrate: true,
+        interactable: resolved.interactable !== false,
         stateId,
         floorId,
         floorElev,
@@ -652,6 +654,7 @@
       inWorld: true,
       carried: false,
       isLiveCrate: false,
+      interactable: resolved.interactable !== false,
       stateId,
       floorId,
       floorElev,
@@ -703,7 +706,7 @@
     if (active && rt.isStandable) components.push('standable');
     if (canClimb) components.push('climbable');
     if (object?.kind === 'pressure-plate') components.push('pressure_plate');
-    if (object?.kind === 'interaction') components.push('interactable');
+    if (active && rt.interactable !== false && object?.kind === 'interaction') components.push('interactable');
     if (object?.kind === 'extract' || object?.kind === 'goal') components.push('goal');
 
     return {
@@ -2232,6 +2235,7 @@
       ['events', patch.upsertEvents || patch.events, patch.replaceEvents],
       ['art', patch.upsertArt || patch.art, patch.replaceArt],
       ['vfx', patch.upsertVfx || patch.vfx, patch.replaceVfx],
+      ['dialogues', patch.upsertDialogues || patch.dialogues, patch.replaceDialogues],
       ['storyNodes', patch.upsertStoryNodes || patch.storyNodes, patch.replaceStoryNodes],
       ['cutscenes', patch.upsertCutscenes || patch.cutscenes, patch.replaceCutscenes],
     ];
@@ -2425,7 +2429,13 @@
     const nearKept = (floorId, pt) => keptBoxes.some(k => (!floorId || k.floorId === floorId) && k.box && pt[0] >= k.box.minX - 1 && pt[0] <= k.box.maxX + 1 && pt[1] >= k.box.minZ - 1 && pt[1] <= k.box.maxZ + 1);
     const keptDoors = (data.doors || []).filter(d => d.points?.length === 2 && nearKept(d.floorId, [(d.points[0][0] + d.points[1][0]) / 2, (d.points[0][1] + d.points[1][1]) / 2]));
     const keptObjects = (data.objects || []).filter(o => o.points?.length && nearKept(o.floorId, polyCenter(o.points)));
-    const keptEnemies = (data.enemies || []).filter(e => keep.has(e.roomId));
+    const keptEnemies = (data.enemies || []).filter(e =>
+      keep.has(e.roomId) || e.id === selectedId || (Array.isArray(e.center) && nearKept(e.floorId, e.center)) ||
+      (Array.isArray(e.behavior?.routePoints) && e.behavior.routePoints.some(p => {
+        const pt = Array.isArray(p) ? p : (p.point || (Number.isFinite(p.x) ? [p.x, p.z] : null));
+        return Array.isArray(pt) && nearKept(e.floorId, pt);
+      }))
+    );
     const keptStairs = (data.stairs || []).filter(st => st.points?.length && (nearKept(st.fromFloorId, polyCenter(st.points)) || nearKept(st.toFloorId, polyCenter(st.points))));
     const keptWater = (data.water || []).filter(w => w.points?.length && nearKept(w.floorId, polyCenter(w.points)));
     const keptWindows = (data.windows || []).filter(w => w.points?.length === 2 && nearKept(w.floorId, [(w.points[0][0] + w.points[1][0]) / 2, (w.points[0][1] + w.points[1][1]) / 2]));
@@ -2461,6 +2471,8 @@
           player: data.meta?.player,
           ...(data.meta?.designIntent ? { designIntent: data.meta.designIntent } : {}),
         },
+        ...(data.meta?.spacePlan ? { metaSpacePlan: data.meta.spacePlan } : {}),
+        ...(Array.isArray(data.terrain?.surfaces) && data.terrain.surfaces.length ? { terrain: { surfaces: data.terrain.surfaces.filter(sf => keptEnemies.some(e => e.surfaceId === sf.id) || sf.id === selectedId || (sf.points && sf.points.some(p => nearKept(sf.floorId, p)))).slice(0, 8) } } : {}),
         floors: data.floors || [],
         rooms: keptRooms,
         doors: keptDoors,
@@ -5033,6 +5045,14 @@
     { id: 'node_complete', badge: '完', label: '任务节点完成', labelEn: 'Complete Story Node', genres: ['剧情', 'ARPG'], desc: '指定任务节点达成目标条件后触发' },
     { id: 'cutscene_end', badge: '演', label: '演出结束', labelEn: 'Cutscene Finished', genres: ['剧情', '通用'], desc: '指定过场演出播放完成或跳过结算后触发' },
     { id: 'boss_phase', badge: '阶', label: '首领阶段转换', labelEn: 'Boss Phase Threshold', genres: ['ARPG'], desc: '首领生命值低于阈值时触发增援、预警或演出' },
+    { id: 'npc_arrived', badge: '抵', label: 'NPC 到达指定地点', labelEn: 'NPC Arrived At Target', genres: ['剧情', 'ARPG', '通用'], defaultRadius: 2.0, desc: '指定 NPC 实际抵达行为终点或 triggerConfig.toPoint/roomId/surfaceId 指定地点后触发（与玩家位置无关）' },
+    { id: 'npc_follow_range_enter', badge: '近', label: '玩家进入跟随/护送范围', labelEn: 'Player Enters NPC Follow Range', genres: ['剧情', 'ARPG', '通用'], defaultRadius: 12, desc: '玩家进入指定 NPC 的跟随/等待判定距离时触发' },
+    { id: 'npc_follow_range_leave', badge: '离', label: '玩家离开跟随/护送范围', labelEn: 'Player Leaves NPC Follow Range', genres: ['剧情', 'ARPG', '通用'], defaultRadius: 12, desc: '玩家离开指定 NPC 的跟随/等待距离时触发（如掉队）' },
+    { id: 'dialogue_complete', badge: '言', label: '对白结束', labelEn: 'Dialogue complete', genres: ['剧情'], desc: '最后一句播完后触发' },
+    { id: 'npc_behavior_complete', badge: '行', label: 'NPC 行为完成', labelEn: 'NPC Behavior Complete', genres: ['剧情', 'ARPG', '通用'], desc: 'NPC 当前带路/护送/等待等行为完成时触发，可用 triggerConfig.mode 过滤行为模式' },
+    { id: 'npc_blocked', badge: '阻', label: 'NPC 行为受阻', labelEn: 'NPC Behavior Blocked', genres: ['剧情', 'ARPG', '通用'], desc: 'NPC 寻路不可达或被动态障碍阻挡持续 blockTimeoutSec（默认 3s）后触发' },
+    { id: 'npc_escort_failed', badge: '败', label: '护送失败', labelEn: 'Escort Failed', genres: ['剧情', 'ARPG', '通用'], desc: '护送/伴随 NPC 死亡、受伤低于阈值、掉队超时或总超时导致失败时触发' },
+    { id: 'npc_behavior_failed', badge: '失', label: 'NPC 行为失败', labelEn: 'NPC Behavior Failed', genres: ['剧情', 'ARPG', '通用'], desc: 'NPC 行为进入 failed 状态时触发（含护送失败与 onUnreachable=fail 的不可达失败）' },
   ];
 
   const EVENT_ACTIONS = [
@@ -5051,6 +5071,12 @@
     { id: 'spawn_wave', label: '刷出一波敌人', labelEn: 'Spawn Enemy Wave', genres: ['ARPG', '副本'] },
     { id: 'damage_area', label: '触发范围伤害 / 预警区', labelEn: 'Trigger Area Damage / Telegraph', genres: ['ARPG'] },
     { id: 'set_camera_mode', label: '切换第一人称 / 斜俯视角', labelEn: 'Switch Play Camera Mode', genres: ['通用', 'ARPG'] },
+    { id: 'set_npc_behavior', label: '切换并设置 NPC 行为（带路/跟随/等待/护送）', labelEn: 'Set & Switch NPC Behavior', genres: ['剧情', 'ARPG', '通用'] },
+    { id: 'start_npc_behavior', label: '开始 NPC 行为（按当前或指定配置启动）', labelEn: 'Start NPC Behavior', genres: ['剧情', 'ARPG', '通用'] },
+    { id: 'pause_npc_behavior', label: '暂停 NPC 行为', labelEn: 'Pause NPC Behavior', genres: ['剧情', 'ARPG', '通用'] },
+    { id: 'resume_npc_behavior', label: '恢复 NPC 行为（继续被暂停或中断的行动）', labelEn: 'Resume NPC Behavior', genres: ['剧情', 'ARPG', '通用'] },
+    { id: 'play_dialogue', label: '逐句播放对白', labelEn: 'Play dialogue', genres: ['剧情'] },
+    { id: 'damage_npc', label: '对 NPC 造成伤害（测试受伤/死亡/护送失败）', labelEn: 'Damage NPC', genres: ['剧情', 'ARPG'] },
   ];
 
   const TRIGGER_TYPE_MAP = new Map(TRIGGER_TYPES.map(t => [t.id, t]));
@@ -5171,10 +5197,237 @@
     return { enabled, loop, point, roomId, floorId };
   }
 
+  // === Generic NPC Faction & Behavior Orchestration (shared by Runtime, Validator, Pacing, Exporters & AI tools) ===
+  // Entities stay in data.enemies[] (one NPC entity/movement/pathfinding system for both hostile & friendly NPCs).
+  // Backward compatibility: entities without `behavior` default to faction 'hostile' and legacy AI behavior.
+  const NPC_FACTIONS = ['friendly', 'neutral', 'hostile'];
+  const NPC_BEHAVIOR_MODES = ['idle', 'lead', 'follow', 'wait', 'escort', 'patrol'];
+  const NPC_AI_STATES = ['idle', 'moving', 'following', 'waiting', 'blocked', 'arrived', 'failed'];
+  const NPC_AI_STATE_LABELS = { idle: '待命', moving: '移动', following: '跟随', waiting: '等待', blocked: '受阻', arrived: '到达', failed: '失败' };
+  const NPC_TRIGGER_IDS = ['npc_arrived', 'npc_follow_range_enter', 'npc_follow_range_leave', 'npc_behavior_complete', 'npc_blocked', 'npc_escort_failed', 'npc_behavior_failed'];
+  const NPC_BEHAVIOR_ACTIONS = ['set_npc_behavior', 'start_npc_behavior', 'pause_npc_behavior', 'resume_npc_behavior', 'damage_npc'];
+  const STORY_OBJECTIVE_TYPES = ['complete_dialogue', 'enter_zone', 'kill_enemies', 'activate_trigger', 'interact', 'complete_cutscene', 'npc_arrived', 'npc_behavior_complete', 'npc_alive', 'escort_complete'];
+
+  function normalizeNpcBehaviorMode(raw) {
+    if (typeof raw !== 'string') return null;
+    const v = raw.trim().toLowerCase().replace(/[\s_-]+/g, '');
+    if (!v) return null;
+    if (v === 'guide' || v === 'lead' || v === 'leadway' || raw.trim() === '带路' || raw.trim() === '引导') return 'lead';
+    if (v === 'follow' || raw.trim() === '跟随') return 'follow';
+    if (v === 'wait' || v === 'standby' || v === 'hold' || raw.trim() === '等待') return 'wait';
+    if (v === 'escort' || v === 'convoy' || raw.trim() === '护送') return 'escort';
+    if (v === 'idle' || v === 'none' || v === 'stay' || raw.trim() === '待命' || raw.trim() === '待机') return 'idle';
+    if (v === 'patrol' || raw.trim() === '巡逻') return 'patrol';
+    return NPC_BEHAVIOR_MODES.includes(v) ? v : null;
+  }
+
+  function resolveNpcFaction(entity) {
+    if (entity && NPC_FACTIONS.includes(entity.faction)) return entity.faction;
+    if (entity && entity.behavior && typeof entity.behavior === 'object' && normalizeNpcBehaviorMode(entity.behavior.mode || (entity.behavior.routePoints || entity.behavior.routeId || entity.behavior.route ? 'lead' : null))) {
+      return 'friendly';
+    }
+    return 'hostile';
+  }
+
+  function isHostileNpc(entity) {
+    return resolveNpcFaction(entity) === 'hostile';
+  }
+
+  function finiteInRange(v, min, max, fallback) {
+    const n = Number(v);
+    return v !== null && v !== undefined && v !== '' && Number.isFinite(n) && n >= min && n <= max ? n : fallback;
+  }
+
+  function resolveBehaviorStay(rawStay) {
+    if (!rawStay || typeof rawStay !== 'object') return null;
+    const wf = rawStay.waitFor && typeof rawStay.waitFor === 'object' ? rawStay.waitFor : null;
+    const durationSec = finiteInRange(rawStay.durationSec ?? rawStay.sec, 0, 600, 0);
+    const message = typeof rawStay.message === 'string' && rawStay.message.trim() ? rawStay.message.trim() : (typeof rawStay.text === 'string' ? rawStay.text : '');
+    const cutsceneId = typeof rawStay.cutsceneId === 'string' && rawStay.cutsceneId.trim() ? rawStay.cutsceneId.trim() : null;
+    const onArriveActions = Array.isArray(rawStay.onArriveActions) ? rawStay.onArriveActions.filter(a => a && typeof a.type === 'string') : (Array.isArray(rawStay.actions) ? rawStay.actions.filter(a => a && typeof a.type === 'string') : []);
+    const nextMode = normalizeNpcBehaviorMode(rawStay.nextMode || rawStay.switchMode);
+    const estimatedWaitSec = wf ? finiteInRange(rawStay.estimatedWaitSec, 0, 300, 8) : 0;
+    const hasAny = durationSec > 0 || Boolean(wf) || Boolean(message) || Boolean(cutsceneId) || onArriveActions.length > 0 || Boolean(nextMode);
+    if (!hasAny) return null;
+    return { durationSec, message, speaker: rawStay.speaker || '', cutsceneId, waitFor: wf ? { ...wf } : null, onArriveActions, nextMode, estimatedWaitSec };
+  }
+
+  function behaviorDestPoint(entity, data, raw) {
+    const rawPt = raw.toPoint || raw.targetPoint || raw.destination;
+    const floors = data?.floors || [];
+    const elevOf = fid => floors.find(f => f.id === fid)?.elevation ?? (Number.isFinite(entity?.elevation) ? entity.elevation : 0);
+    if (Array.isArray(rawPt) && rawPt.length >= 2 && Number.isFinite(Number(rawPt[0])) && Number.isFinite(Number(rawPt[1]))) {
+      const x = Number(rawPt[0]), z = Number(rawPt[1]);
+      const fid = raw.toFloorId || raw.floorId || entity?.floorId || floors[0]?.id || null;
+      const y = Number.isFinite(Number(rawPt[2])) ? Number(rawPt[2]) : elevOf(fid);
+      return { x, z, y, floorId: fid };
+    }
+    if (rawPt && typeof rawPt === 'object' && Number.isFinite(Number(rawPt.x ?? rawPt[0])) && Number.isFinite(Number(rawPt.z ?? rawPt[1]))) {
+      const x = Number(rawPt.x ?? rawPt[0]), z = Number(rawPt.z ?? rawPt[1]);
+      const fid = raw.toFloorId || raw.floorId || entity?.floorId || floors[0]?.id || null;
+      return { x, z, y: Number.isFinite(Number(rawPt.y)) ? Number(rawPt.y) : elevOf(fid), floorId: fid };
+    }
+    if (typeof raw.toRoomId === 'string' && raw.toRoomId) {
+      const rm = (data?.rooms || []).find(r => r.id === raw.toRoomId);
+      if (rm?.points?.length) {
+        let c = polyCenter(rm.points);
+        if (!pointInPolygon(c, rm.points)) {
+          const cp = closestPointOnPolygonEdge(c, rm.points);
+          c = [cp.x + cp.nx * 0.35, cp.z + cp.nz * 0.35];
+        }
+        return { x: Number(c[0].toFixed(2)), z: Number(c[1].toFixed(2)), y: elevOf(rm.floorId), floorId: rm.floorId, roomId: rm.id };
+      }
+    }
+    if (typeof raw.toSurfaceId === 'string' && raw.toSurfaceId) {
+      const sf = (data?.terrain?.surfaces || []).find(s => s.id === raw.toSurfaceId);
+      if (sf?.points?.length) {
+        let c = polyCenter(sf.points);
+        const src = sf.points.map(p => [p[0], p[1]]);
+        if (!pointInPolygon(c, src)) c = src[0];
+        const y = Number.isFinite(sf.elevation) ? sf.elevation : elevOf(entity?.floorId);
+        return { x: Number(c[0].toFixed(2)), z: Number(c[1].toFixed(2)), y, floorId: sf.floorId || entity?.floorId || null, surfaceId: sf.id };
+      }
+    }
+    return null;
+  }
+
+  function resolveNpcRoutePoints(entity, data = null, rawBehavior = null) {
+    const raw = rawBehavior || entity?.behavior || {};
+    const mode = normalizeNpcBehaviorMode(raw.mode) || 'idle';
+    const floors = data?.floors || [];
+    const elevOf = fid => floors.find(f => f.id === fid)?.elevation ?? 0;
+    const routeId = typeof raw.routeId === 'string' && raw.routeId
+      ? raw.routeId
+      : (typeof raw.route === 'string' ? raw.route : (typeof raw.routeRef === 'string' ? raw.routeRef : null));
+    const rawList = Array.isArray(raw.routePoints) ? raw.routePoints
+      : (Array.isArray(raw.route) ? raw.route : (Array.isArray(raw.points) ? raw.points : null));
+    const rt = routeId ? (data?.routes || []).find(r => r.id === routeId) : null;
+    const srcList = (rawList && rawList.length) ? rawList : (rt?.points?.length ? rt.points : []);
+    const defFloor = raw.floorId || rt?.floorId || entity?.floorId || floors[0]?.id || null;
+    const pts = [];
+    for (const item of srcList) {
+      if (!item) continue;
+      let x, z, y, fid = defFloor, surfaceId = null, roomId = null, stayRaw = null;
+      if (Array.isArray(item) && item.length >= 2) {
+        x = Number(item[0]); z = Number(item[1]);
+        if (Number.isFinite(Number(item[2]))) y = Number(item[2]);
+      } else if (typeof item === 'object') {
+        const p = item.point || item.pos || item.position || item.center || (Number.isFinite(Number(item.x)) && Number.isFinite(Number(item.z)) ? [item.x, item.z] : null);
+        if (Array.isArray(p) && p.length >= 2) { x = Number(p[0]); z = Number(p[1]); if (Number.isFinite(Number(p[2]))) y = Number(p[2]); }
+        if (Number.isFinite(Number(item.y))) y = Number(item.y);
+        if (typeof item.floorId === 'string') fid = item.floorId;
+        if (typeof item.surfaceId === 'string') surfaceId = item.surfaceId;
+        if (typeof item.roomId === 'string') roomId = item.roomId;
+        stayRaw = item.stay || item.wait || item.pause || null;
+        if (!stayRaw && (item.durationSec !== undefined || item.waitFor || item.cutsceneId || item.onArriveActions || item.message)) stayRaw = item;
+      }
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
+      if (!Number.isFinite(y)) y = elevOf(fid);
+      pts.push({ x: Number(x.toFixed(2)), z: Number(z.toFixed(2)), y: Number(y.toFixed(2)), floorId: fid, surfaceId, roomId, stay: resolveBehaviorStay(stayRaw) });
+    }
+    const dest = behaviorDestPoint(entity, data, raw);
+    if (dest) {
+      const last = pts[pts.length - 1];
+      const destStay = resolveBehaviorStay(raw.stay);
+      if (!last || Math.hypot(last.x - dest.x, last.z - dest.z) > 0.5) {
+        pts.push({ ...dest, surfaceId: dest.surfaceId || null, roomId: dest.roomId || null, stay: destStay });
+      } else if (destStay && !last.stay) {
+        last.stay = destStay;
+      }
+    }
+    if (!pts.length && mode === 'wait' && Array.isArray(entity?.center) && entity.center.length >= 2) {
+      const fid = entity.floorId || defFloor;
+      pts.push({ x: Number(entity.center[0]), z: Number(entity.center[1]), y: Number.isFinite(entity.elevation) ? entity.elevation : elevOf(fid), floorId: fid, surfaceId: entity.surfaceId || null, roomId: entity.roomId || null, stay: resolveBehaviorStay(raw.stay || raw) });
+    }
+    return pts;
+  }
+
+  function resolveNpcBehavior(entity, data = null, extraPatch = null) {
+    if (!entity || (!entity.behavior && !extraPatch)) return null;
+    const raw = extraPatch ? { ...(entity.behavior || {}), ...extraPatch } : { ...(entity.behavior || {}) };
+    const mode = normalizeNpcBehaviorMode(raw.mode) || (raw.routePoints || raw.routeId || raw.route ? 'lead' : (raw.followDistance !== undefined ? 'follow' : 'idle'));
+    const speed = finiteInRange(raw.speed, 0.2, 20, resolveEnemySpeed(entity));
+    const followDistance = finiteInRange(raw.followDistance, 0.5, 40, 2.6);
+    const followRange = Math.max(followDistance + 1, finiteInRange(raw.followRange ?? raw.followLeaveDistance, 1, 120, 12));
+    const waitDistance = finiteInRange(raw.waitDistance, 1, 150, 10);
+    let resumeDistance = finiteInRange(raw.resumeDistance, 0.5, 150, Math.max(2.2, waitDistance * 0.7));
+    if (resumeDistance >= waitDistance) resumeDistance = Math.max(0.5, waitDistance * 0.65);
+    const arriveRadius = finiteInRange(raw.arriveRadius, 0.2, 20, 1.2);
+    const timeoutSec = finiteInRange(raw.timeoutSec, 0, 3600, 0);
+    const blockTimeoutSec = finiteInRange(raw.blockTimeoutSec, 0, 600, 3.0);
+    const repathIntervalSec = finiteInRange(raw.repathIntervalSec, 0.2, 30, 0.65);
+    const lagTimeoutSec = finiteInRange(raw.lagTimeoutSec, 0, 3600, 0);
+    const damageable = typeof raw.damageable === 'boolean'
+      ? raw.damageable
+      : (mode === 'escort' || raw.failOnDeath === true || finiteInRange(raw.failOnHpPercent ?? raw.failOnHpBelow, 0.1, 100, 0) > 0);
+    const failOnDeath = typeof raw.failOnDeath === 'boolean' ? raw.failOnDeath : mode === 'escort';
+    return {
+      mode,
+      speed,
+      points: resolveNpcRoutePoints(entity, data, raw),
+      routeId: raw.routeId || (typeof raw.route === 'string' ? raw.route : null),
+      followDistance,
+      followRange,
+      waitDistance,
+      resumeDistance,
+      arriveRadius,
+      timeoutSec,
+      blockTimeoutSec,
+      repathIntervalSec,
+      lagTimeoutSec,
+      onPlayerLag: raw.onPlayerLag === 'continue' ? 'continue' : 'wait',
+      onUnreachable: raw.onUnreachable === 'fail' ? 'fail' : 'wait',
+      onTimeout: raw.onTimeout === 'wait' ? 'wait' : 'fail',
+      damageable,
+      failOnDeath,
+      failOnHpPercent: finiteInRange(raw.failOnHpPercent ?? raw.failOnHpBelow, 0, 100, 0),
+      nextMode: normalizeNpcBehaviorMode(raw.nextMode || raw.onCompleteMode),
+      storyNodeId: typeof raw.storyNodeId === 'string' ? raw.storyNodeId : null,
+      behaviorCompleteRadius: finiteInRange(raw.behaviorCompleteRadius, 0.5, 20, arriveRadius),
+      isCompanion: mode !== 'patrol',
+    };
+  }
+
+  // Pure runtime data view for NPC-related story objectives (used by workbench-3d & tests).
+  function checkNpcArrivalLog(npcState, obj = {}) {
+    if (!npcState || !npcState.alive || npcState.hidden) return false;
+    const rad = Number(obj.radius) > 0 ? Number(obj.radius) : 2.0;
+    const matchesRec = rec => {
+      if (!rec) return false;
+      if (Array.isArray(obj.point) && obj.point.length >= 2) {
+        if (Math.hypot(rec.x - Number(obj.point[0]), rec.z - Number(obj.point[1])) > rad) return false;
+      }
+      if (obj.roomId && rec.roomId !== obj.roomId) return false;
+      if (obj.surfaceId && rec.surfaceId !== obj.surfaceId) return false;
+      if (obj.mode && rec.mode !== obj.mode) return false;
+      return true;
+    };
+    const curRec = {
+      x: npcState.x, z: npcState.z, roomId: npcState.roomId || null,
+      surfaceId: npcState.groundSurfaceId || npcState.surfaceId || null, mode: npcState.behaviorMode || npcState.mode || null,
+    };
+    if (matchesRec(curRec)) {
+      // Pure arrival-at-place objective with explicit spatial filter: current position suffices.
+      if (Array.isArray(obj.point) || obj.roomId || obj.surfaceId) return true;
+    }
+    if (Array.isArray(npcState.arrivalLog) && npcState.arrivalLog.some(matchesRec)) return true;
+    if (!obj.point && !obj.roomId && !obj.surfaceId && !obj.mode) {
+      return npcState.aiState === 'arrived' || Boolean(npcState.escortCompleted) || (Array.isArray(npcState.arrivalLog) && npcState.arrivalLog.length > 0);
+    }
+    return false;
+  }
+
   function inferTriggerType(rule, data) {
     if (!rule) return 'interact';
     if (rule.triggerType && TRIGGER_TYPE_MAP.has(rule.triggerType)) return rule.triggerType;
     const text = String(rule.trigger || '').toLowerCase();
+    if (/护送失败|escort[-_ ]?fail|npc_escort_failed/.test(text)) return 'npc_escort_failed';
+    if (/npc.*受阻|行为受阻|npc_blocked|npc.*blocked/.test(text)) return 'npc_blocked';
+    if (/npc.*行为完成|行为完成.*npc|npc_behavior_complete/.test(text)) return 'npc_behavior_complete';
+    if (/离开跟随范围|离开护送范围|npc_follow_range_leave/.test(text)) return 'npc_follow_range_leave';
+    if (/进入跟随范围|进入护送范围|npc_follow_range_enter/.test(text)) return 'npc_follow_range_enter';
+    if (/npc.*到达|npc_arrived|npc.*arrived/.test(text)) return 'npc_arrived';
+    if (/npc.*行为失败|npc_behavior_failed/.test(text)) return 'npc_behavior_failed';
     if (/视线|视野|潜行|sight|stealth|alarm|警报/.test(text)) return 'stealth_sight';
     if (/占点|读条|撤离|capture|hold/.test(text)) return 'capture_point';
     if (/踏板|踩压|pressure|plate/.test(text)) return 'pressure_plate';
@@ -5235,6 +5488,11 @@
     };
     for (const lk of data.links || []) pushRule(lk, 'links');
     for (const ev of data.events || []) pushRule(ev, 'events');
+    for (const d of dialogueList(data)) if (d.trigger?.sourceId) {
+      pushRule({id:'@dialogue/'+d.id,name:d.name||d.id,from:[d.trigger.sourceId],
+        triggerType:d.trigger.type==='story_node'?'node_enter':d.trigger.type,
+        actions:[{type:'play_dialogue',dialogueId:d.id}]},'dialogues');
+    }
     return out;
   }
 
@@ -5879,6 +6137,1151 @@
   }
 
   // === v1.5.0 Complete Unified Trigger & Event Validation (Shared across Agent, 2D, 3D & Pipeline) ===
+
+  // === Live Runtime Action & Trigger Specs ===
+  // SINGLE SOURCE OF TRUTH: validateTriggerRules validates against these exact tables, and
+  // getRuntimeCapabilityCatalog() derives the Agent-facing catalog/examples directly from them
+  // (never a hand-maintained parallel document that can drift out of date).
+  const NPC_BEHAVIOR_PARAM_FIELDS = {
+    mode: { type: 'npcMode', desc: 'idle(待命) / lead(带路, 兼容别名 guide) / follow(跟随玩家) / wait(定点等待) / escort(护送) / patrol(巡逻)' },
+    routePoints: { type: 'routePoints', desc: '路线点数组 [[x,z] | [x,z,y] | { point:[x,z], stay:{ durationSec, message, cutsceneId, waitFor, onArriveActions, nextMode } }]' },
+    routeId: { type: 'string', ref: 'route', desc: '引用 routes[] 中已有路线 id 作为行进路径' },
+    toPoint: { type: 'point', desc: '目标点/终点/等待点坐标 [x,z]（可带第三维 y）' },
+    toRoomId: { type: 'string', ref: 'room', desc: '目标房间 id（中心作为目标点/等待点）' },
+    toSurfaceId: { type: 'string', ref: 'surface', desc: '目标自由地形面 id' },
+    speed: { type: 'number', min: 0.1, desc: '移动速度 m/s（默认取 NPC 自身 speed）' },
+    followDistance: { type: 'number', min: 0.5, desc: '跟随保持间距（米，默认 2.6）' },
+    followRange: { type: 'number', min: 1, desc: '玩家进出跟随范围事件默认判定距离（米，默认 12）' },
+    waitDistance: { type: 'number', min: 1, desc: '带路/护送掉队等待距离（米，默认 10）：玩家与 NPC 距离超过它时 NPC 停下进入 waiting' },
+    resumeDistance: { type: 'number', min: 0.5, desc: '掉队恢复距离（米，默认约 0.7*waitDistance）：玩家回到该距离内 NPC 恢复移动' },
+    arriveRadius: { type: 'number', min: 0.2, desc: '到达判定半径（米，默认 1.2）' },
+    timeoutSec: { type: 'number', min: 0, desc: '行为总超时秒数（默认 0 不超时；>0 超时判失败，onTimeout:"wait" 可改为仅等待）' },
+    blockTimeoutSec: { type: 'number', min: 0, desc: '持续受阻多少秒后触发 npc_blocked 事件（默认 3；onUnreachable:"fail" 时也在此时长判失败）' },
+    lagTimeoutSec: { type: 'number', min: 0, desc: '掉队等待超过多少秒判失败/护送失败（默认 0 表示无限等待玩家）' },
+    onPlayerLag: { type: 'enum', values: ['wait', 'continue'], desc: '玩家掉队策略：wait 停下等待（默认） / continue 继续走' },
+    onUnreachable: { type: 'enum', values: ['wait', 'fail'], desc: '寻路暂不可达策略：wait 进入 blocked 并周期重新寻路直到恢复（默认，不穿墙不瞬移） / fail 超时判失败' },
+    damageable: { type: 'boolean', desc: '是否承受敌方预警圈/范围伤害伤害（护送模式默认 true，其他友方默认 false）' },
+    failOnDeath: { type: 'boolean', desc: '死亡是否进入 failed 并派发失败事件（护送默认 true）' },
+    failOnHpPercent: { type: 'number', min: 0, desc: '生命低于该百分比（0–100）时以 reason:"injured" 判失败（默认 0 关闭）' },
+    nextMode: { type: 'npcMode', desc: '当前行为到达/完成后自动切换的下一行为模式' },
+    stay: { type: 'object', desc: '终点/路点停留配置 { durationSec, message, speaker, cutsceneId, waitFor:{ ruleId|activatedId|objectId+state|nodeId }, onArriveActions, nextMode, estimatedWaitSec }' },
+    storyNodeId: { type: 'string', ref: 'storyNode', desc: '关联任务节点 id（用于节奏与节点估计对齐）' },
+  };
+
+  const ACTION_SPECS = {
+    set_door: {
+      summary: '开关门或切换门状态',
+      required: ['targetId'],
+      fields: {
+        targetId: { type: 'string', ref: 'door', desc: '门 id（doors[].id）' },
+        state: { type: 'enum', values: ['open', 'closed', 'toggle'], optional: true, default: 'open', desc: 'open / closed / toggle（缺省 open）' },
+      },
+      example: ctx => ({ type: 'set_door', targetId: ctx.doorId(), state: 'open' }),
+      keywords: /门|开门|关门|door|gate/i,
+    },
+    set_object_state: {
+      summary: '切换机关 / 闸门 / 平台 / 桥的状态',
+      required: ['targetId', 'state'],
+      fields: {
+        targetId: { type: 'string', ref: 'object', desc: '带 states[] 的机关/闸门物件 id（objects[].id）' },
+        state: { type: 'objectState', desc: '该物件 states[] 中真实存在的状态 id（或 "toggle" 轮换切换）' },
+      },
+      example: ctx => ({ type: 'set_object_state', targetId: ctx.statefulObjectId(), state: ctx.openStateId(ctx.statefulObjectId()) }),
+      keywords: /机关|闸门|桥|修复|平台|拉杆|开关|mechanism|state|bridge|gate/i,
+    },
+    move_npc: {
+      summary: '命令已有 NPC/敌人寻路移动到指定点或房间（保持其当前行为模式外的单次移动指令）',
+      required: ['targetId'],
+      anyOf: [['toRoomId', 'toPoint']],
+      fields: {
+        targetId: { type: 'string', ref: 'npc', desc: 'enemies[] 中实体 id' },
+        toRoomId: { type: 'string', ref: 'room', desc: '目标房间 id' },
+        toPoint: { type: 'point', desc: '目标点 [x,z]（可带 y）' },
+        patrol: { type: 'boolean', optional: true, desc: '是否往返巡逻（默认 false）' },
+      },
+      example: ctx => ({ type: 'move_npc', targetId: ctx.anyNpcId(), toPoint: ctx.pointNear(ctx.anyNpcCenter()), patrol: false }),
+      keywords: /移动|走到|前往|move|goto/i,
+    },
+    alert_npc: {
+      summary: '惊动敌对守卫前往玩家位置（对 friendly/neutral 不触发敌意攻击）',
+      required: [],
+      anyOf: [['targetId', 'roomId']],
+      fields: {
+        targetId: { type: 'string', ref: 'npc', desc: '敌对敌人 id（与 roomId 二选一）' },
+        roomId: { type: 'string', ref: 'room', desc: '惊动该房间内敌对敌人的房间 id' },
+      },
+      example: ctx => ({ type: 'alert_npc', targetId: ctx.hostileNpcId(), ...(ctx.hostileNpcId() ? {} : { roomId: ctx.roomId() }) }),
+      keywords: /警报|惊动|警戒|alert|alarm/i,
+    },
+    spawn_npc: {
+      summary: '刷出（或复活）一个已在 enemies[] 中声明的实体（可用于伏击敌人或友方 NPC 登场）',
+      required: ['targetId'],
+      fields: {
+        targetId: { type: 'string', ref: 'npc', desc: 'enemies[] 中的实体 id（通常配合 initialHidden:true）' },
+      },
+      example: ctx => ({ type: 'spawn_npc', targetId: ctx.anyNpcId() }),
+      keywords: /刷怪|伏击|增援|刷出|登场|spawn/i,
+    },
+    teleport_player: {
+      summary: '传送玩家到指定房间或坐标',
+      required: [],
+      anyOf: [['toRoomId', 'toPoint']],
+      fields: {
+        toRoomId: { type: 'string', ref: 'room', desc: '目标房间 id' },
+        toPoint: { type: 'point', desc: '目标点 [x,z]' },
+      },
+      example: ctx => ({ type: 'teleport_player', toPoint: ctx.pointNear(ctx.playerStart()) }),
+      keywords: /传送|复活点|回城|teleport/i,
+    },
+    show_message: {
+      summary: '弹出横幅提示 / 对话字幕文本（非镜头运镜）',
+      required: ['text'],
+      fields: { text: { type: 'string', desc: '要显示的字幕/提示文本（非空字符串）' } },
+      example: () => ({ type: 'show_message', text: '村民：跟我来，小心前面的断桥！' }),
+      keywords: /字幕|对话|提示|文本|message|dialogue|text/i,
+    },
+    play_cutscene: {
+      summary: '播放 data.cutscenes[] 中声明的实时过场演出',
+      required: [],
+      anyOf: [['cutsceneId', 'targetId']],
+      fields: {
+        cutsceneId: { type: 'string', ref: 'cutscene', acceptKeys: ['cutsceneId', 'targetId'], desc: 'cutscenes[].id（也可用 targetId 传入）' },
+      },
+      example: ctx => ({ type: 'play_cutscene', cutsceneId: ctx.cutsceneId() }),
+      keywords: /过场|演出|运镜|cutscene|cinematic/i,
+    },
+    set_vfx: {
+      summary: '启停指定实时特效',
+      required: ['targetId'],
+      fields: { targetId: { type: 'string', ref: 'vfx', desc: 'vfx[].id' }, active: { type: 'boolean', optional: true, desc: 'true 开启 / false 关闭' } },
+      example: ctx => ({ type: 'set_vfx', targetId: ctx.vfxId(), active: true }),
+      keywords: /特效|vfx/i,
+    },
+    set_art_visible: {
+      summary: '显示或隐藏程序化美术物件',
+      required: ['targetId'],
+      fields: { targetId: { type: 'string', ref: 'art', desc: 'art[].id' }, visible: { type: 'boolean', optional: true, desc: 'true 显示 / false 隐藏' } },
+      example: ctx => ({ type: 'set_art_visible', targetId: ctx.artId(), visible: true }),
+      keywords: /美术|显示|隐藏/i,
+    },
+    complete_node: {
+      summary: '完成指定任务节点（storyNodes[].id）',
+      required: [],
+      anyOf: [['nodeId', 'targetId']],
+      fields: {
+        nodeId: { type: 'string', ref: 'storyNode', acceptKeys: ['nodeId', 'targetId'], desc: 'storyNodes[].id（也可用 targetId 传入）' },
+      },
+      example: ctx => ({ type: 'complete_node', nodeId: ctx.storyNodeId() }),
+      keywords: /完成任务|完成节点|complete/i,
+    },
+    unlock_node: {
+      summary: '解锁并激活后续任务节点（storyNodes[].id）',
+      required: [],
+      anyOf: [['nodeId', 'targetId']],
+      fields: {
+        nodeId: { type: 'string', ref: 'storyNode', acceptKeys: ['nodeId', 'targetId'], desc: 'storyNodes[].id（也可用 targetId 传入）' },
+      },
+      example: ctx => ({ type: 'unlock_node', nodeId: ctx.storyNodeId() }),
+      keywords: /解锁任务|解锁节点|unlock/i,
+    },
+    spawn_wave: {
+      summary: '刷出一波敌对敌人（enemyIds 只能包含 faction 为 hostile 的敌人）',
+      required: ['enemyIds'],
+      fields: {
+        enemyIds: { type: 'stringArray', ref: 'npc', desc: '敌对敌人 id 数组（不可包含 friendly/neutral NPC）' },
+      },
+      example: ctx => ({ type: 'spawn_wave', enemyIds: ctx.hostileIdsSample() }),
+      keywords: /波次|刷怪|增援|wave/i,
+    },
+    damage_area: {
+      summary: '在指定位置触发预警圈范围伤害（地面红圈预警，结束造成范围伤害）',
+      required: ['at'],
+      fields: {
+        at: { type: 'point', desc: '中心点 [x, z] 或 [x, z, y]' },
+        radius: { type: 'number', min: 0.5, optional: true, desc: '半径（米，默认 3）' },
+        damage: { type: 'number', min: 1, optional: true, desc: '伤害值（默认 18）' },
+        telegraphSec: { type: 'number', min: 0.1, optional: true, desc: '预警秒数（默认 0.9）' },
+      },
+      example: ctx => ({ type: 'damage_area', at: ctx.pointNear(ctx.playerStart()), radius: 3, damage: 18, telegraphSec: 0.9 }),
+      keywords: /范围伤害|陷阱|陨石|预警圈|伤害区/i,
+    },
+    set_camera_mode: {
+      summary: '切换第一人称或斜俯视 ARPG 视角',
+      required: ['mode'],
+      fields: { mode: { type: 'enum', values: ['first_person', 'isometric_arpg'], desc: 'first_person / isometric_arpg' } },
+      example: () => ({ type: 'set_camera_mode', mode: 'isometric_arpg' }),
+      keywords: /视角|第一人称|斜俯视|camera/i,
+    },
+    set_npc_behavior: {
+      summary: '切换并立即设置/启动 NPC 行为模式（带路/跟随/等待/护送等自由组合切换）',
+      required: ['targetId'],
+      fields: {
+        targetId: { type: 'string', ref: 'npc', desc: '要控制行为的 NPC 实体 id（enemies[].id）' },
+        ...NPC_BEHAVIOR_PARAM_FIELDS,
+        behaviorPatch: { type: 'object', optional: true, desc: '可选嵌套 behavior 参数补丁（与顶层参数等价）' },
+      },
+      example: ctx => ({ type: 'set_npc_behavior', targetId: ctx.companionNpcId(), mode: 'follow', followDistance: 2.6, waitDistance: 10 }),
+      keywords: /带路|引导|引路|向导|跟随|跟着|护送|保护|等他|等他|停下|暂停|继续|切换行为|npc|companion|guide|lead|follow|escort|wait/i,
+    },
+    start_npc_behavior: {
+      summary: '开始（或重新启动）NPC 行为：不传 mode 时按 NPC 地图配置的 behavior 启动；传 mode 时覆盖启动',
+      required: ['targetId'],
+      fields: {
+        targetId: { type: 'string', ref: 'npc', desc: 'NPC 实体 id' },
+        ...NPC_BEHAVIOR_PARAM_FIELDS,
+      },
+      example: ctx => ({ type: 'start_npc_behavior', targetId: ctx.companionNpcId() }),
+      keywords: /开始.*行为|启动|出发|带路|npc/i,
+    },
+    pause_npc_behavior: {
+      summary: '暂停 NPC 行为（原地停住，冻结超时与掉队计时，保留进度供 resume 恢复）',
+      required: ['targetId'],
+      fields: { targetId: { type: 'string', ref: 'npc', desc: 'NPC 实体 id' } },
+      example: ctx => ({ type: 'pause_npc_behavior', targetId: ctx.companionNpcId() }),
+      keywords: /暂停|停一下|停下|pause/i,
+    },
+    resume_npc_behavior: {
+      summary: '恢复被暂停的 NPC 行为（或对存活的受阻/中断行为重新出发；失败后若未死亡也可继续剩余路线）',
+      required: ['targetId'],
+      fields: { targetId: { type: 'string', ref: 'npc', desc: 'NPC 实体 id' } },
+      example: ctx => ({ type: 'resume_npc_behavior', targetId: ctx.companionNpcId() }),
+      keywords: /恢复|继续|跟上后|resume|continue/i,
+    },
+    play_dialogue: {
+      summary: '按原文逐句播放对白', required:['dialogueId'],
+      fields:{ dialogueId:{type:'string',ref:'dialogue',desc:'dialogues[].id'} },
+      example:ctx=>({type:'play_dialogue',dialogueId:ctx.dialogueId()}), keywords:/原话|台词|对白|对话|dialogue/i,
+    },
+    damage_npc: {
+      summary: '对指定 NPC 造成真实伤害（驱动受伤、HP 阈值、死亡与护送失败逻辑）',
+      required: ['targetId'],
+      fields: {
+        targetId: { type: 'string', ref: 'npc', desc: 'NPC 实体 id' },
+        damage: { type: 'number', min: 1, optional: true, desc: '伤害数值（默认 25）' },
+      },
+      example: ctx => ({ type: 'damage_npc', targetId: ctx.companionNpcId(), damage: 30 }),
+      keywords: /受伤|伤害|扣血|死亡|damage/i,
+    },
+  };
+
+  // Common wrong names emitted by models -> canonical action types + precise guidance.
+  const ACTION_TYPE_ALIASES = {
+    set_state: { type: 'set_object_state', note: 'set_state 不存在：如果切换物件/机关状态，请使用 set_object_state，并提供 targetId、state；如果切换门状态，请使用 set_door，并提供 targetId、state' },
+    toggle_state: { type: 'set_object_state', note: 'toggle_state 不存在：请使用 set_object_state，并提供 targetId 与合法 state（或 state:"toggle"）' },
+    change_state: { type: 'set_object_state' },
+    switch_state: { type: 'set_object_state' },
+    open_door: { type: 'set_door', preset: { state: 'open' }, note: 'open_door 不存在：请使用 { "type":"set_door", "targetId":"<门id>", "state":"open" }' },
+    close_door: { type: 'set_door', preset: { state: 'closed' }, note: 'close_door 不存在：请使用 { "type":"set_door", "targetId":"<门id>", "state":"closed" }' },
+    toggle_door: { type: 'set_door', preset: { state: 'toggle' } },
+    open_gate: { type: 'set_object_state', preset: { state: 'open' }, note: 'open_gate 不存在：若目标是带 states 的闸门物件，请使用 set_object_state 并提供其 states 中真实存在的 open 状态 id；若是门 doors[] 请用 set_door' },
+    close_gate: { type: 'set_object_state', preset: { state: 'closed' } },
+    message: { type: 'show_message', note: 'message 不存在：请使用 { "type":"show_message", "text":"..." }' },
+    show_text: { type: 'show_message' },
+    show_banner: { type: 'show_message' },
+    popup_text: { type: 'show_message' },
+    dialogue: {type:'play_dialogue',note:'请使用 play_dialogue 与真实 dialogueId'},
+    subtitle: { type: 'show_message' },
+    say: { type: 'show_message' },
+    cutscene: { type: 'play_cutscene' },
+    play_cinematic: { type: 'play_cutscene' },
+    spawn: { type: 'spawn_npc' },
+    spawn_enemy: { type: 'spawn_npc' },
+    spawn_enemies: { type: 'spawn_wave' },
+    spawn_mob: { type: 'spawn_npc' },
+    wave: { type: 'spawn_wave' },
+    teleport: { type: 'teleport_player' },
+    move_to: { type: 'move_npc' },
+    goto: { type: 'move_npc' },
+    set_behavior: { type: 'set_npc_behavior' },
+    switch_behavior: { type: 'set_npc_behavior' },
+    change_npc_behavior: { type: 'set_npc_behavior' },
+    npc_behavior: { type: 'set_npc_behavior' },
+    follow: { type: 'set_npc_behavior', preset: { mode: 'follow' }, note: 'follow 不是独立动作 type：请用 { "type":"set_npc_behavior", "targetId":"<npcId>", "mode":"follow", "followDistance":2.6 }' },
+    guide: { type: 'set_npc_behavior', preset: { mode: 'lead' }, note: 'guide 请用 set_npc_behavior 并设 mode:"lead"（或直接 mode:"guide" 会自动归一化为 lead）' },
+    lead: { type: 'set_npc_behavior', preset: { mode: 'lead' } },
+    escort: { type: 'set_npc_behavior', preset: { mode: 'escort' } },
+    wait: { type: 'set_npc_behavior', preset: { mode: 'wait' } },
+    pause: { type: 'pause_npc_behavior' },
+    pause_npc: { type: 'pause_npc_behavior' },
+    resume: { type: 'resume_npc_behavior' },
+    resume_npc: { type: 'resume_npc_behavior' },
+    damage: { type: 'damage_npc' },
+    hurt_npc: { type: 'damage_npc' },
+    kill_npc: { type: 'damage_npc', note: 'kill_npc 不是动作 type：若要对 NPC 造成致命伤害请用 { "type":"damage_npc", "targetId":"...", "damage":9999 }；"kill" 是触发器 triggerType 而非动作 type' },
+    kill: { type: 'damage_npc', note: '"kill" 是触发器 triggerType（表示击杀某敌人后触发事件），不是动作 type！动作列表 actions[] 请使用合法 action type（例如造成伤害用 damage_npc，刷怪用 spawn_npc/spawn_wave）' },
+    complete_quest: { type: 'complete_node' },
+    complete_story: { type: 'complete_node' },
+    unlock_quest: { type: 'unlock_node' },
+  };
+
+  function levenshteinDistance(a, b) {
+    const s = String(a || ''), t = String(b || '');
+    if (s === t) return 0;
+    const m = s.length, n = t.length;
+    if (!m) return n;
+    if (!n) return m;
+    let prev = Array.from({ length: n + 1 }, (_, i) => i);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (s[i - 1] === t[j - 1] ? 0 : 1));
+      }
+      prev = cur;
+    }
+    return prev[n];
+  }
+
+  function buildExampleContext(data) {
+    const enemies = data?.enemies || [];
+    const objects = data?.objects || [];
+    const rooms = data?.rooms || [];
+    const doors = data?.doors || [];
+    const surfaces = data?.terrain?.surfaces || [];
+    const cutscenes = data?.cutscenes || [];
+    const storyNodes = data?.storyNodes || [];
+    const vfxs = data?.vfx || [];
+    const arts = data?.art || [];
+    const routes = data?.routes || [];
+    const companion = enemies.find(e => resolveNpcFaction(e) === 'friendly') || enemies[0] || null;
+    const hostile = enemies.find(isHostileNpc) || null;
+    const anyNpc = companion || enemies[0] || null;
+    const mainRoute = routes.find(r => r.kind === 'main') || routes[0] || null;
+    const playerStart = mainRoute?.points?.[0] || (anyNpc?.center ? [anyNpc.center[0], anyNpc.center[1]] : [0, 0]);
+    const stObj = objects.find(o => Array.isArray(o.states) && o.states.length >= 2) || null;
+    return {
+      dialogueId: () => dialogueList(data)[0]?.id || 'dlg_intro',
+      doorId: () => doors[0]?.id || 'd_gate',
+      statefulObjectId: () => stObj?.id || objects[0]?.id || 'o_mechanism',
+      openStateId: oid => {
+        const o = objects.find(x => x.id === oid);
+        if (!o?.states?.length) return 'open';
+        return (o.states.find(s => s.id === 'open' || s.solid === false)?.id || o.states[o.states.length - 1].id);
+      },
+      anyNpcId: () => anyNpc?.id || 'npc_1',
+      companionNpcId: () => companion?.id || anyNpc?.id || 'npc_guide',
+      hostileNpcId: () => hostile?.id || null,
+      hostileIdsSample: () => {
+        const hs = enemies.filter(isHostileNpc).slice(0, 3).map(e => e.id);
+        return hs.length ? hs : ['e_enemy_1'];
+      },
+      anyNpcCenter: () => anyNpc?.center || [0, 0],
+      pointNear: pt => [Number((Number(pt?.[0] || 0) + 2).toFixed(2)), Number((Number(pt?.[1] || 0) + 1).toFixed(2))],
+      playerStart: () => [Number(playerStart?.[0] || 0), Number(playerStart?.[1] || 0)],
+      roomId: () => rooms[0]?.id || surfaces[0]?.id || 'r_room1',
+      cutsceneId: () => cutscenes[0]?.id || 'cs_intro',
+      vfxId: () => vfxs[0]?.id || 'vfx_1',
+      artId: () => arts[0]?.id || 'art_1',
+      storyNodeId: () => storyNodes[0]?.id || 'sn_start',
+      routeId: () => routes[0]?.id || 'rt_main',
+    };
+  }
+
+  function suggestActionType(rawType, act = {}, data = null) {
+    const t = String(rawType || '').trim();
+    const known = new Set(Object.keys(ACTION_SPECS));
+    if (known.has(t)) return { type: t, isKnown: true };
+    const ctx = buildExampleContext(data);
+    const lower = t.toLowerCase();
+    let hit = ACTION_TYPE_ALIASES[lower] || ACTION_TYPE_ALIASES[t];
+    // Context-sensitive set_state: if targetId is a door, recommend set_door.
+    if (lower === 'set_state' && act.targetId && (data?.doors || []).some(d => d.id === act.targetId)) {
+      hit = { type: 'set_door', note: 'set_state 不存在：targetId "' + act.targetId + '" 是门（doors[]），请使用 { "type":"set_door", "targetId":"' + act.targetId + '", "state":"open" }（若目标为机关物件请用 set_object_state 并提供 targetId、state）' };
+    }
+    if (!hit) {
+      let best = null, bestD = 99;
+      for (const k of known) {
+        const d = levenshteinDistance(lower, k.toLowerCase());
+        if (d < bestD) { bestD = d; best = k; }
+      }
+      if (best && (bestD <= 2 || (t.length >= 5 && lower.includes(best.slice(0, 4))))) {
+        hit = { type: best };
+      }
+    }
+    const targetType = hit ? hit.type : null;
+    const spec = targetType ? ACTION_SPECS[targetType] : null;
+    const correctExample = spec ? { ...spec.example(ctx), ...(hit.preset || {}) } : { type: 'show_message', text: '...' };
+    if (hit?.preset?.mode) correctExample.mode = hit.preset.mode;
+    const reqText = spec ? [...(spec.required || []), ...(spec.anyOf || []).map(g => g.join(' 或 '))].join('、') : '';
+    const note = hit?.note || (spec
+      ? (rawType ? ('"' + rawType + '" 不是合法动作 type，你是否想用 "' + targetType + '"？') : '缺少 action.type') + '：' + spec.summary + (reqText ? '（必填参数：' + reqText + '）' : '')
+      : ('未知动作 type "' + rawType + '"。合法动作类型请使用：' + [...known].join(', ')));
+    return {
+      type: targetType,
+      isKnown: false,
+      requiredFields: spec ? [...(spec.required || []), ...(spec.anyOf || []).map(g => g.join(' | '))] : [],
+      correctExample,
+      suggestion: note,
+      validActionTypes: [...known],
+    };
+  }
+
+  const TRIGGER_RULE_SPECS = {
+    interact: { fromRule: '物件（开关/机关/交互物）或友方 NPC id（靠近按 F 触发；绑定在友方 NPC 上即为“对话 NPC 触发”）', configFields: { radius: '触发半径(米,默认2.4)', holdSec: '读条秒数(可选)', delaySec: '延迟触发秒数(可选)', repeatable: '是否可反复触发' }, example: (ctx, d) => ({ triggerType: 'interact', from: [d ? (d.objects || []).find(o => (ACTION_SPECS.interact && true) && o.kind === 'interaction')?.id || ctx.roomId() : 'o_switch'], actions: [{ type: 'show_message', text: '机关已启动' }] }) },
+    enter_zone: { fromRule: '房间、地形面或 trigger-zone 物件 id', configFields: { radius: '触发半径(默认1.8)', repeatable: '是否可反复触发', delaySec: '延迟秒数' }, example: (ctx, d) => ({ triggerType: 'enter_zone', from: [d?.terrain?.surfaces?.[0]?.id || ctx.roomId()], triggerConfig: { radius: 2.5 }, actions: [{ type: 'show_message', text: '进入区域' }] }) },
+    pressure_plate: { fromRule: 'pressure-plate 物件 id（不可绑定敌人）', configFields: { plateMode: 'hold|latch|toggle', activator: 'any|player|crate|weight', minWeight: '最小重量kg', releaseReset: '离开复位(与plateMode一致)' }, example: () => ({ triggerType: 'pressure_plate', from: ['o_plate'], triggerConfig: { plateMode: 'hold', releaseReset: true, activator: 'any' }, actions: [{ type: 'set_object_state', targetId: 'o_gate', state: 'open' }] }) },
+    kill: { fromRule: '敌对敌人 id（enemies[] 中 faction 为 hostile 的单位）', configFields: { delaySec: '延迟秒数' }, example: ctx => ({ triggerType: 'kill', from: [ctx.hostileIdsSample()[0]], actions: [{ type: 'show_message', text: '目标已击败' }] }) },
+    clear_room: { fromRule: '房间 id 或 terrain.surfaces 地形面 id（只统计房内/区内敌对敌人，友方 NPC 不计入）', configFields: { delaySec: '延迟秒数' }, example: ctx => ({ triggerType: 'clear_room', from: [ctx.roomId()], actions: [{ type: 'set_door', targetId: 'd_gate', state: 'open' }] }) },
+    capture_point: { fromRule: '占点区域物件 / 房间 / 地形面 id', configFields: { radius: '读条半径(默认2.2)', holdSec: '读条秒数(默认2.5)' }, example: ctx => ({ triggerType: 'capture_point', from: [ctx.roomId()], triggerConfig: { holdSec: 2.5, radius: 2.2 }, actions: [{ type: 'show_message', text: '占领完成' }] }) },
+    stealth_sight: { fromRule: '敌对敌人或视锥物件 id（友方 NPC 视锥不会让玩家暴露）', configFields: { holdSec: '暴露读条秒数(默认1.2)' }, example: ctx => ({ triggerType: 'stealth_sight', from: [ctx.hostileIdsSample()[0]], triggerConfig: { holdSec: 1.2 }, actions: [{ type: 'alert_npc', targetId: ctx.hostileIdsSample()[0] }] }) },
+    kill_all: { fromRule: '一组敌对敌人 id（不可全为非敌对 NPC）', configFields: {}, example: ctx => ({ triggerType: 'kill_all', from: ctx.hostileIdsSample(), actions: [{ type: 'show_message', text: '波次已清空' }] }) },
+    node_enter: { fromRule: 'storyNodes[] 任务节点 id（玩家首次进入该节点范围时）', configFields: {}, example: ctx => ({ triggerType: 'node_enter', from: [ctx.storyNodeId()], actions: [{ type: 'show_message', text: '进入任务节点' }] }) },
+    node_complete: { fromRule: 'storyNodes[] 任务节点 id（任务节点真实达成 objectives 后触发）', configFields: {}, example: ctx => ({ triggerType: 'node_complete', from: [ctx.storyNodeId()], actions: [{ type: 'show_message', text: '任务节点已完成' }] }) },
+    cutscene_end: { fromRule: 'cutscenes[] 演出 id', configFields: {}, example: ctx => ({ triggerType: 'cutscene_end', from: [ctx.cutsceneId()], actions: [{ type: 'show_message', text: '演出结束' }] }) },
+    boss_phase: { fromRule: '敌对首领敌人 id（不可绑定友方 NPC）', configFields: { hpPercent: '生命百分比阈值(1-99,默认50)' }, example: ctx => ({ triggerType: 'boss_phase', from: [ctx.hostileIdsSample()[0]], triggerConfig: { hpPercent: 50 }, actions: [{ type: 'spawn_wave', enemyIds: ctx.hostileIdsSample() }] }) },
+    npc_arrived: { fromRule: 'NPC 实体 id（enemies[] 中的 NPC，可多个，require 控制 all/any）；只有 NPC 实际到达才触发，玩家提前跑到不算！', configFields: { toPoint: '可选：指定地点 [x,z]（省略表示 NPC 到达当前行为终点）', radius: '可选：到达判定半径(默认取 NPC arriveRadius 或 2)', roomId: '可选：限定到达指定房间 id', surfaceId: '可选：限定到达指定地形面 id', mode: '可选：限定到达时的行为模式(如 escort/lead)', repeatable: '可选：默认 false 只触发一次' }, example: ctx => ({ triggerType: 'npc_arrived', from: [ctx.companionNpcId()], triggerConfig: { radius: 1.5 }, actions: [{ type: 'complete_node', nodeId: ctx.storyNodeId() }] }) },
+    npc_follow_range_enter: { fromRule: 'NPC 实体 id（被跟随/被护送的 NPC）', configFields: { distance: '判定距离(米,默认取 NPC followRange 或 waitDistance)', radius: 'distance 的别名', repeatable: '默认 false，设 true 可在每次重新进入时反复触发' }, example: ctx => ({ triggerType: 'npc_follow_range_enter', from: [ctx.companionNpcId()], triggerConfig: { distance: 8, repeatable: true }, actions: [{ type: 'resume_npc_behavior', targetId: ctx.companionNpcId() }] }) },
+    npc_follow_range_leave: { fromRule: 'NPC 实体 id（被跟随/被护送的 NPC）', configFields: { distance: '判定距离(米,默认取 NPC followRange 或 waitDistance)', radius: 'distance 的别名', repeatable: '默认 false，设 true 可在每次离开时反复触发' }, example: ctx => ({ triggerType: 'npc_follow_range_leave', from: [ctx.companionNpcId()], triggerConfig: { distance: 12 }, actions: [{ type: 'show_message', text: '你离向导太远了，他在原地等你' }] }) },
+    dialogue_complete: { fromRule:'dialogues[].id',configFields:{repeatable:'是否重复'}, example:ctx=>({triggerType:'dialogue_complete',from:[ctx.dialogueId()]}) },
+    npc_behavior_complete: { fromRule: 'NPC 实体 id', configFields: { mode: '可选：限定完成的行为模式（lead/follow/wait/escort）', repeatable: '可选：默认 false' }, example: ctx => ({ triggerType: 'npc_behavior_complete', from: [ctx.companionNpcId()], triggerConfig: { mode: 'lead' }, actions: [{ type: 'set_npc_behavior', targetId: ctx.companionNpcId(), mode: 'follow', followDistance: 2.6 }] }) },
+    npc_blocked: { fromRule: 'NPC 实体 id', configFields: { reason: '可选过滤原因', repeatable: '可选：默认 false' }, example: ctx => ({ triggerType: 'npc_blocked', from: [ctx.companionNpcId()], actions: [{ type: 'show_message', text: 'NPC 前方受阻，请检查机关或清怪' }] }) },
+    npc_escort_failed: { fromRule: '被护送的 NPC 实体 id', configFields: { reason: '可选过滤原因: npc_dead(死亡)|injured(受伤低于阈值)|lag_timeout(掉队超时)|timeout(总超时)|unreachable(不可达失败)', repeatable: '可选：默认 false' }, example: ctx => ({ triggerType: 'npc_escort_failed', from: [ctx.companionNpcId()], actions: [{ type: 'show_message', text: '护送失败！护送目标未能安全抵达。' }] }) },
+    npc_behavior_failed: { fromRule: 'NPC 实体 id（含护送失败与其他行为失败）', configFields: { reason: '可选过滤失败原因', repeatable: '可选：默认 false' }, example: ctx => ({ triggerType: 'npc_behavior_failed', from: [ctx.companionNpcId()], actions: [{ type: 'show_message', text: 'NPC 行动失败' }] }) },
+  };
+
+  const TRIGGER_TYPE_ALIASES = {
+    zone: 'enter_zone', trigger_zone: 'enter_zone', enter: 'enter_zone', enter_room: 'enter_zone',
+    plate: 'pressure_plate', pressure: 'pressure_plate',
+    switch: 'interact', lever: 'interact', press_f: 'interact', on_interact: 'interact', talk: 'interact', talk_to_npc: 'interact',
+    wave_clear: 'kill_all', clear_wave: 'kill_all',
+    npc_arrive: 'npc_arrived', on_npc_arrive: 'npc_arrived', on_npc_arrived: 'npc_arrived', npc_reach: 'npc_arrived',
+    escort_arrived: 'npc_arrived', npc_escort_arrived: 'npc_arrived',
+    player_enter_follow_range: 'npc_follow_range_enter', npc_range_enter: 'npc_follow_range_enter',
+    player_leave_follow_range: 'npc_follow_range_leave', follow_range_exit: 'npc_follow_range_leave', npc_range_leave: 'npc_follow_range_leave', player_leave_range: 'npc_follow_range_leave',
+    npc_complete: 'npc_behavior_complete', on_npc_complete: 'npc_behavior_complete', escort_complete: 'npc_behavior_complete', npc_behavior_done: 'npc_behavior_complete',
+    npc_stuck: 'npc_blocked', on_npc_blocked: 'npc_blocked',
+    escort_fail: 'npc_escort_failed', escort_failed: 'npc_escort_failed', on_escort_failed: 'npc_escort_failed',
+    npc_fail: 'npc_behavior_failed', npc_failed: 'npc_behavior_failed', on_npc_failed: 'npc_behavior_failed',
+  };
+
+  function suggestTriggerType(rawType) {
+    const t = String(rawType || '').trim();
+    if (TRIGGER_TYPE_MAP.has(t)) return { type: t, isKnown: true };
+    const lower = t.toLowerCase();
+    let target = TRIGGER_TYPE_ALIASES[lower] || null;
+    if (!target) {
+      let bestD = 99;
+      for (const item of TRIGGER_TYPES) {
+        const d = levenshteinDistance(lower, item.id);
+        if (d < bestD) { bestD = d; target = item.id; }
+      }
+      if (bestD > 2) target = null;
+    }
+    const meta = target ? TRIGGER_TYPE_MAP.get(target) : null;
+    return {
+      type: target,
+      isKnown: false,
+      correctExample: target ? { id: 'ev_custom', triggerType: target, from: ['<' + (TRIGGER_RULE_SPECS[target]?.fromRule || '触发源 id') + '>'], actions: [{ type: 'show_message', text: '触发提示' }] } : null,
+      suggestion: target
+        ? 'triggerType "' + rawType + '" 不存在，建议使用 "' + target + '"（' + meta.label + '：' + meta.desc + '）'
+        : '未知 triggerType "' + rawType + '"，合法 triggerType 为：' + TRIGGER_TYPES.map(x => x.id).join(', '),
+    };
+  }
+
+  function availableIdsForRef(ref, ctxMaps, data) {
+    switch (ref) {
+      case 'dialogue': return dialogueList(data).map(d=>d.id);
+      case 'npc': return [...ctxMaps.enemyIds];
+      case 'door': return [...ctxMaps.doorMap.keys()];
+      case 'object': return [...ctxMaps.objectMap.keys()];
+      case 'room': return [...ctxMaps.roomIds];
+      case 'surface': return [...ctxMaps.surfaceIds];
+      case 'storyNode': return [...ctxMaps.storyNodeIds];
+      case 'cutscene': return [...ctxMaps.cutsceneIds];
+      case 'vfx': return [...ctxMaps.vfxIds];
+      case 'art': return [...ctxMaps.artIds];
+      case 'route': return (data?.routes || []).map(r => r.id);
+      default: return [];
+    }
+  }
+
+  function refExists(ref, val, ctxMaps, data) {
+    if (typeof val !== 'string' || !val) return false;
+    switch (ref) {
+      case 'dialogue': return dialogueList(data).some(d=>d.id===val);
+      case 'npc': return ctxMaps.enemyIds.has(val);
+      case 'door': return ctxMaps.doorMap.has(val);
+      case 'object': return ctxMaps.objectMap.has(val);
+      case 'room': return ctxMaps.roomIds.has(val);
+      case 'surface': return ctxMaps.surfaceIds.has(val);
+      case 'storyNode': return ctxMaps.storyNodeIds.has(val);
+      case 'cutscene': return ctxMaps.cutsceneIds.has(val);
+      case 'vfx': return ctxMaps.vfxIds.has(val);
+      case 'art': return ctxMaps.artIds.has(val);
+      case 'route': return (data?.routes || []).some(r => r.id === val);
+      default: return true;
+    }
+  }
+
+  // Generic spec-driven field validator (shared by rule validation AND preflight field-level inspector).
+  // Returns issue objects WITHOUT pushing: { field, code, reason, message, suggestion, correctExample, availableIds, autoFix }
+  function inspectFieldAgainstSpec(fieldSpec, value, act, data, ctxMaps) {
+    const issues = [];
+    const label = fieldSpec.desc || '';
+    const ex = fSpecExample(fieldSpec, act, data, ctxMaps);
+    const fieldExampleValue = fSpecExample(fieldSpec, act, data, ctxMaps);
+    const pushIssue = (code, reason, suggestion, autoFix) => {
+      issues.push({ code, reason, message: reason, suggestion, correctExample: ex, autoFix });
+    };
+
+    if (fieldSpec.type === 'string' || fieldSpec.type === 'enum' || fieldSpec.type === 'npcMode' || fieldSpec.type === 'objectState') {
+      if (typeof value !== 'string' || !value.trim()) {
+        pushIssue('field-type-invalid', label + '：必须提供非空字符串', '正确写法示例: ' + JSON.stringify(ex), fieldExampleValue);
+        return issues;
+      }
+    }
+    if (fieldSpec.ref && fieldSpec.type !== 'stringArray') {
+      if (!refExists(fieldSpec.ref, value, ctxMaps, data)) {
+        const avail = availableIdsForRef(fieldSpec.ref, ctxMaps, data);
+        // Case-only / whitespace typo auto-fix:
+        const close = avail.find(a => a.toLowerCase() === String(value).trim().toLowerCase());
+        pushIssue(
+          'target-unknown',
+          '引用的 ' + (fieldSpec.ref === 'npc' ? 'NPC/敌人' : fieldSpec.ref === 'storyNode' ? '任务节点' : fieldSpec.ref === 'cutscene' ? '演出' : fieldSpec.ref === 'object' ? '物件' : fieldSpec.ref === 'door' ? '门' : fieldSpec.ref === 'room' ? '房间' : fieldSpec.ref) + ' ID "' + value + '" 不存在。' + label + (avail.length ? ' 当前地图可用 ID: ' + avail.slice(0, 16).join(', ') : '（当前地图该类型列表为空，请先创建对应实体！）'),
+          '把该字段改为上面列出的真实 ID；正确写法示例: ' + JSON.stringify(ex),
+          close
+        );
+      }
+    }
+    if (fieldSpec.type === 'objectState') {
+      const obj = ctxMaps.objectMap.get(act.targetId);
+      if (obj) {
+        const stIds = Array.isArray(obj.states) ? obj.states.map(s => s.id).filter(Boolean) : [];
+        if (!stIds.length) {
+          pushIssue('object-has-no-states', 'set_object_state 目标物件 ' + obj.id + ' 没有 states[] 状态机，不能切换状态', '请改为带 states[] 的可切换机关物件 id，例如 ' + JSON.stringify(ex));
+        } else if (value !== 'toggle' && !stIds.includes(value)) {
+          const close = stIds.find(s => s.toLowerCase() === String(value).toLowerCase())
+            || (String(value).toLowerCase() === 'opened' ? 'open' : String(value).toLowerCase() === 'closed' ? 'closed' : null)
+            || stIds.find(s => levenshteinDistance(String(value).toLowerCase(), s.toLowerCase()) <= 2);
+          pushIssue(
+            'object-state-invalid',
+            '物件 ' + obj.id + ' 不存在状态 "' + value + '"！合法 state 为：' + stIds.join(', ') + '（或 toggle）',
+            '若切换物件状态，请使用 set_object_state，并提供 targetId="' + obj.id + '" 和上述合法 state 之一',
+            close || stIds[0]
+          );
+        }
+      }
+    } else if (fieldSpec.type === 'enum' && Array.isArray(fieldSpec.values) && !fieldSpec.values.includes(value)) {
+      const close = fieldSpec.values.find(v => v.toLowerCase() === String(value).toLowerCase());
+      pushIssue('field-enum-invalid', '字段值 "' + value + '" 不合法，允许值为：' + fieldSpec.values.join(' / '), '改为 ' + fieldSpec.values.map(v => JSON.stringify(v)).join(' 或 '), close);
+    } else if (fieldSpec.type === 'npcMode' && !normalizeNpcBehaviorMode(value)) {
+      pushIssue('field-mode-invalid', 'mode "' + value + '" 不是合法 NPC 行为模式', '使用 idle / lead(guide) / follow / wait / escort / patrol 之一');
+    } else if (fieldSpec.type === 'number') {
+      const n = Number(value);
+      const minOk = fieldSpec.min === undefined ? n > 0 : n >= fieldSpec.min;
+      if (value === '' || value === null || !Number.isFinite(n) || !minOk) {
+        pushIssue('field-number-invalid', '数值参数非法（' + value + '），要求 ' + (fieldSpec.min !== undefined ? '>= ' + fieldSpec.min : '> 0'), '改为数字，示例: ' + JSON.stringify(ex), undefined);
+      }
+    } else if (fieldSpec.type === 'boolean' && typeof value !== 'boolean') {
+      pushIssue('field-bool-invalid', '布尔参数必须是 true 或 false（当前 ' + value + '）', '改为 true 或 false（不带引号）', undefined);
+    } else if (fieldSpec.type === 'point') {
+      const ok = Array.isArray(value) && (value.length === 2 || value.length === 3) && value.every(v => Number.isFinite(Number(v)));
+      if (!ok) pushIssue('field-point-invalid', '坐标必须是 [x, z] 或 [x, z, y] 数字数组（当前 ' + JSON.stringify(value) + '）', '改为 [x, z] 格式，示例: ' + JSON.stringify(ex), undefined);
+    } else if (fieldSpec.type === 'routePoints') {
+      if (!Array.isArray(value) || !value.length || value.some(p => !(Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))) && !(p && typeof p === 'object'))) {
+        pushIssue('field-route-invalid', 'routePoints 必须是非空数组，元素为 [x,z] 或 { point:[x,z], stay:{...} }', '示例: ' + JSON.stringify([[0, 0], [8, 4], { point: [12, 6], stay: { durationSec: 3, message: '等机关开启' } }]), undefined);
+      }
+    } else if (fieldSpec.type === 'stringArray') {
+      if (!Array.isArray(value) || !value.length || value.some(v => typeof v !== 'string')) {
+        pushIssue('field-array-invalid', '参数必须是非空字符串 ID 数组', '示例: ' + JSON.stringify(ex), undefined);
+      } else if (fieldSpec.ref) {
+        const bad = value.filter(v => !refExists(fieldSpec.ref, v, ctxMaps, data));
+        if (bad.length) {
+          const avail = availableIdsForRef(fieldSpec.ref, ctxMaps, data);
+          pushIssue('array-ref-unknown', '数组内引用了不存在的 ID: ' + bad.join(', ') + '。当前可用: ' + avail.slice(0, 16).join(', '), '仅保留真实存在的敌对敌人 ID: ' + JSON.stringify(ex), value.filter(v => refExists(fieldSpec.ref, v, ctxMaps, data)));
+        }
+      }
+    } else if (fieldSpec.type === 'object' && (typeof value !== 'object' || Array.isArray(value) || value === null)) {
+      pushIssue('field-object-invalid', '参数必须是对象（不能是数组或字符串）', '示例: ' + JSON.stringify(ex), undefined);
+    }
+    return issues;
+  }
+
+  function fSpecExample(fieldSpec, act, data, ctxMaps) {
+    const ctx = buildExampleContext(data);
+    switch (fieldSpec.type) {
+      case 'point': return [10, 12];
+      case 'routePoints': return [[0, 0], [8, 4]];
+      case 'number': return fieldSpec.min && fieldSpec.min > 0 ? fieldSpec.min * 4 : (fieldSpec.min || 3);
+      case 'boolean': return true;
+      case 'enum': return fieldSpec.values?.[0];
+      case 'npcMode': return 'follow';
+      case 'objectState': {
+        const o = ctxMaps.objectMap.get(act?.targetId);
+        if (o?.states?.length) return (o.states.find(s => s.solid === false)?.id || o.states[0].id);
+        return ctx.openStateId(act?.targetId);
+      }
+      case 'stringArray': return ctx.hostileIdsSample();
+      case 'object': return { durationSec: 3 };
+      default:
+        if (fieldSpec.ref) {
+          if (fieldSpec.ref === 'npc') return ctx.companionNpcId();
+          if (fieldSpec.ref === 'door') return ctx.doorId();
+          if (fieldSpec.ref === 'object') return ctx.statefulObjectId();
+          if (fieldSpec.ref === 'room') return ctx.roomId();
+          if (fieldSpec.ref === 'cutscene') return ctx.cutsceneId();
+          if (fieldSpec.ref === 'vfx') return ctx.vfxId();
+          if (fieldSpec.ref === 'art') return ctx.artId();
+          if (fieldSpec.ref === 'storyNode') return ctx.storyNodeId();
+          if (fieldSpec.ref === 'route') return ctx.routeId();
+        }
+        return act?.[Object.keys(fieldSpec)[0]] || '...';
+    }
+  }
+
+  function inspectSingleAction(act, data, ctxMaps, indexPath = '') {
+    const issues = [];
+    const exCtx = buildExampleContext(data);
+    const typeLabel = act && typeof act === 'object' ? act.type : undefined;
+    const knownSpec = typeLabel && ACTION_SPECS[typeLabel];
+    const basePath = indexPath || 'actions';
+    if (!act || typeof act !== 'object' || !knownSpec) {
+      const sug = suggestActionType(typeLabel, act || {}, data);
+      let autoFix = null;
+      if (sug.type && sug.suggestion) {
+        // Auto-fix only when suggestion is specific (alias or close spelling) AND required fields can be satisfied.
+        const candidate = { ...act, type: sug.type };
+        if (sug.type === 'set_object_state' && !candidate.state) {
+          const obj = ctxMaps.objectMap.get(candidate.targetId);
+          if (obj?.states?.length) candidate.state = exCtx.openStateId(obj.id);
+        }
+        if (sug.type === 'set_door' && !candidate.state) candidate.state = 'open';
+        if (sug.type === 'show_message' && !candidate.text) candidate.text = String(act?.text || '提示');
+        if (sug.type === 'play_cutscene' && !candidate.cutsceneId && candidate.targetId) candidate.cutsceneId = candidate.targetId;
+        if (sug.type === 'complete_node' || sug.type === 'unlock_node') {
+          if (!candidate.nodeId && candidate.targetId && ctxMaps.storyNodeIds.has(candidate.targetId)) candidate.nodeId = candidate.targetId;
+        }
+        // Verify candidate is 100% valid before offering as automatic fix:
+        const remaining = inspectSingleAction(candidate, data, ctxMaps, basePath);
+        if (!remaining.length) autoFix = candidate;
+      }
+      issues.push({
+        field: 'type',
+        path: basePath + '.type',
+        code: 'action-unknown',
+        reason: (act ? sug.suggestion : 'action 必须是对象且包含合法 type 字段'),
+        suggestion: sug.suggestion + ' 正确写法示例: ' + JSON.stringify(sug.correctExample),
+        correctExample: sug.correctExample,
+        requiredFields: sug.requiredFields || [],
+        validActionTypes: sug.validActionTypes,
+        autoFix,
+      });
+      return issues;
+    }
+
+    const spec = knownSpec;
+    const example = spec.example(exCtx);
+    const missingErrCode = field => field === 'toRoomId' || field === 'toPoint' ? 'action-missing-dest' : (field === 'text' ? 'action-missing-text' : 'action-missing-field');
+    const fieldPresent = (fieldSpec, fieldName) => {
+      const keys = fieldSpec.acceptKeys || [fieldName];
+      for (const k of keys) {
+        const v = act[k];
+        if (v !== undefined && v !== null && !(typeof v === 'string' && !v.trim()) && !(Array.isArray(v) && !v.length)) return v;
+      }
+      return undefined;
+    };
+
+    for (const req of spec.required || []) {
+      const fs = spec.fields[req] || { type: 'string' };
+      const v = fieldPresent(fs, req);
+      if (v === undefined) {
+        issues.push({
+          field: req, path: basePath + '.' + req, code: missingErrCode(req),
+          reason: typeLabel + ' 缺少必填参数 "' + req + '"（' + (fs.desc || '') + '）',
+          suggestion: typeLabel + ' 必填参数: ' + spec.required.join(', ') + '。正确写法: ' + JSON.stringify(example),
+          correctExample: example, requiredFields: spec.required,
+          autoFix: (req === 'text') ? { text: '提示' } : undefined,
+        });
+      }
+    }
+    for (const group of spec.anyOf || []) {
+      const hasOne = group.some(g => {
+        const fs = spec.fields[g] || { type: 'string' };
+        const v = fieldPresent(fs, g);
+        return v !== undefined;
+      });
+      if (!hasOne) {
+        issues.push({
+          field: group[0], path: basePath + '.' + group[0], code: group.includes('toPoint') ? 'action-missing-dest' : (typeLabel === 'alert_npc' ? 'target-unknown' : 'action-missing-field'),
+          reason: typeLabel + ' 必须提供参数组合 ' + group.join(' 或 ') + ' 中的一个',
+          suggestion: '补充 ' + group.map(g => JSON.stringify(g) + ':' + JSON.stringify(fSpecExample(spec.fields[g] || {}, act, data, ctxMaps))).join(' 或 ') + '；正确写法: ' + JSON.stringify(example),
+          correctExample: example, requiredFields: group,
+        });
+      }
+    }
+    for (const [fname, fSpec] of Object.entries(spec.fields || {})) {
+      const v = fieldPresent(fSpec, fname);
+      if (v === undefined) continue;
+      const subIssues = inspectFieldAgainstSpec(fSpec, v, act, data, ctxMaps);
+      for (const iss of subIssues) {
+        issues.push({
+          ...iss,
+          field: fname,
+          path: basePath + '.' + fname,
+          code: iss.code === 'target-unknown' || iss.code === 'array-ref-unknown' || iss.code === 'object-has-no-states' ? 'target-unknown' : (iss.code === 'field-mode-invalid' || iss.code === 'field-enum-invalid' || iss.code === 'field-number-invalid' || iss.code === 'field-point-invalid' || iss.code === 'field-route-invalid' || iss.code === 'field-bool-invalid' || iss.code === 'object-state-invalid' || iss.code === 'field-object-invalid' ? 'action-invalid' : iss.code),
+          correctExample: example,
+          requiredFields: spec.required || [],
+        });
+      }
+    }
+    // Nested behaviorPatch / behavior params on NPC behavior actions
+    for (const pk of ['behaviorPatch', 'behavior']) {
+      if (act[pk] && typeof act[pk] === 'object' && !Array.isArray(act[pk])) {
+        for (const [bk, bv] of Object.entries(act[pk])) {
+          const fSpec = NPC_BEHAVIOR_PARAM_FIELDS[bk];
+          if (!fSpec) continue;
+          for (const iss of inspectFieldAgainstSpec(fSpec, bv, act, data, ctxMaps)) {
+            issues.push({ ...iss, field: pk + '.' + bk, path: basePath + '.' + pk + '.' + bk, correctExample: example });
+          }
+        }
+      }
+    }
+    if (typeLabel === 'spawn_wave' && Array.isArray(act.enemyIds) && act.enemyIds.length) {
+      const nonHostile = act.enemyIds.filter(eid => { const en = ctxMaps.enemyById.get(eid); return en && !isHostileNpc(en); });
+      if (nonHostile.length) {
+        const hostileOnly = act.enemyIds.filter(eid => { const en = ctxMaps.enemyById.get(eid); return en && isHostileNpc(en); });
+        issues.push({
+          field: 'enemyIds', path: basePath + '.enemyIds', code: 'spawn-wave-nonhostile',
+          reason: 'spawn_wave 的 enemyIds 中包含了友方/中立 NPC: ' + nonHostile.join(', ') + '（友方 NPC 不计入敌人波次！）',
+          suggestion: '若要刷出友方 NPC 请改用 { "type":"spawn_npc", "targetId":"' + nonHostile[0] + '" }；本动作 enemyIds 请只保留敌对敌人' + (hostileOnly.length ? '（当前可保留: ' + hostileOnly.join(', ') + '）' : ''),
+          correctExample: hostileOnly.length ? { type: 'spawn_wave', enemyIds: hostileOnly } : { type: 'spawn_npc', targetId: nonHostile[0] },
+          autoFix: hostileOnly.length ? hostileOnly : undefined,
+        });
+      }
+    }
+    return issues;
+  }
+
+  function buildRuleContextMaps(data) {
+    const roomIds = new Set((data.rooms || []).map(r => r.id));
+    const objectMap = new Map((data.objects || []).map(o => [o.id, o]));
+    const doorMap = new Map((data.doors || []).map(d => [d.id, d]));
+    const enemyIds = new Set((data.enemies || []).map(e => e.id));
+    const enemyById = new Map((data.enemies || []).map(e => [e.id, e]));
+    return {
+      roomIds, objectMap, doorMap, enemyIds, enemyById,
+      surfaceIds: new Set((data.terrain?.surfaces || []).map(s => s.id)),
+      storyNodeIds: new Set((data.storyNodes || []).map(n => n.id)),
+      cutsceneIds: new Set((data.cutscenes || []).map(c => c.id)),
+      artIds: new Set((data.art || []).map(a => a.id)),
+      vfxIds: new Set((data.vfx || []).map(v => v.id)),
+    };
+  }
+
+  // Generate the Agent-facing capability catalog DIRECTLY from ACTION_SPECS, TRIGGER_RULE_SPECS,
+  // TRIGGER_TYPES and EVENT_ACTIONS (the exact structures validateTriggerRules enforces).
+  function getRuntimeCapabilityCatalog(opts = {}) {
+    const data = opts.mapData || null;
+    const exCtx = buildExampleContext(data);
+    const text = [
+      opts.brief || '',
+      ...(Array.isArray(opts.intent?.coreMechanics) ? opts.intent.coreMechanics : []),
+      ...(Array.isArray(opts.intent?.supportingMechanics) ? opts.intent.supportingMechanics : []),
+      ...(Array.isArray(opts.intent?.playerCapabilities) ? opts.intent.playerCapabilities : []),
+    ].join(' ');
+
+    const allActionTypes = EVENT_ACTIONS.map(a => a.id).filter(id => ACTION_SPECS[id]);
+    const allTriggerTypes = TRIGGER_TYPES.map(t => t.id).filter(id => TRIGGER_RULE_SPECS[id]);
+
+    const kwScore = (kw, label) => {
+      if (!text) return 0;
+      return (String(text).match(kw) || []).length + (label && text.toLowerCase().includes(String(label).toLowerCase().slice(0, 2)) ? 1 : 0);
+    };
+
+    const npcFocus = /带路|引路|向导|跟随|护送|保护|村民|同伴|等他|等待玩家|分段行动|npc/i.test(text);
+    const explicitActTypes = Array.isArray(opts.actionTypes) && opts.actionTypes.length ? opts.actionTypes : null;
+    const explicitTrigTypes = Array.isArray(opts.triggerTypes) && opts.triggerTypes.length ? opts.triggerTypes : null;
+
+    const scoredActions = allActionTypes.map(id => {
+      const sp = ACTION_SPECS[id];
+      let score = kwScore(sp.keywords || /$^/, sp.summary);
+      if (npcFocus && NPC_BEHAVIOR_ACTIONS.includes(id)) score += 8;
+      if (npcFocus && ['show_message', 'play_cutscene', 'complete_node', 'unlock_node', 'set_door', 'set_object_state', 'spawn_wave', 'spawn_npc', 'move_npc'].includes(id)) score += 3;
+      if (['set_door', 'set_object_state', 'show_message', 'complete_node'].includes(id)) score += 1.5; // common glue
+      return { id, score };
+    }).sort((a, b) => b.score - a.score || allActionTypes.indexOf(a.id) - allActionTypes.indexOf(b.id));
+
+    const scoredTriggers = allTriggerTypes.map(id => {
+      const meta = TRIGGER_TYPE_MAP.get(id);
+      let score = kwScore(/NPC|带路|跟随|护送|到达|范围|受阻|失败/, meta.label + ' ' + meta.desc) * 0.5;
+      if (NPC_TRIGGER_IDS.includes(id)) score = npcFocus ? 10 : 1;
+      if (['interact', 'enter_zone', 'kill', 'clear_room', 'pressure_plate'].includes(id)) score += 4;
+      if (id === 'node_complete' || id === 'node_enter' || id === 'cutscene_end') score += npcFocus ? 5 : 1;
+      return { id, score };
+    }).sort((a, b) => b.score - a.score || allTriggerTypes.indexOf(a.id) - allTriggerTypes.indexOf(b.id));
+
+    const pickedActions = explicitActTypes
+      ? explicitActTypes.filter(id => ACTION_SPECS[id])
+      : scoredActions.slice(0, opts.allRelevant === true ? allActionTypes.length : (npcFocus ? 16 : 10)).map(x => x.id);
+    const pickedTriggers = explicitTrigTypes
+      ? explicitTrigTypes.filter(id => TRIGGER_RULE_SPECS[id])
+      : scoredTriggers.slice(0, opts.allRelevant === true ? allTriggerTypes.length : (npcFocus ? 14 : 9)).map(x => x.id);
+
+    const renderAction = id => {
+      const sp = ACTION_SPECS[id];
+      const meta = EVENT_ACTIONS.find(a => a.id === id);
+      const required = [...(sp.required || [])];
+      const anyOfGroups = sp.anyOf || [];
+      return {
+        type: id,
+        label: meta?.label || sp.summary,
+        summary: sp.summary,
+        requiredFields: required,
+        anyOfRequired: anyOfGroups,
+        optionalFields: Object.keys(sp.fields || {}).filter(k => !(sp.required || []).includes(k) && !(sp.anyOf || []).some(g => g.includes(k))),
+        fields: Object.fromEntries(Object.entries(sp.fields || {}).map(([k, f]) => [k, { type: f.type, ...(f.values ? { values: f.values } : {}), ...(f.ref ? { ref: f.ref } : {}), ...(f.default !== undefined ? { default: f.default } : {}), desc: f.desc || '' }])),
+        note: id === 'set_object_state'
+          ? 'state 必须存在于目标物件 states[] 的状态 id 中（或用 toggle）；可用状态可在地图 objects[].states 查看。不存在 set_state 动作！'
+          : (id === 'set_door' ? 'targetId 必须是 doors[].id；若目标为闸门机关物件请用 set_object_state。' : undefined),
+        example: sp.example(exCtx),
+        invalidAliasesToAvoid: Object.keys(ACTION_TYPE_ALIASES).filter(k => ACTION_TYPE_ALIASES[k].type === id).slice(0, 6),
+      };
+    };
+
+    const renderTrigger = id => {
+      const meta = TRIGGER_TYPE_MAP.get(id);
+      const ts = TRIGGER_RULE_SPECS[id];
+      return {
+        triggerType: id,
+        label: meta.label,
+        desc: meta.desc,
+        fromRule: ts.fromRule,
+        triggerConfigFields: ts.configFields,
+        supports: { toTargets: ['links.to 或 events 的 to: [{ id, state }]', 'actions'], actions: true },
+        example: { id: 'ev_' + id, name: meta.label, ...ts.example(exCtx, data), actions: ts.example(exCtx, data).actions || [{ type: 'show_message', text: meta.label }] },
+      };
+    };
+
+    return {
+      interactionStateRule: '绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。',
+      generatedFrom: 'runtime ACTION_SPECS + TRIGGER_RULE_SPECS + TRIGGER_TYPES + EVENT_ACTIONS (identical tables enforced by validateTriggerRules & preflightMapData)',
+      stage: opts.stage || 'build',
+      allActionTypes,
+      allTriggerTypes,
+      actions: pickedActions.map(renderAction),
+      triggers: pickedTriggers.map(renderTrigger),
+      commonMistakes: [
+        {
+          wrong: '{ "type": "set_state", "targetId": "o_gate", "state": "open" }',
+          correct: 'set_object_state（目标为 objects[] 中声明了 states 的机关物件）或 set_door（目标为 doors[] 中的门）',
+          requiredFields: ['targetId', 'state'],
+          exampleObject: renderAction('set_object_state').example,
+          exampleDoor: { type: 'set_door', targetId: exCtx.doorId(), state: 'open' },
+        },
+        {
+          wrong: '{ "type": "kill" } 放在 actions[] 里',
+          correct: 'kill 是触发器 triggerType；动作里造成 NPC 伤害用 damage_npc，刷敌用 spawn_npc 或 spawn_wave',
+          example: { type: 'damage_npc', targetId: exCtx.companionNpcId(), damage: 50 },
+        },
+      ],
+      rules: [
+        'events[] 每项必须含唯一 id、合法 triggerType、非空 from（触发源真实 id 数组）与非空 actions[]（动作数组）；links[] 用 to:[{id,state}] 连线门/物件，NPC 行为编排事件请写在 events[]。',
+        '动作 type 只能取 allActionTypes 列表中的值；触发器 triggerType 只能取 allTriggerTypes 列表中的值。不要发明 set_state、open_door、follow 等动作名（用对应的 set_object_state / set_door / set_npc_behavior）。',
+        '所有引用字段（targetId / nodeId / cutsceneId / toRoomId / routeId / enemyIds / from）必须是地图中真实存在的实体 ID；set_object_state 的 state 必须是该物件 states[] 中真实的状态 id。保存/导入前会自动预检并给出 correctExample 与只改出错字段的 surgicalPatch。',
+        '修复校验报错时，只修改报错字段（使用 apply_patch mergeMode:"merge" 配合 preflight.surgicalPatch 或只含出错字段的 upsertEvents/upsertLinks），不要重新生成整张地图，不要改动无关实体。',
+      ],
+      availableIdsInMap: data ? {
+        npcs: (data.enemies || []).map(e => ({ id: e.id, faction: resolveNpcFaction(e) })),
+        rooms: (data.rooms || []).map(r => r.id),
+        surfaces: (data.terrain?.surfaces || []).map(s => s.id),
+        doors: (data.doors || []).map(d => d.id),
+        statefulObjects: (data.objects || []).filter(o => o.states?.length).map(o => ({ id: o.id, states: o.states.map(s => s.id) })),
+        storyNodes: (data.storyNodes || []).map(n => n.id),
+        cutscenes: (data.cutscenes || []).map(c => c.id),
+        routes: (data.routes || []).map(r => r.id),
+      } : null,
+    };
+  }
+
+  // Formal pre-import preflight: validates JSON and produces field-level correct examples + self-verified surgicalPatch.
+  function preflightMapData(data, opts = {}) {
+    const maxErrors = Math.max(5, Math.min(100, opts.maxErrors || 40));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_JSON_SHAPE',
+        message: '导入内容必须是地图 JSON 对象（AI_MAP_SPEC v1），不能是数组或裸字符串。',
+        repairInstruction: '请提供符合 AI_MAP_SPEC v1 的 JSON 对象（包含 schemaVersion:1, meta, floors, routes, rooms 或 terrain.surfaces 等），不要粘贴 Markdown 代码围栏。',
+      };
+    }
+    const V = root.WorkbenchValidate;
+    const val = V ? V.validate(data) : { errors: [], warnings: [] };
+    const trigErrors = validateTriggerRules(data);
+    const ctxMaps = buildRuleContextMaps(data);
+
+    const fieldErrors = [];
+    const tryCollections = [
+      ['events', 'upsertEvents'],
+      ['links', 'upsertLinks'],
+    ];
+    const fixedByCollection = { events: new Map(), links: new Map() };
+    const unresolved = [];
+
+    for (const [coll, patchKey] of tryCollections) {
+      const list = Array.isArray(data[coll]) ? data[coll] : [];
+      for (let ri = 0; ri < list.length; ri++) {
+        const rule = list[ri];
+        if (!rule || typeof rule !== 'object') continue;
+        const rid = rule.id || (coll + '[' + ri + ']');
+        let entityModified = false;
+        const fixedActions = Array.isArray(rule.actions) ? rule.actions.map(a => (a && typeof a === 'object') ? { ...a } : a) : null;
+        let fixedTriggerType = rule.triggerType;
+
+        if (rule.triggerType !== undefined && !TRIGGER_TYPE_MAP.has(rule.triggerType)) {
+          const st = suggestTriggerType(rule.triggerType);
+          const fe = {
+            path: coll + '[' + ri + '].triggerType', id: rid, collection: coll, field: 'triggerType', code: coll === 'events' ? 'event-trigger-unknown' : 'link-trigger-unknown',
+            reason: st.suggestion, suggestion: st.suggestion, correctExample: st.correctExample || { triggerType: 'interact' },
+          };
+          fieldErrors.push(fe);
+          unresolved.push(fe);
+        }
+        if (Array.isArray(rule.actions)) {
+          for (let ai = 0; ai < rule.actions.length; ai++) {
+            const act = rule.actions[ai];
+            const issues = inspectSingleAction(act, data, ctxMaps, coll + '[' + ri + '].actions[' + ai + ']');
+            for (const iss of issues) {
+              const fe = { ...iss, id: rid, collection: coll, actionIndex: ai };
+              delete fe.autoFix;
+              fieldErrors.push(fe);
+              if (fixedActions && act && typeof act === 'object') {
+                if (iss.field === 'type' && iss.autoFix) {
+                  fixedActions[ai] = { ...iss.autoFix };
+                  entityModified = true;
+                } else if (iss.autoFix !== undefined) {
+                  // Apply safe single-field fix into candidate only.
+                  if (iss.field && !iss.field.includes('.')) {
+                    fixedActions[ai] = { ...fixedActions[ai], [iss.field]: iss.autoFix };
+                    entityModified = true;
+                  }
+                }
+              }
+            }
+          }
+        }
+        // Verify that our candidate auto-fixes on this entity actually eliminated all its action errors before proposing them!
+        if (entityModified) {
+          const candRule = { ...rule, ...(fixedActions ? { actions: fixedActions } : {}), ...(fixedTriggerType !== rule.triggerType ? { triggerType: fixedTriggerType } : {}) };
+          const candIssues = (candRule.actions || []).flatMap((a, ai) => inspectSingleAction(a, data, ctxMaps, coll + '[' + ri + '].actions[' + ai + ']'));
+          const beforeCount = (rule.actions || []).flatMap((a, ai) => inspectSingleAction(a, data, ctxMaps, coll + '[' + ri + '].actions[' + ai + ']')).length;
+          if (candIssues.length < beforeCount) {
+            fixedByCollection[coll].set(rule.id, { id: rule.id, ...(fixedActions ? { actions: fixedActions } : {}), ...(fixedTriggerType !== rule.triggerType ? { triggerType: fixedTriggerType } : {}) });
+          }
+        }
+      }
+      // Also validate storyNode objectives references for preflight fieldErrors (kill_enemies / complete_cutscene / activate_trigger).
+    }
+    const enemyIds = ctxMaps.enemyIds;
+    const objIds = new Set((data.objects || []).map(o => o.id));
+    (data.storyNodes || []).forEach((n, ni) => {
+      (n?.objectives || []).forEach((o, oi) => {
+        if (!o || typeof o !== 'object') return;
+        if (o.type === 'kill_enemies') {
+          const tids = o.targetIds || (o.targetId ? [o.targetId] : []);
+          const bad = tids.filter(id => !enemyIds.has(id));
+          if (bad.length) {
+            const fe = { path: 'storyNodes[' + ni + '].objectives[' + oi + '].targetIds', id: n.id, collection: 'storyNodes', field: 'targetIds', code: 'story-objective-enemy-unknown', reason: 'kill_enemies 目标敌人不存在: ' + bad.join(', ') + '（可用敌对 ID: ' + (data.enemies || []).filter(isHostileNpc).map(e => e.id).join(', ') + '）', suggestion: '填写 enemies[] 中真实存在的敌对敌人 id', correctExample: { type: 'kill_enemies', targetIds: (data.enemies || []).filter(isHostileNpc).slice(0, 2).map(e => e.id) } };
+            fieldErrors.push(fe);
+            unresolved.push(fe);
+          }
+        } else if (o.type === 'activate_trigger' || o.type === 'interact') {
+          const tids = o.targetIds || (o.targetId ? [o.targetId] : []);
+          const avail = [...ctxMaps.objectMap.keys(), ...ctxMaps.doorMap.keys(), ...enemyIds];
+          const bad = tids.filter(id => !avail.includes(id) && !ctxMaps.roomIds.has(id) && !ctxMaps.surfaceIds.has(id));
+          if (bad.length) {
+            const fe = { path: 'storyNodes[' + ni + '].objectives[' + oi + '].targetIds', id: n.id, collection: 'storyNodes', field: 'targetIds', code: 'story-objective-trigger-unknown', reason: o.type + ' 目标 id 不存在: ' + bad.join(', '), suggestion: '填写地图中真实存在的交互物/机关/区域 id', correctExample: { type: 'activate_trigger', targetId: avail[0] || 'o_switch' } };
+            fieldErrors.push(fe);
+            unresolved.push(fe);
+          }
+        } else if (o.type === 'complete_cutscene') {
+          const cid = o.cutsceneId || n.cutsceneId;
+          if (!cid || !ctxMaps.cutsceneIds.has(cid)) {
+            const fe = { path: 'storyNodes[' + ni + '].objectives[' + oi + '].cutsceneId', id: n.id, collection: 'storyNodes', field: 'cutsceneId', code: 'story-objective-cutscene-unknown', reason: 'complete_cutscene 引用的 cutsceneId "' + (cid || '') + '" 不存在于 cutscenes[]', suggestion: '填写真实 cutscenes[].id（可用: ' + [...ctxMaps.cutsceneIds].join(', ') + '）', correctExample: { type: 'complete_cutscene', cutsceneId: [...ctxMaps.cutsceneIds][0] || 'cs_1' } };
+            fieldErrors.push(fe);
+            unresolved.push(fe);
+          }
+        }
+      });
+    });
+
+    const upsertEvents = [...fixedByCollection.events.values()];
+    const upsertLinks = [...fixedByCollection.links.values()];
+    let surgicalPatch = null;
+    if (upsertEvents.length || upsertLinks.length) {
+      const candidate = JSON.parse(JSON.stringify(data));
+      if (upsertEvents.length) {
+        const byId = new Map(candidate.events.map(e => [e.id, e]));
+        for (const u of upsertEvents) {
+          if (byId.has(u.id)) Object.assign(byId.get(u.id), u);
+          else candidate.events.push(u);
+        }
+      }
+      if (upsertLinks.length) {
+        const byId = new Map(candidate.links.map(l => [l.id, l]));
+        for (const u of upsertLinks) {
+          if (byId.has(u.id)) Object.assign(byId.get(u.id), u);
+          else candidate.links.push(u);
+        }
+      }
+      const candTrigErrs = validateTriggerRules(candidate);
+      // Only offer autoPatch if it strictly reduces trigger errors and introduces no new error codes on untouched entities.
+      if (candTrigErrs.length < trigErrors.length) {
+        surgicalPatch = {
+          ...(upsertEvents.length ? { upsertEvents } : {}),
+          ...(upsertLinks.length ? { upsertLinks } : {}),
+        };
+      }
+    }
+
+    const repairInstruction = [
+      '只修出错字段，不要重新生成整张地图！',
+      surgicalPatch
+        ? '可直接使用返回的 surgicalPatch（只包含需修正的 upsertEvents/upsertLinks 项的出错字段，如 actions 或 type，其他 from/triggerConfig/to/坐标/房间/NPC 一律不动）：调用 apply_patch({ key, mergeMode:"merge", autoSnap:false, expectedRevision, patch: surgicalPatch })。'
+        : '使用 apply_patch({ key, mergeMode:"merge", autoSnap:false, expectedRevision, patch:{ upsertEvents:[{ id, actions:[...修正后的完整 actions 数组...] }] } }) 仅替换出错事件/连线的对应字段。',
+      '对照 fieldErrors[].suggestion 与 fieldErrors[].correctExample 修改：type 用合法动作名（如 set_object_state / set_door），targetId/nodeId/cutsceneId 用地图真实存在的 ID，set_object_state.state 用目标物件 states[] 中的真实状态 id。修完后再运行 validate_and_analyze 确认 0 硬错误。',
+    ].join('\n');
+
+    return {
+      flowAudit: auditFlowManifest(data),
+      ok: val.errors.length === 0 && trigErrors.length === 0,
+      counts: { schemaErrors: val.errors.length, triggerAndEventErrors: trigErrors.length, fieldIssues: fieldErrors.length },
+      errors: [...val.errors, ...trigErrors].slice(0, maxErrors),
+      fieldErrors: fieldErrors.slice(0, maxErrors),
+      surgicalPatch,
+      hasUnresolvedFields: unresolved.length > 0 || fieldErrors.length > (surgicalPatch ? fieldErrors.filter(f => f.field === 'type').length : 0),
+      repairInstruction,
+      capabilityCatalog: (val.errors.length || trigErrors.length)
+        ? (() => {
+          const errText = trigErrors.slice(0, 6).map(e => e.msg).join(' ');
+          return getRuntimeCapabilityCatalog({
+            brief: errText,
+            mapData: data,
+            actionTypes: [...new Set([
+              ...fieldErrors.map(f => f.correctExample?.type).filter(Boolean),
+              ...trigErrors.slice(0, 4).map(() => 'set_object_state'),
+              'set_door', 'set_object_state', 'show_message',
+            ])].slice(0, 8),
+          });
+        })()
+        : undefined,
+    };
+  }
+
+
+  const flowArray = a => Array.isArray(a) ? a : [];
+  const dialogueList = data => Array.isArray(data?.dialogues) ? data.dialogues.filter(Boolean) : [];
+  const hasText = s => typeof s === 'string' && s.trim().length > 0;
+  function auditFlowManifest(data) {
+    const manifest = data.meta?.flowManifest;
+    const items = Array.isArray(manifest?.items) ? manifest.items : [];
+    const issues = [], missingRequired = [], seen = new Set();
+    let implementedCount = 0;
+    if (manifest===undefined) return {ok:true, structurallyValid:true, complete:true,total:0,implementedCount,missingRequired,issues};
+    const events = [...flowArray(data.events),...flowArray(data.links)].filter(Boolean);
+    const dialogues = dialogueList(data);
+    const entities = { eventIds: events, dialogueIds: dialogues, cutsceneIds: data.cutscenes,
+      storyNodeIds: data.storyNodes, objectIds: data.objects, npcIds: data.enemies, doorIds: data.doors,
+      actionIds: [...events.flatMap(e=>flowArray(e.actions)), ...dialogues.flatMap(d=>flowArray(d.onCompleteActions)),
+        ...flowArray(data.cutscenes).flatMap(c=>flowArray(c.tracks).flatMap(t=>flowArray(t.actions))),
+        ...flowArray(data.enemies).flatMap(n=>flowArray(n.behavior?.routePoints).flatMap(p=>flowArray(p.stay?.onArriveActions))),
+        ...(data.storyNodes||[]).flatMap(n=>[...(n.onEnterActions||[]),...(n.onCompleteActions||[]),...(n.onFailActions||[])])] };
+    const maps = new Map(Object.entries(entities).map(([k,list])=>[k,new Map((list||[]).filter(x=>hasText(x?.id)).map(x=>[x.id,x]))]));
+    if (manifest !== undefined && !items.length) issues.push({itemId:'flowManifest',code:'flow-items-empty',msg:'flowManifest.items 必须是非空数组'});
+    for (const item of items) {
+      const id = item?.id, start = issues.length;
+      const issue = (code,msg)=>issues.push({itemId:id,code,msg:String(id)+' '+msg});
+      if (!hasText(id) || seen.has(id) || !['interaction','dialogue','cutscene','state_change','beat'].includes(item?.kind)) issue('flow-item-invalid','流程项 ID 重复、为空或类别无效');
+      seen.add(id);
+      if (item?.status === 'missing') {
+        if (!hasText(item.missingReason)) issue('flow-reason-required','请填写 missingReason');
+        if (item.required !== false) missingRequired.push({id,summary:item.summary,missingReason:item.missingReason});
+        issue('flow-missing',item.missingReason);
+        continue;
+      }
+      if (item?.status !== 'implemented' || !Object.keys(item.bindings||{}).length) {
+        issue('flow-binding-required','请绑定真实运行时 ID 或标记 missing'); continue;
+      }
+      const lines = [], bound = {};
+      for (const [key,refs] of Object.entries(item.bindings)) {
+        if (!maps.has(key) || !Array.isArray(refs) || !refs.length) { issue('flow-binding-invalid',key+' 无效或为空'); continue; }
+        const targets = bound[key] = [];
+        for (const ref of refs) {
+          const entity = maps.get(key).get(ref);
+          if (!entity) { issue('flow-binding-invalid',key+' 找不到 '+ref); continue; }
+          targets.push(entity);
+          if (key === 'dialogueIds' && Array.isArray(entity.lines)) lines.push(...entity.lines);
+          if (key === 'cutsceneIds') lines.push(...(entity.tracks||[]).filter(t=>t.type==='subtitle'));
+          if (key === 'eventIds' || key === 'actionIds') lines.push(...(key==='actionIds'?[entity]:entity.actions||[]).filter(a=>a?.type==='show_message'));
+        }
+      }
+      if (item.kind==='cutscene' && !bound.cutsceneIds?.length) issue('flow-binding-invalid','演出须绑定 cutsceneIds');
+      if (item.kind==='interaction' && !bound.eventIds?.some(e=>inferTriggerType(e,data)==='interact') && !bound.dialogueIds?.some(d=>d.trigger?.type==='interact')) issue('flow-binding-invalid','交互须绑定交互事件或交互对白');
+      if (item.kind==='state_change' && !(bound.eventIds?.length || bound.actionIds?.length || bound.storyNodeIds?.length)) issue('flow-binding-invalid','状态变化须绑定事件、动作或任务节点');
+      if (item.kind==='dialogue' || item.verbatimLines !== undefined) {
+        const expected = Array.isArray(item.verbatimLines) ? item.verbatimLines : [];
+        if (!expected.length) issue('flow-verbatim-required','须提供原文 verbatimLines');
+        for (let i=0;i<Math.max(expected.length,lines.length);i++) {
+          const raw=expected[i], line=lines[i], text=typeof raw==='string'?raw:raw?.text;
+          if (!hasText(text) || line?.text!==text || (raw?.speaker!==undefined && raw.speaker!==line?.speaker))
+            issue('flow-verbatim-mismatch','第 '+(i+1)+' 句不一致，原文 '+JSON.stringify(raw)+'，运行时 '+JSON.stringify(line));
+        }
+      }
+      if (issues.length===start) implementedCount++;
+    }
+    const structurallyValid = issues.every(i=>i.code==='flow-missing');
+    const complete = structurallyValid && !missingRequired.length;
+    return {ok:complete, structurallyValid, complete, total:items.length, implementedCount, missingRequired, issues};
+  }
+
+  function validateDialogues(data) {
+    if (data.dialogues===undefined && !data.storyNodes?.length && !data.cutscenes?.length && !data.enemies?.length) return [];
+    const errors = [], byId = new Map(), edges = new Map(), maps = buildRuleContextMaps(data);
+    const err = (id,msg,code='dialogue-invalid')=>errors.push({id,code,msg:id+' '+msg});
+    if (data.dialogues!==undefined && (!Array.isArray(data.dialogues) || data.dialogues.some(d=>!d))) err('dialogues','须为对白对象数组');
+    const sources = { interact:[...(data.objects||[]),...(data.enemies||[])], npc_arrived:data.enemies,
+      node_enter:data.storyNodes, story_node:data.storyNodes, enter_zone:[...(data.objects||[]),...(data.rooms||[]),...(data.terrain?.surfaces||[])] };
+    const occupied = new Set(['events','links','objects','enemies','doors','rooms','storyNodes','cutscenes','art','vfx','floors','routes','stairs'].flatMap(k=>Array.isArray(data[k])?data[k].map(o=>o?.id):[]).concat((data.terrain?.surfaces||[]).map(s=>s.id)));
+    for (const d of dialogueList(data)) {
+      const id=d.id;
+      if (!hasText(id) || !/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(id) || byId.has(id) || occupied.has(id)) err(id,'对白 ID 重复或无效');
+      byId.set(id,d); edges.set(id,[]);
+      if (!Array.isArray(d.lines)||!d.lines.length) err(id,'lines 不能为空');
+      else d.lines.forEach((l,i)=>{
+        if (!hasText(l?.speaker)||!hasText(l?.text)|| (l.speakerId!==undefined && !maps.enemyIds.has(l.speakerId)) ||
+          (l.durationSec!==undefined && !(Number.isFinite(l.durationSec)&&l.durationSec>0))) err(id,'第 '+(i+1)+' 句说话人、台词、NPC 或时长无效');
+      });
+      if (!['auto','duration','interact',undefined].includes(d.advanceMode) || (d.walkAndTalk!==undefined && typeof d.walkAndTalk!=='boolean')) err(id,'推进方式或 walkAndTalk 无效');
+      if (d.trigger!==undefined && !(d.trigger?.type==='manual' && d.trigger.sourceId===undefined) &&
+        !Object.hasOwn(sources,d.trigger?.type)) err(id,'触发类型无效');
+      else if (d.trigger && d.trigger.type!=='manual' && !sources[d.trigger.type]?.some(x=>x.id===d.trigger.sourceId)) err(id,'触发源不存在');
+      if (d.nextDialogueId!==undefined) edges.get(id).push(d.nextDialogueId);
+      if (d.onCompleteActions!==undefined && !Array.isArray(d.onCompleteActions)) err(id,'onCompleteActions 须为数组');
+      else (d.onCompleteActions||[]).forEach((a,i)=>{
+        for (const issue of inspectSingleAction(a,data,maps,id+'.onCompleteActions['+i+']')) err(id,issue.reason,issue.code);
+        if (a?.type==='play_dialogue') edges.get(id).push(a.dialogueId);
+      });
+    }
+    const checkPlay = (id,actions)=>{for(const a of Array.isArray(actions)?actions:[]) if(a?.type==='play_dialogue'&&!byId.has(a.dialogueId)) err(id,'对白不存在 '+a.dialogueId)};
+    for (const node of data.storyNodes||[]) {
+      for(const o of flowArray(node.objectives)) if(o?.type==='complete_dialogue'&&!byId.has(o.dialogueId)) err(node.id,'目标对白不存在');
+      for (const k of ['onEnterActions','onCompleteActions','onFailActions']) checkPlay(node.id,node[k]);
+      for (const key of ['guideTargetId','retryTargetId']) if(node[key]!==undefined && ![...(data.enemies||[]),...(data.objects||[]),...(data.doors||[])].some(x=>x.id===node[key])) err(node.id,key+' 不存在','guide-target-invalid');
+    }
+    for(const cs of data.cutscenes||[]) for(const t of flowArray(cs.tracks)) checkPlay(cs.id,t.actions);
+    for(const npc of data.enemies||[]) for(const p of flowArray(npc.behavior?.routePoints)) checkPlay(npc.id,p?.stay?.onArriveActions);
+    for (const ev of [...flowArray(data.events),...flowArray(data.links)]) if(ev?.triggerType==='dialogue_complete') for(const id of flowArray(ev.from))
+      for(const a of flowArray(ev.actions)) if(a?.type==='play_dialogue') edges.get(id)?.push(a.dialogueId);
+    const active=new Set(), done=new Set();
+    function visit(id) {
+      if (done.has(id)) return;
+      if (active.has(id)) return err(id,'对白接续出现循环','dialogue-cycle');
+      active.add(id);
+      for(const next of edges.get(id)) if(!byId.has(next)) err(id,'后续对白不存在 '+next); else visit(next);
+      active.delete(id); done.add(id);
+    }
+    for (const id of byId.keys()) visit(id);
+    return errors;
+  }
+
   function validateTriggerRules(data) {
     const errors = [...validateEntityCapabilities(data)];
     if (!data || typeof data !== 'object') return errors;
@@ -5918,8 +7321,10 @@
       'move_npc', 'alert_npc', 'spawn_npc', 'teleport_player', 'show_message',
       'set_door', 'set_object_state', 'play_cutscene', 'set_vfx', 'set_art_visible',
       'complete_node', 'unlock_node', 'spawn_wave', 'damage_area', 'set_camera_mode',
+      'play_dialogue', ...NPC_BEHAVIOR_ACTIONS,
     ]);
     const isValidPoint2 = pt => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1]));
+    const enemyById = new Map((data.enemies || []).map(e => [e.id, e]));
 
     const validateConfig = (cfg, rid, prefix, tType) => {
       if (cfg === undefined) return;
@@ -5974,6 +7379,10 @@
 
     const validateFromByTriggerType = (fromList, tType, rid, prefix) => {
       for (const fid of fromList) {
+        if (tType==='dialogue_complete') {
+          if (!dialogueList(data).some(d=>d.id===fid)) errors.push({code:'dialogue-from-invalid',id:rid,msg:rid+' 未知对白 '+fid});
+          continue;
+        }
         if (!objectMap.has(fid) && !enemyIds.has(fid) && !roomIds.has(fid) && !surfaceIds.has(fid) && !storyNodeIds.has(fid) && !cutsceneIds.has(fid)) {
           errors.push({ code: `${prefix}-from-unknown`, id: rid, msg: `${rid}: 触发源 ${fid} 不是已有的物件、敌人、房间、地形面、任务节点或演出` });
           continue;
@@ -5993,76 +7402,33 @@
         if (tType === 'pressure_plate' && enemyIds.has(fid)) {
           errors.push({ code: `${prefix}-from-type-mismatch`, id: rid, msg: `${rid}: pressure_plate 触发器不能绑定敌人 ${fid}` });
         }
+        if (NPC_TRIGGER_IDS.includes(tType) && !enemyIds.has(fid)) {
+          errors.push({ code: `${prefix}-from-type-mismatch`, id: rid, msg: `${rid}: ${tType} 触发器的 from 必须绑定 enemies[] 中的 NPC 实体 ID，不能绑定 ${fid}` });
+        }
+        if (tType === 'boss_phase' && enemyIds.has(fid)) {
+          const en = enemyById.get(fid);
+          if (en && !isHostileNpc(en)) errors.push({ code: 'boss-phase-on-friendly', id: rid, msg: `${rid}: boss_phase 不能绑定友方/中立 NPC ${fid}` });
+        }
       }
     };
 
-    const validateActionList = (actions, rid, prefix) => {
-      for (const act of actions) {
-        if (!act || !validActions.has(act.type)) {
-          errors.push({ code: `${prefix}-action-unknown`, id: rid, msg: `${rid}: 未知动作类型 ${act?.type}` });
-          continue;
-        }
-        if (act.type === 'move_npc') {
-          if (!enemyIds.has(act.targetId)) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: move_npc 目标敌人 ${act.targetId} 不存在` });
-          }
-          const hasRoom = typeof act.toRoomId === 'string' && act.toRoomId.length > 0;
-          const hasPt = isValidPoint2(act.toPoint);
-          if (!hasRoom && !hasPt) {
-            errors.push({ code: `${prefix}-action-missing-dest`, id: rid, msg: `${rid}: move_npc 必须提供有效的 toRoomId 或 toPoint 目标位置` });
-          } else if (hasRoom && !roomIds.has(act.toRoomId)) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: move_npc 目标房间 ${act.toRoomId} 不存在` });
-          }
-        } else if (act.type === 'alert_npc') {
-          if (act.targetId && !enemyIds.has(act.targetId)) errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: alert_npc 目标敌人 ${act.targetId} 不存在` });
-          if (act.roomId && !roomIds.has(act.roomId)) errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: alert_npc 目标房间 ${act.roomId} 不存在` });
-          if (!act.targetId && !act.roomId) errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: alert_npc 需要 targetId 或 roomId` });
-        } else if (act.type === 'spawn_npc') {
-          if (!enemyIds.has(act.targetId)) errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: spawn_npc 目标敌人 ${act.targetId} 不存在` });
-        } else if (act.type === 'teleport_player') {
-          const hasRoom = typeof act.toRoomId === 'string' && act.toRoomId.length > 0;
-          const hasPt = isValidPoint2(act.toPoint);
-          if (!hasRoom && !hasPt) {
-            errors.push({ code: `${prefix}-action-missing-dest`, id: rid, msg: `${rid}: teleport_player 必须提供有效的 toRoomId 或 toPoint 目的地` });
-          } else if (hasRoom && !roomIds.has(act.toRoomId)) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: teleport_player 目标房间 ${act.toRoomId} 不存在` });
-          }
-        } else if (act.type === 'show_message') {
-          if (typeof act.text !== 'string' || !act.text.trim()) {
-            errors.push({ code: `${prefix}-action-missing-text`, id: rid, msg: `${rid}: show_message 必须提供非空 text 文本` });
-          }
-        } else if (act.type === 'play_cutscene') {
-          if (!cutsceneIds.has(act.cutsceneId || act.targetId)) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: play_cutscene 目标演出 ${act.cutsceneId || act.targetId} 不存在` });
-          }
-        } else if (act.type === 'set_vfx') {
-          if (!vfxIds.has(act.targetId)) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: set_vfx 目标特效 ${act.targetId} 不存在` });
-          }
-        } else if (act.type === 'set_art_visible') {
-          if (!artIds.has(act.targetId)) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: set_art_visible 目标物件 ${act.targetId} 不存在` });
-          }
-        } else if (act.type === 'complete_node' || act.type === 'unlock_node') {
-          if (!storyNodeIds.has(act.nodeId || act.targetId)) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: ${act.type} 目标任务节点 ${act.nodeId || act.targetId} 不存在` });
-          }
-        } else if (act.type === 'spawn_wave') {
-          if (!Array.isArray(act.enemyIds) || !act.enemyIds.length || act.enemyIds.some(eid => !enemyIds.has(eid))) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: spawn_wave 需要有效的 enemyIds 数组` });
-          }
-        } else if (act.type === 'set_door') {
-          if (!doorMap.has(act.targetId)) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: set_door 目标门 ${act.targetId} 不存在` });
-          }
-        } else if (act.type === 'set_object_state') {
-          if (!objectMap.has(act.targetId)) {
-            errors.push({ code: `${prefix}-target-unknown`, id: rid, msg: `${rid}: set_object_state 目标物件 ${act.targetId} 不存在` });
-          }
-        } else if (act.type === 'set_camera_mode') {
-          if (!['first_person', 'isometric_arpg'].includes(act.mode)) {
-            errors.push({ code: `${prefix}-action-invalid`, id: rid, msg: `${rid}: set_camera_mode.mode 必须是 first_person 或 isometric_arpg` });
-          }
+    const ctxMapsForRules = buildRuleContextMaps(data);
+    const validateActionList = (actions, rid, prefix, ruleObj = null) => {
+      for (let ai = 0; ai < actions.length; ai++) {
+        const act = actions[ai];
+        const path = (prefix === 'event' && Array.isArray(data.events) ? 'events' : 'links') + '[' + ((ruleObj?._arrIdx !== undefined) ? ruleObj._arrIdx : '') + '].actions[' + ai + ']';
+        const issues = inspectSingleAction(act, data, ctxMapsForRules, path);
+        for (const iss of issues) {
+          const { autoFix, ...pub } = iss;
+          errors.push({
+            code: iss.code === 'target-unknown' ? (prefix + '-target-unknown') : (iss.code === 'action-unknown' ? prefix + '-action-unknown' : (prefix + '-' + iss.code)),
+            id: rid,
+            path: iss.path,
+            msg: rid + ': ' + iss.reason + (iss.suggestion ? '。建议：' + iss.suggestion : ''),
+            suggestion: iss.suggestion,
+            correctExample: iss.correctExample,
+            ...(iss.requiredFields ? { requiredFields: iss.requiredFields } : {}),
+          });
         }
       }
     };
@@ -6099,7 +7465,7 @@
         if (!Array.isArray(ev.actions) || !ev.actions.length) {
           errors.push({ code: 'event-actions-empty', id: eid, msg: `事件 ${eid}: actions 必须是非空动作数组` });
         } else {
-          validateActionList(ev.actions, eid, 'event');
+          validateActionList(ev.actions, eid, 'event', { _arrIdx: i });
         }
       }
     }
@@ -6125,7 +7491,7 @@
           if (!Array.isArray(lk.actions)) {
             errors.push({ code: 'link-actions-invalid', id: lid, msg: `连线 ${lid}: actions 必须是数组` });
           } else {
-            validateActionList(lk.actions, lid, 'link');
+            validateActionList(lk.actions, lid, 'link', { _arrIdx: i });
           }
         }
         if (Array.isArray(lk.to)) {
@@ -6146,7 +7512,610 @@
       }
     }
 
+    errors.push(...validateDialogues(data));
+    for (const i of auditFlowManifest(data).issues) if (i.code!=='flow-missing') errors.push({...i,id:i.itemId});
+    for (const err of validateNpcBehaviors(data)) errors.push(err);
+    for (const err of validateSpacePlanSemantics(data)) errors.push(err);
     return errors;
+  }
+
+  // === NPC Behavior Validation & Bidirectional Space Semantics Enforcement ===
+  const OUTDOOR_SPACE_WORDS_RE = /(森林|树林|密林|峡谷|裂谷|山谷|河谷|河岸|溪谷|荒野|荒原|旷野|露天遗迹|露天神殿|露天废墟|forest|woods|canyon|gorge|riverbank|wilderness|open[- ]?air[- ]?ruins)/i;
+
+  function normalizeSpaceSemanticsKind(raw) {
+    if (typeof raw !== 'string') return null;
+    const v = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (['outdoor_terrain', 'outdoor', 'free_terrain', 'terrain', 'landform', 'exterior'].includes(v) || raw.trim() === '户外' || raw.trim() === '自由地形') return 'outdoor_terrain';
+    if (['indoor_room', 'indoor', 'interior', 'room', 'building_interior', 'interior_room'].includes(v) || raw.trim() === '室内' || raw.trim() === '室内房间') return 'indoor_room';
+    return null;
+  }
+
+  // Extract ordered spatial flow segments from natural language for Design Intent planning.
+  function parseSpaceSemanticsForBrief(brief, semanticClassification = null) {
+    const text = String(brief || '');
+    const scText = semanticClassification && typeof semanticClassification === 'object'
+      ? [...(semanticClassification.focusAreas || []), ...(semanticClassification.coreMechanics || [])].join(' ')
+      : '';
+    const patterns = [
+      { re: /露天遗迹|露天神殿|露天废墟/g, sem: 'outdoor_terrain', label: m => m, slug: 'open_ruins' },
+      { re: /森林|密林|树林|林地/g, sem: 'outdoor_terrain', label: m => m, slug: 'forest', canonical: 'forest' },
+      { re: /峡谷|裂谷|山谷|河谷|溪谷/g, sem: 'outdoor_terrain', label: m => m, slug: 'canyon', canonical: m => /山谷/.test(m) ? 'valley' : 'canyon' },
+      { re: /河岸|河畔|溪流/g, sem: 'outdoor_terrain', label: m => m, slug: 'riverbank', canonical: 'riverbank' },
+      { re: /荒野|荒原|旷野/g, sem: 'outdoor_terrain', label: m => m, slug: 'wilderness', canonical: 'wilderness' },
+      { re: /村庄|村落/g, sem: 'outdoor_terrain', label: m => m, slug: 'village', canonical: 'village' },
+      { re: /内殿/g, sem: 'indoor_room', label: m => m, slug: 'sanctum', canonical: 'sanctum' },
+      { re: /神殿内部|神庙内部|圣殿内部|寺庙内部|城堡内部|古堡内部/g, sem: 'indoor_room', label: m => m, slug: 'temple_interior', canonical: 'temple_interior' },
+      { re: /主殿|正殿|大殿|地下大厅|地下室|地宫|地牢|封闭神殿|室内大厅/g, sem: 'indoor_room', label: m => m, slug: 'hall_interior', canonical: 'hall_interior' },
+      { re: /进入[^，。、；\s]{0,8}?(?:神殿|神庙|圣殿|古堡|城堡)(?:内殿|内部|主殿|大殿)?/g, sem: 'indoor_room', label: m => {
+        const inner = m.replace(/^进入/, '');
+        if (inner.endsWith('内殿')) return inner;
+        if (/(内部|主殿|大殿)$/.test(inner)) return inner;
+        return inner + '内部';
+      }, slug: 'temple_interior', canonical: 'temple_interior', skipOverlap: true },
+      { re: /\b(?:forest|woods|canyon|gorge|valley|wilderness|riverbank|sanctum|inner sanctum|temple interior)\b/gi, sem: m => /sanctum|interior/i.test(m) ? 'indoor_room' : 'outdoor_terrain', label: m => m, slug: 'zone_en' },
+    ];
+
+    const hits = [];
+    for (const p of patterns) {
+      p.re.lastIndex = 0;
+      let m;
+      while ((m = p.re.exec(text)) !== null) {
+        const sem = typeof p.sem === 'function' ? p.sem(m[0]) : p.sem;
+        // Outdoor override: "露天神殿" / "露天遗迹" must never be classified indoor.
+        if (sem === 'indoor_room') {
+          const before = text.slice(Math.max(0, m.index - 3), m.index);
+          if (/露天\s*$/.test(before)) continue;
+        }
+        const label = typeof p.label === 'function' ? p.label(m[0]) : p.label;
+        const canonical = typeof p.canonical === 'function' ? p.canonical(m[0]) : (p.canonical || m[0]);
+        hits.push({ start: m.index, end: m.index + m[0].length, sem, label, slug: p.slug, canonical, prio: p.skipOverlap ? 1 : 2 });
+      }
+    }
+    hits.sort((a, b) => a.start - b.start || b.prio - a.prio || b.end - b.start - (a.end - a.start));
+
+    const ordered = [];
+    for (const h of hits) {
+      if (ordered.some(o => !(h.end <= o.start || h.start >= o.end) && o.prio >= h.prio)) continue;
+      // Avoid merging overlapping text of lower priority later
+      if (ordered.some(o => !(h.end <= o.start || h.start >= o.end))) continue;
+      ordered.push(h);
+    }
+    ordered.sort((a, b) => a.start - b.start);
+
+    const segments = [];
+    for (const h of ordered) {
+      const last = segments[segments.length - 1];
+      if (last && last._canonical === h.canonical) {
+        last.matchedKeywords.push(h.label);
+        continue;
+      }
+      const idx = segments.length + 1;
+      segments.push({
+        id: `seg_${idx}_${h.slug}`,
+        label: h.label,
+        semantics: h.sem,
+        expectedSpace: h.sem === 'outdoor_terrain' ? 'terrain_surface' : 'room',
+        spaceTypeHint: h.sem === 'outdoor_terrain' ? 'terrain.surfaces' : 'rooms(spaceType:"indoor", roofCoverage:"covered")',
+        spaceId: null,
+        matchedKeywords: [h.label],
+        _canonical: h.canonical,
+      });
+    }
+
+    // Semantic classification focusAreas can reinforce explicit temple interior when brief phrasing was implicit
+    if (!segments.some(s => s.semantics === 'indoor_room') && /(inner[-_ ]?sanctum|temple[-_ ]?interior|神殿内部|神殿内殿)/i.test(scText)) {
+      segments.push({
+        id: `seg_${segments.length + 1}_sanctum`, label: '神殿内殿', semantics: 'indoor_room',
+        expectedSpace: 'room', spaceTypeHint: 'rooms(spaceType:"indoor", roofCoverage:"covered")',
+        spaceId: null, matchedKeywords: ['focusAreas'],
+      });
+    }
+    segments.forEach(s => { delete s._canonical; });
+
+    const hasOutdoor = segments.some(s => s.semantics === 'outdoor_terrain');
+    const hasIndoor = segments.some(s => s.semantics === 'indoor_room');
+    const isDiabloLike = /(暗黑|黑暗奇幻|dark[- ]?fantasy|diablo|arpg|slate|圣殿|神殿|峡谷)/i.test(text);
+    return {
+      version: 1,
+      indoorOutdoorMix: hasOutdoor && hasIndoor,
+      hasOutdoorFlow: hasOutdoor,
+      hasExplicitInterior: hasIndoor,
+      outdoorSemantics: hasOutdoor || isDiabloLike ? 'free_terrain' : null,
+      segments,
+      hardRule: {
+        outdoor: '户外流程段（森林/山谷/峡谷/河岸/荒野/露天遗迹/道路与战斗区）必须使用自由地块 terrain.surfaces（walkable:true），严禁使用 Room（包括 spaceType:outdoor、无顶 roofCoverage:open、wallHeight:0 或隐藏墙 Room）替代。',
+        indoor: '明确的建筑内部段（神殿内殿/神殿内部/主殿/地下室/地下大厅/封闭殿堂）必须使用真实 Room（spaceType:"indoor"，wallHeight>0，有完整围墙，roofCoverage:"covered" 且放置 objects[kind:"roof"] 或上层楼板，局部开口用 doors[]），严禁只用一块户外地形面吞掉室内段落，也不得用 spaceType:outdoor 房间冒充室内。',
+        seam: '室内外交错时每一段都必须绑定真实空间 ID：在地图 meta.spacePlan.segments[] 写入 { id, label, semantics:"outdoor_terrain"|"indoor_room", spaceId }，使 spaceId 等于该段真实 terrain.surfaces[].id 或 rooms[].id；相邻段（尤其室内外接缝）之间必须物理连通（门中点贴在 Room 外墙边上，地形面延伸或衔接至门口，高差≤0.45m，或坡道/楼梯/桥梁连通）。',
+        compatibility: '旧地图（未声明 meta.spacePlan 且 meta.designIntent.spaceSemantics 无 segments）不会触发新硬约束，也不会被自动重构；不设 meta.allowOutdoorRooms 时不得通过无顶 Room 绕过。',
+      },
+      guidance: segments.length
+        ? `识别到 ${segments.length} 个流程空间段：${segments.map(s => `${s.label}→${s.semantics === 'outdoor_terrain' ? '自由地块 terrain.surfaces' : '室内 Room'}`).join('，')}。建图时同步填写 meta.spacePlan.segments 绑定每段真实 spaceId，并保证接缝可达；validate_and_analyze 会做双向硬校验（户外禁 Room、室内禁被地形吞掉、spaceId 必须真实存在、接缝寻路必须可达）。`
+        : '按设计语义判定每段室内外属性：自然户外使用 terrain.surfaces，明确建筑内部使用 Room，并在 meta.spacePlan.segments 中绑定真实空间 ID。',
+    };
+  }
+
+  function resolveSpacePlanSegments(data) {
+    const fromPlanRaw = data?.meta?.spacePlan?.segments ?? (Array.isArray(data?.meta?.spacePlan) ? data.meta.spacePlan : null);
+    if (Array.isArray(fromPlanRaw) && fromPlanRaw.length) {
+      return fromPlanRaw.filter(s => s && typeof s === 'object').map(s => ({ ...s }));
+    }
+    const fromIntentRaw = data?.meta?.designIntent?.spaceSemantics?.segments ?? data?.meta?.designIntent?.spaceSegments ?? (Array.isArray(data?.meta?.designIntent?.spaceSemantics) ? data.meta.designIntent.spaceSemantics : null);
+    if (Array.isArray(fromIntentRaw) && fromIntentRaw.length) {
+      return fromIntentRaw.filter(s => s && typeof s === 'object').map(s => ({ ...s }));
+    }
+    return [];
+  }
+
+  function initialDoorAndObjectOverrides(data) {
+    const ov = {};
+    for (const d of data?.doors || []) ov[d.id] = d.initial || 'open';
+    for (const o of data?.objects || []) {
+      if (Array.isArray(o.states) && o.states.length) ov[o.id] = o.initialState || o.states[0].id;
+      else if (o.initial) ov[o.id] = o.initial;
+    }
+    return ov;
+  }
+
+  function potentialOpenOverrides(data) {
+    const ov = initialDoorAndObjectOverrides(data);
+    for (const d of data?.doors || []) ov[d.id] = 'open';
+    for (const o of data?.objects || []) {
+      if (!Array.isArray(o.states) || !o.states.length) continue;
+      const isWalkway = o.walkable === true || o.states.some(s => s && s.walkable === true);
+      const openSt = isWalkway
+        ? (o.states.find(s => s.id === 'open' || s.id === 'extended') || o.states.find(s => s.walkable === true && s.present !== false) || o.states.find(s => s.present !== false && s.solid === false))
+        : (o.states.find(s => s.id === 'open') || o.states.find(s => s.solid === false && s.present !== false) || o.states.find(s => s.solid === false || s.present === false));
+      if (openSt) ov[o.id] = openSt.id;
+    }
+    return ov;
+  }
+
+  function walkablePointNear(data, x, z, yHint, targetSpaceId = null) {
+    const S = root.WorkbenchSpatial;
+    if (!S) return null;
+    const floors = data.floors || [];
+    const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const tryPt = (px, pz) => {
+      const layers = S.sampleAllWalkableLayersAt(data, px, pz);
+      if (!layers.length) return null;
+      let best = null, bestScore = Infinity;
+      for (const l of layers) {
+        const dy = Number.isFinite(yHint) ? Math.abs(l.y - yHint) : 0;
+        let score = dy;
+        if (targetSpaceId && l.surfaceId !== targetSpaceId && l.roomId !== targetSpaceId) score += 100;
+        if (dy <= 4.0 && score < bestScore) { bestScore = score; best = l; }
+      }
+      return best;
+    };
+    const hit = tryPt(x, z);
+    if (hit) return { x, z, y: hit.y, floorId: hit.floorId || [...elevMap.entries()].sort((a, b) => Math.abs(a[1] - hit.y) - Math.abs(b[1] - hit.y))[0]?.[0] || floors[0]?.id || null, roomId: hit.roomId || null, surfaceId: hit.surfaceId || null };
+    return null;
+  }
+
+  function representativePointForSpace(data, spaceId) {
+    const S = root.WorkbenchSpatial;
+    const r = (data.rooms || []).find(x => x.id === spaceId);
+    if (r && Array.isArray(r.points) && r.points.length >= 3) {
+      const b = boxOf(r.points);
+      const cx = (b.minX + b.maxX) * 0.5, cz = (b.minZ + b.maxZ) * 0.5;
+      const elev = (data.floors || []).find(f => f.id === r.floorId)?.elevation ?? 0;
+      const candidates = [];
+      for (let gx = 1; gx <= 7; gx++) {
+        for (let gz = 1; gz <= 7; gz++) {
+          const px = b.minX + (b.maxX - b.minX) * (gx / 8);
+          const pz = b.minZ + (b.maxZ - b.minZ) * (gz / 8);
+          if (!pointInPolygon([px, pz], r.points)) continue;
+          candidates.push([px, pz, Math.hypot(px - cx, pz - cz)]);
+        }
+      }
+      candidates.sort((a, b2) => a[2] - b2[2]);
+      for (const [px, pz] of candidates) {
+        const hit = walkablePointNear(data, px, pz, elev, spaceId);
+        if (hit && (hit.roomId === spaceId || hit.surfaceId === spaceId)) return { ...hit, roomId: spaceId };
+      }
+      return null;
+    }
+    const s = (data.terrain?.surfaces || []).find(x => x.id === spaceId);
+    if (s && Array.isArray(s.points) && s.points.length >= 3) {
+      const src = s.points.map(p => [p[0], p[1]]);
+      const b = boxOf(src);
+      const cx = (b.minX + b.maxX) * 0.5, cz = (b.minZ + b.maxZ) * 0.5;
+      const hintY = Number.isFinite(s.elevation) ? s.elevation : 0;
+      const candidates = [[cx, cz]];
+      for (let gx = 1; gx <= 7; gx++) {
+        for (let gz = 1; gz <= 7; gz++) {
+          candidates.push([b.minX + (b.maxX - b.minX) * (gx / 8), b.minZ + (b.maxZ - b.minZ) * (gz / 8)]);
+        }
+      }
+      for (const [px, pz] of candidates) {
+        if (!pointInPolygon([px, pz], src)) continue;
+        const hit = walkablePointNear(data, px, pz, hintY, spaceId);
+        if (hit && hit.surfaceId === spaceId) return { ...hit, surfaceId: spaceId };
+      }
+    }
+    return null;
+  }
+
+  function canMechanismOpenByPlayer(data, item) {
+    const rules = collectTriggerRules(data);
+    if (item.kind === 'door') {
+      for (const r of rules) {
+        if ((r.to || []).some(t => t.id === item.id && t.state === 'open')) return true;
+        if ((r.actions || []).some(a => a.type === 'set_door' && a.targetId === item.id && (a.state === 'open' || a.state === 'toggle' || !a.state))) return true;
+      }
+      return false;
+    }
+    const obj = (data.objects || []).find(o => o.id === item.id);
+    if (!obj || !Array.isArray(obj.states) || obj.states.length < 2) return false;
+    const openStates = new Set(obj.states.filter(s => s.solid === false || s.present === false).map(s => s.id));
+    for (const r of rules) {
+      if ((r.to || []).some(t => t.id === item.id && (openStates.has(t.state) || t.state === 'open'))) return true;
+      if ((r.actions || []).some(a => a.type === 'set_object_state' && a.targetId === item.id && (openStates.has(a.state) || a.state === 'open' || a.state === 'toggle'))) return true;
+    }
+    // Non-gate stateful objects can be toggled directly with F by the player at runtime.
+    return obj.kind !== 'gate';
+  }
+
+  function closedBlockersOnLeg(data, from, to) {
+    const found = new Map();
+    const len = Math.hypot(to.x - from.x, to.z - from.z);
+    const steps = Math.max(1, Math.ceil(len / 0.4));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const x = from.x + (to.x - from.x) * t, z = from.z + (to.z - from.z) * t;
+      for (const d of data.doors || []) {
+        if (d.initial !== 'closed' || !Array.isArray(d.points) || d.points.length !== 2) continue;
+        if (segmentDistance([x, z], d.points[0], d.points[1]) <= 0.65) found.set(d.id, { id: d.id, kind: 'door' });
+      }
+      for (const o of data.objects || []) {
+        if (!Array.isArray(o.states) || o.states.length < 2 || !o.points?.length) continue;
+        const stId = o.initialState || o.states[0].id;
+        const st = o.states.find(s => s.id === stId) || o.states[0];
+        if (st.solid === false || st.present === false) continue;
+        if (pointInPolygon([x, z], o.points) || polygonEdgeDistance([x, z], o.points) <= 0.6) found.set(o.id, { id: o.id, kind: 'object' });
+      }
+    }
+    return [...found.values()];
+  }
+
+  function validateNpcBehaviors(data) {
+    const errors = [];
+    if (!data || typeof data !== 'object') return errors;
+    const rooms = data.rooms || [];
+    const surfaces = data.terrain?.surfaces || [];
+    const enemyById = new Map((data.enemies || []).map(e => [e.id, e]));
+    const roomById = new Map(rooms.map(r => [r.id, r]));
+    const surfaceById = new Map(surfaces.map(s => [s.id, s]));
+    const routeById = new Map((data.routes || []).map(r => [r.id, r]));
+    const rules = collectTriggerRules(data);
+    const bounds = data.meta?.bounds;
+
+    for (const e of data.enemies || []) {
+      if (!e || typeof e !== 'object') continue;
+      if (e.faction !== undefined && !NPC_FACTIONS.includes(e.faction)) {
+        errors.push({ code: 'npc-faction-invalid', id: e.id, msg: `实体 ${e.id}: faction 必须是 friendly / neutral / hostile` });
+      }
+      const b = e.behavior;
+      if (b === undefined) continue;
+      if (!b || typeof b !== 'object' || Array.isArray(b)) {
+        errors.push({ code: 'npc-behavior-invalid', id: e.id, msg: `实体 ${e.id}: behavior 必须是对象` });
+        continue;
+      }
+      if (b.mode !== undefined && !normalizeNpcBehaviorMode(b.mode)) {
+        errors.push({ code: 'npc-behavior-mode-invalid', id: e.id, msg: `NPC ${e.id}: 未知 behavior.mode="${b.mode}"（支持 idle/lead(guide)/follow/wait/escort/patrol）` });
+      }
+      const mode = normalizeNpcBehaviorMode(b.mode) || (b.routePoints || b.routeId || b.route ? 'lead' : 'idle');
+      for (const [k, minVal, strict] of [
+        ['speed', 0.1, true], ['followDistance', 0.5, true], ['waitDistance', 1, true], ['arriveRadius', 0.2, true],
+        ['timeoutSec', 0, false], ['blockTimeoutSec', 0, false], ['lagTimeoutSec', 0, false], ['followRange', 1, true],
+      ]) {
+        if (b[k] !== undefined && (!Number.isFinite(Number(b[k])) || (strict ? Number(b[k]) < minVal : Number(b[k]) < minVal))) {
+          errors.push({ code: 'npc-behavior-param-invalid', id: e.id, msg: `NPC ${e.id}: behavior.${k} 数值非法（${b[k]}），需 ${strict ? '>=' : '>='} ${minVal}` });
+        }
+      }
+      const routeId = b.routeId || (typeof b.route === 'string' ? b.route : null);
+      if (routeId && !routeById.has(routeId)) {
+        errors.push({ code: 'npc-route-unknown', id: e.id, msg: `NPC ${e.id}: behavior.routeId 引用了不存在的路线 "${routeId}"` });
+      }
+      if (b.toRoomId && !roomById.has(b.toRoomId)) {
+        errors.push({ code: 'npc-target-room-unknown', id: e.id, msg: `NPC ${e.id}: behavior.toRoomId 房间 "${b.toRoomId}" 不存在` });
+      }
+      if (b.toSurfaceId && !surfaceById.has(b.toSurfaceId)) {
+        errors.push({ code: 'npc-target-surface-unknown', id: e.id, msg: `NPC ${e.id}: behavior.toSurfaceId 地形面 "${b.toSurfaceId}" 不存在` });
+      }
+      if (b.nextMode !== undefined && !normalizeNpcBehaviorMode(b.nextMode)) {
+        errors.push({ code: 'npc-behavior-mode-invalid', id: e.id, msg: `NPC ${e.id}: behavior.nextMode "${b.nextMode}" 非法` });
+      }
+
+      const beh = resolveNpcBehavior(e, data);
+      const pts = beh?.points || [];
+      if ((mode === 'lead' || mode === 'escort') && pts.length < 1) {
+        errors.push({ code: 'npc-route-missing', id: e.id, msg: `NPC ${e.id}: ${mode === 'lead' ? '带路(lead)' : '护送(escort)'}模式缺少路线/目的地，请配置 behavior.routePoints、routeId、toPoint 或 toRoomId` });
+      }
+      if (Array.isArray(e.center) && e.center.length >= 2 && bounds) {
+        if (e.center[0] < bounds.minX || e.center[0] > bounds.maxX || e.center[1] < bounds.minZ || e.center[1] > bounds.maxZ) {
+          errors.push({ code: 'npc-point-out-of-bounds', id: e.id, msg: `NPC ${e.id}: 初始位置 center (${e.center[0]}, ${e.center[1]}) 超出 meta.bounds` });
+        }
+      }
+      const elev = Number.isFinite(e.elevation) ? e.elevation : (data.floors || []).find(f => f.id === e.floorId)?.elevation ?? 0;
+      if (Array.isArray(e.center) && e.center.length >= 2 && !walkablePointNear(data, Number(e.center[0]), Number(e.center[1]), elev)) {
+        errors.push({ code: 'npc-start-unwalkable', id: e.id, msg: `NPC ${e.id}: 初始位置 (${e.center[0]}, ${e.center[1]}) 不在可行走地面/房间地板上` });
+      }
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (bounds && (p.x < bounds.minX || p.x > bounds.maxX || p.z < bounds.minZ || p.z > bounds.maxZ)) {
+          errors.push({ code: 'npc-point-out-of-bounds', id: e.id, msg: `NPC ${e.id}: 路点 #${i + 1} (${p.x}, ${p.z}) 超出 meta.bounds` });
+        }
+        if (!walkablePointNear(data, p.x, p.z, p.y)) {
+          errors.push({ code: 'npc-waypoint-unwalkable', id: e.id, msg: `NPC ${e.id}: 路点 #${i + 1} (${p.x}, ${p.z}, y=${p.y}) 不在可行走地面/房间地板上（禁止悬空或放在虚空/陡崖上）` });
+        }
+        if (p.stay?.waitFor) {
+          const wf = p.stay.waitFor;
+          if (wf.ruleId && !(data.events || []).some(r => r.id === wf.ruleId) && !(data.links || []).some(r => r.id === wf.ruleId)) {
+            errors.push({ code: 'npc-waitfor-unknown', id: e.id, msg: `NPC ${e.id}: 路点 #${i + 1} stay.waitFor.ruleId "${wf.ruleId}" 不存在` });
+          }
+          if (wf.triggerId && !(data.events || []).some(r => r.id === wf.triggerId) && !(data.links || []).some(r => r.id === wf.triggerId)) {
+            errors.push({ code: 'npc-waitfor-unknown', id: e.id, msg: `NPC ${e.id}: 路点 #${i + 1} stay.waitFor.triggerId "${wf.triggerId}" 不存在` });
+          }
+          if ((wf.objectId || wf.objectState?.id) && !(data.objects || []).some(o => o.id === (wf.objectId || wf.objectState?.id)) && !(data.doors || []).some(d => d.id === (wf.objectId || wf.objectState?.id))) {
+            errors.push({ code: 'npc-waitfor-unknown', id: e.id, msg: `NPC ${e.id}: 路点 #${i + 1} stay.waitFor 物件/门 ID 不存在` });
+          }
+          if (wf.nodeId && !(data.storyNodes || []).some(n => n.id === wf.nodeId)) {
+            errors.push({ code: 'npc-waitfor-unknown', id: e.id, msg: `NPC ${e.id}: 路点 #${i + 1} stay.waitFor.nodeId "${wf.nodeId}" 不存在` });
+          }
+        }
+      }
+
+      // Static route reachability across consecutive waypoints (using shared multi-layer A*).
+      const checkRouteLegs = mode === 'lead' || mode === 'escort' || (pts.length >= 1 && (b.toPoint || b.targetPoint || b.toRoomId || b.toSurfaceId || b.routePoints || b.routeId));
+      if (checkRouteLegs && pts.length && Array.isArray(e.center) && e.center.length >= 2) {
+        const ovInit = initialDoorAndObjectOverrides(data);
+        const ovOpen = potentialOpenOverrides(data);
+        let prev = { x: Number(e.center[0]), z: Number(e.center[1]), y: elev, floorId: e.floorId };
+        for (let i = 0; i < pts.length; i++) {
+          const target = pts[i];
+          const fromA = { x: prev.x, z: prev.z, y: prev.y };
+          const toB = { x: target.x, z: target.z, y: target.y };
+          let initOk = Boolean(findNavPath(data, fromA, toB, { overrides: ovInit, forNpc: true }));
+          if (!initOk && data.terrain?.surfaces?.length && root.WorkbenchSpatial?.findUnifiedMultiLayerNavPath) {
+            initOk = Boolean(root.WorkbenchSpatial.findUnifiedMultiLayerNavPath(data, fromA, toB, { overrides: ovInit, gridStep: 1.0, forNpc: true }));
+          }
+          if (!initOk) {
+            let openOk = Boolean(findNavPath(data, fromA, toB, { overrides: ovOpen, forNpc: true }));
+            if (!openOk && data.terrain?.surfaces?.length && root.WorkbenchSpatial?.findUnifiedMultiLayerNavPath) {
+              openOk = Boolean(root.WorkbenchSpatial.findUnifiedMultiLayerNavPath(data, fromA, toB, { overrides: ovOpen, gridStep: 1.0, forNpc: true }));
+            }
+            if (!openOk) {
+              errors.push({ code: 'npc-route-unreachable', id: e.id, msg: `NPC ${e.id}: 路线第 ${i + 1} 段（从 (${prev.x.toFixed(1)}, ${prev.z.toFixed(1)}) 到 (${target.x.toFixed(2)}, ${target.z.toFixed(2)})）在多层寻路下不可达（即使在全开门/机关可通行状态下也不可达）。请修正路点位置、连通地形/房间边界或补充坡道/楼梯/桥梁/门洞。` });
+            } else {
+              const blockers = closedBlockersOnLeg(data, prev, target);
+              const unopenable = blockers.filter(item => !canMechanismOpenByPlayer(data, item));
+              if (unopenable.length) {
+                errors.push({ code: 'npc-gate-no-opener', id: e.id, msg: `NPC ${e.id}: 路线第 ${i + 1} 段被初始关闭的门/闸门 ${unopenable.map(x => x.id).join(', ')} 阻挡，但没有任何玩家可触发的开门/状态切换规则或交互，NPC 将永远等待且无法恢复通行。请添加开门/开闸事件或交互。` });
+              }
+            }
+          }
+          prev = target;
+        }
+      }
+    }
+
+    // Trigger/objective/event consistency checks for NPC types
+    const npcTriggerSet = new Set(NPC_TRIGGER_IDS);
+    for (const r of rules) {
+      if (npcTriggerSet.has(r.triggerType)) {
+        for (const fid of r.from || []) {
+          if (!enemyById.has(fid)) {
+            errors.push({ code: 'npc-trigger-from-unknown', id: r.id, msg: `触发器 ${r.id} (${r.triggerType}): from 中的 "${fid}" 不是 enemies[] 中的 NPC ID` });
+          }
+        }
+        const cfg = r.triggerConfig || {};
+        if (r.triggerType === 'npc_arrived') {
+          if (cfg.roomId && !roomById.has(cfg.roomId)) errors.push({ code: 'npc-arrived-room-unknown', id: r.id, msg: `npc_arrived 事件 ${r.id}: triggerConfig.roomId "${cfg.roomId}" 不存在` });
+          if (cfg.surfaceId && !surfaceById.has(cfg.surfaceId)) errors.push({ code: 'npc-arrived-surface-unknown', id: r.id, msg: `npc_arrived 事件 ${r.id}: triggerConfig.surfaceId "${cfg.surfaceId}" 不存在` });
+          if (cfg.toPoint !== undefined && !(Array.isArray(cfg.toPoint) && cfg.toPoint.length >= 2 && cfg.toPoint.slice(0, 2).every(v => Number.isFinite(Number(v))))) {
+            errors.push({ code: 'npc-arrived-point-invalid', id: r.id, msg: `npc_arrived 事件 ${r.id}: triggerConfig.toPoint 必须是 [x, z]` });
+          }
+        }
+      }
+      if (r.triggerType === 'kill_all' && (r.from || []).length) {
+        const hostileCount = r.from.filter(fid => { const en = enemyById.get(fid); return !en || isHostileNpc(en); }).length;
+        if (hostileCount === 0) {
+          errors.push({ code: 'kill-all-no-hostile-source', id: r.id, msg: `kill_all 事件 ${r.id} 的 from 全是非敌对 NPC（friendly/neutral 不计入敌方波次），永远不会触发；请改用 NPC 专属触发器或移除该绑定` });
+        }
+      }
+    }
+
+    for (const n of data.storyNodes || []) {
+      for (const o of n?.objectives || []) {
+        if (o && ['npc_arrived', 'npc_behavior_complete', 'npc_alive', 'escort_complete'].includes(o.type)) {
+          if (!o.npcId || !enemyById.has(o.npcId)) {
+            errors.push({ code: 'story-objective-npc-unknown', id: n.id, msg: `任务节点 ${n.id}: objective ${o.type} 引用的 npcId "${o.npcId || ''}" 不存在于 enemies[]` });
+          }
+        }
+      }
+      if (n?.failOnNpcFail) {
+        const ids = Array.isArray(n.failOnNpcFail) ? n.failOnNpcFail : [n.failOnNpcFail];
+        for (const fid of ids) if (!enemyById.has(fid)) errors.push({ code: 'story-failnpc-unknown', id: n.id, msg: `任务节点 ${n.id}: failOnNpcFail 引用的 NPC "${fid}" 不存在` });
+      }
+    }
+    void surfaceById;
+    return errors;
+  }
+
+  // Bidirectional outdoor/indoor semantic enforcement.
+  // Strict binding & seam checks apply to new maps that declare meta.spacePlan or meta.designIntent.spaceSemantics segments.
+  // Legacy maps without those declarations are NEVER auto-restructured and never fail new space-binding hard checks.
+  function validateSpacePlanSemantics(data, opts = {}) {
+    const errors = [];
+    if (!data || typeof data !== 'object') return errors;
+    if (data.meta?.allowOutdoorRooms === true && !opts.force) return errors;
+    const segments = resolveSpacePlanSegments(data);
+    const rooms = data.rooms || [];
+    const surfaces = data.terrain?.surfaces || [];
+    const roomById = new Map(rooms.map(r => [r.id, r]));
+    const surfaceById = new Map(surfaces.map(s => [s.id, s]));
+    const S = root.WorkbenchSpatial;
+
+    if (!segments.length) {
+      // Fallback protection only for NEW explicit Design Intent space semantics declaring interior spaces:
+      const hasSpaceSemanticsFlag = Boolean(data.meta?.designIntent?.spaceSemantics);
+      if (hasSpaceSemanticsFlag && data.meta?.designIntent?.spaceSemantics?.hasExplicitInterior && !data.meta?.allowMissingInteriorRoom) {
+        const indoorRooms = rooms.filter(r => r.spaceType === 'indoor' || (!r.spaceType && r.roofCoverage === 'covered'));
+        if (!indoorRooms.length) {
+          errors.push({ code: 'indoor-segment-missing-room', id: 'spacePlan', msg: '设计意图声明了明确的室内流程段（如神殿内殿/神殿内部），但地图中没有任何 spaceType:"indoor" 的 Room！室内段落不能被单一户外地形吞掉。请补建室内 Room（spaceType:"indoor", roofCoverage:"covered" + 屋顶几何 + doors[]），并在 meta.spacePlan.segments 绑定真实 spaceId。' });
+        }
+      }
+      return errors;
+    }
+
+    const resolvedAnchors = [];
+    for (let i = 0; i < segments.length; i++) {
+      const s = segments[i];
+      const label = s.label || s.name || s.id || `段 ${i + 1}`;
+      const sem = normalizeSpaceSemanticsKind(s.semantics || s.spaceSemantics || s.kind || s.type);
+      if (!sem) {
+        errors.push({ code: 'space-segment-semantics-invalid', id: s.id || `segment_${i}`, msg: `空间段「${label}」(${s.id || i}) 的 semantics 非法（应为 outdoor_terrain 或 indoor_room，当前 ${s.semantics}）` });
+        resolvedAnchors.push(null);
+        continue;
+      }
+      const spaceId = s.spaceId || s.boundSpaceId || null;
+      const terrainCandidates = surfaces.filter(x => x.walkable !== false).slice(0, 8).map(x => x.id);
+      const roomCandidates = rooms.filter(r => r.spaceType === 'indoor').slice(0, 8).map(r => r.id);
+      if (typeof spaceId !== 'string' || !spaceId.trim()) {
+        errors.push({
+          code: 'space-segment-unbound', id: s.id || `segment_${i}`,
+          msg: `空间流程段「${label}」(${s.id || i}, ${sem}) 未绑定真实空间 ID（spaceId）。请在 meta.spacePlan.segments[] 中为该段写入实际存在的 ${sem === 'outdoor_terrain' ? 'terrain.surfaces[].id' : 'rooms[].id'}。当前可用${sem === 'outdoor_terrain' ? '地形面: ' + (terrainCandidates.join(', ') || '无') : '室内房间: ' + (roomCandidates.join(', ') || '无（请先建室内 Room）')}。`,
+        });
+        resolvedAnchors.push(null);
+        continue;
+      }
+      const boundRoom = roomById.get(spaceId);
+      const boundSurface = surfaceById.get(spaceId);
+      if (!boundRoom && !boundSurface) {
+        errors.push({ code: 'space-segment-id-unknown', id: s.id || spaceId, msg: `空间段「${label}」绑定的 spaceId "${spaceId}" 在地图中不存在（既不是 rooms[].id 也不是 terrain.surfaces[].id）。请填写真实空间 ID，不要编造 ID。` });
+        resolvedAnchors.push(null);
+        continue;
+      }
+
+      if (sem === 'outdoor_terrain') {
+        if (boundRoom) {
+          errors.push({
+            code: 'space-outdoor-uses-room', id: s.id || spaceId,
+            msg: `户外空间校验失败：户外流程段「${label}」绑定了 Room "${spaceId}"（名称 "${boundRoom.name || ''}"）。户外流程（森林/峡谷/山谷/河岸/荒野/露天遗迹等）必须使用自由地块 terrain.surfaces（walkable:true），不能用 Room 替代，也不得用无顶（roofCoverage:"open"）、隐藏墙（wallHeight:0）或开放边 Room 绕过。请将该区域改为 terrain.surfaces 并在 meta.spacePlan 中绑定其 surfaceId。`,
+          });
+        } else if (boundSurface.walkable === false) {
+          errors.push({ code: 'space-outdoor-surface-unwalkable', id: s.id || spaceId, msg: `户外流程段「${label}」绑定的地形面 "${spaceId}" walkable=false，不可行走；请提供 walkable:true 的自由地块。` });
+        }
+      } else if (sem === 'indoor_room') {
+        if (boundSurface) {
+          errors.push({
+            code: 'space-indoor-not-room', id: s.id || spaceId,
+            msg: `室内空间校验失败：明确的室内段「${label}」绑定了地形面 "${spaceId}"，室内建筑空间被户外/自由地形吞掉了！必须为「${label}」建立真实室内 Room（spaceType:"indoor", roofCoverage:"covered", wallHeight>0 + objects[kind:"roof"] 屋顶 + 连通入口 doors[]），并在 meta.spacePlan 中绑定该 Room 的 id。`,
+          });
+        } else if (boundRoom) {
+          if (boundRoom.spaceType !== 'indoor') {
+            errors.push({ code: 'space-indoor-room-type', id: s.id || spaceId, msg: `室内流程段「${label}」绑定的 Room "${spaceId}" 的 spaceType 必须为 "indoor"（当前 "${boundRoom.spaceType || '未声明'}"），不能用 outdoor/semi_outdoor 房间冒充室内。` });
+          }
+          if (boundRoom.roofCoverage !== 'covered' && boundRoom.roofCoverage !== 'partial') {
+            errors.push({ code: 'space-indoor-room-roof', id: s.id || spaceId, msg: `室内流程段「${label}」绑定的 Room "${spaceId}" 的 roofCoverage 必须为 "covered"（当前 "${boundRoom.roofCoverage || '未声明'}"），室内空间必须封顶。` });
+          }
+          const floorH = (data.floors || []).find(f => f.id === boundRoom.floorId)?.height ?? 3.2;
+          const wh = typeof resolveRoomWallHeight === 'function' ? resolveRoomWallHeight(boundRoom, floorH) : (boundRoom.wallHeight ?? floorH);
+          if (!(wh > 0.5) || roomIsWallless(boundRoom)) {
+            errors.push({ code: 'space-indoor-room-wallless', id: s.id || spaceId, msg: `室内流程段「${label}」的 Room "${spaceId}" 墙高为 ${wh} 或无实体围墙（wallless），属于绕过室内空间规则；请恢复实体围墙并用 doors[] 或局部开放边做接缝。` });
+          } else if (Array.isArray(boundRoom.points) && boundRoom.points.length >= 3) {
+            const openSet = new Set(roomOpenEdgeList(boundRoom));
+            for (const ov of boundRoom.edgeOverrides || []) {
+              if (ov && ov.type === 'open') openSet.add(ov.edgeIndex);
+              else if (ov && ov.type === 'wall') openSet.delete(ov.edgeIndex);
+            }
+            if (openSet.size >= boundRoom.points.length) {
+              errors.push({ code: 'space-indoor-room-all-open', id: s.id || spaceId, msg: `室内流程段「${label}」的 Room "${spaceId}" 所有边都是开放边，等同于露天场地；请保留实体墙，仅在出入口开门洞(doors)或局部开放边。` });
+            }
+          }
+          const cover = resolveRoomCover(data, boundRoom);
+          if (cover.ratio < 0.45) {
+            errors.push({ code: 'space-indoor-room-noroof', id: s.id || spaceId, msg: `室内流程段「${label}」的 Room "${spaceId}" 声明了顶盖但实际屋顶/上层楼板覆盖率仅 ${Math.round(cover.ratio * 100)}%（需 >=45%，建议 >=60% 全盖）。请添加 objects[{ kind:"roof", baseHeight, points }]。` });
+          }
+        }
+      }
+
+      const anchor = representativePointForSpace(data, spaceId);
+      if (!anchor) {
+        errors.push({ code: 'space-segment-no-walkable-ground', id: s.id || spaceId, msg: `空间段「${label}」绑定的空间 "${spaceId}" 内找不到可行走落点（可能几何重叠过窄、不在地面或位置错误）。` });
+      }
+      resolvedAnchors.push(anchor);
+    }
+
+    // Seam reachability between consecutive flow segments (both indoor->outdoor and outdoor->indoor and same-kind boundaries).
+    const pairs = [];
+    for (let i = 0; i < segments.length - 1; i++) {
+      if (segments[i].spaceId && segments[i + 1].spaceId) pairs.push([i, i + 1]);
+    }
+    for (let i = 0; i < segments.length; i++) {
+      const nxt = segments[i]?.next || segments[i]?.nextSegmentId;
+      if (!nxt) continue;
+      const j = segments.findIndex(x => x.id === nxt);
+      if (j >= 0 && segments[i].spaceId && segments[j].spaceId && !pairs.some(p => p[0] === i && p[1] === j)) pairs.push([i, j]);
+    }
+    if (S?.findUnifiedMultiLayerNavPath) {
+      const ovInit = initialDoorAndObjectOverrides(data);
+      const ovOpen = potentialOpenOverrides(data);
+      for (const [ia, ib] of pairs) {
+        const A = resolvedAnchors[ia], B = resolvedAnchors[ib];
+        if (!A || !B) continue;
+        if (segments[ia].spaceId === segments[ib].spaceId) continue;
+        const fromP = { x: A.x, z: A.z, y: A.y, ...(A.floorId ? { floorId: A.floorId } : {}) };
+        const toP = { x: B.x, z: B.z, y: B.y, ...(B.floorId ? { floorId: B.floorId } : {}) };
+        let ok = Boolean(S.findUnifiedMultiLayerNavPath(data, fromP, toP, { overrides: ovInit, forNpc: true }));
+        if (!ok) ok = Boolean(S.findUnifiedMultiLayerNavPath(data, fromP, toP, { overrides: ovOpen, forNpc: true }));
+        if (!ok) ok = Boolean(S.findUnifiedMultiLayerNavPath(data, fromP, toP, { overrides: ovOpen, gridStep: 0.95, forNpc: true }));
+        if (!ok) {
+          const isCross = (segments[ia].semantics !== segments[ib].semantics) || (normalizeSpaceSemanticsKind(segments[ia].semantics) !== normalizeSpaceSemanticsKind(segments[ib].semantics));
+          errors.push({
+            code: isCross ? 'space-seam-indoor-outdoor-unreachable' : 'space-seam-unreachable',
+            id: `${segments[ia].spaceId}->${segments[ib].spaceId}`,
+            msg: `空间接缝不可达：「${segments[ia].label || segments[ia].spaceId}」(${segments[ia].spaceId}) →「${segments[ib].label || segments[ib].spaceId}」(${segments[ib].spaceId}) 之间在考虑墙体/门/地形碰撞的多层寻路下不连通！修复要求：${isCross ? '室内外交界必须在 Room 外墙上开 doors[]（门中点精确落在房间边线上、floorId 匹配），室外 terrain.surfaces 延伸至门槛外（门口外侧 1m 内有可行走地面），两侧地面高差 ≤0.45m（或设过渡缓坡），不能隔着实墙或悬空断崖。' : '相邻空间之间需有门洞/开放边/连通地形面或楼梯坡道衔接。'}修好后重新 validate_and_analyze 验证接缝可达。`,
+          });
+        }
+      }
+    }
+    return errors;
+  }
+
+  // Non-blocking warnings for legacy maps that look like outdoor flow built from Rooms.
+  function collectSpaceSemanticWarnings(data) {
+    const warnings = [];
+    if (!data || data.meta?.allowOutdoorRooms === true) return warnings;
+    const segments = resolveSpacePlanSegments(data);
+    if (segments.length) return warnings; // already strictly validated as hard constraints
+    for (const r of data.rooms || []) {
+      const label = `${r.name || ''} ${r.beat || ''} ${r.role || ''}`;
+      if (OUTDOOR_SPACE_WORDS_RE.test(label) && r.spaceType !== 'indoor') {
+        warnings.push({
+          code: 'outdoor-room-name-suspect', id: r.id,
+          msg: `房间 ${r.id}（${r.name || ''}）命名像自然户外地貌但使用了 Room：若它是主线户外流程（森林/峡谷/荒野等），规范要求改用自由地块 terrain.surfaces（室内建筑内部请保持 spaceType:"indoor"）。旧地图兼容模式下仅提示、不自动修改。`,
+        });
+      }
+    }
+    return warnings;
+  }
+
+  function ruleActionStateEffects(actions) {
+    const out = [];
+    for (const a of actions || []) {
+      if (!a || typeof a !== 'object') continue;
+      if (a.type === 'set_door' || a.type === 'set_object_state') {
+        const tgt = a.targetId || a.target;
+        if (tgt) out.push({ id: tgt, state: a.state || (a.type === 'set_door' ? 'open' : null), toggle: a.state === 'toggle' || a.toggle === true });
+      } else if (a.type === 'set_state' && a.targetId && a.state) {
+        out.push({ id: a.targetId, state: a.state, toggle: false });
+      } else if (a.type === 'toggle_state' && (a.targetId || a.target)) {
+        out.push({ id: a.targetId || a.target, state: null, toggle: true });
+      }
+    }
+    return out;
   }
 
   // Backward-compatible export: validateEvents now runs full trigger & event validation.
@@ -8154,6 +10123,36 @@
               }
             }
           }
+          const actionEff = ruleActionStateEffects(r.actions).filter(e => !r.to?.some(t => t?.id === e.id && !e.toggle));
+          for (const e of actionEff) {
+            if (e.toggle) {
+              const curSt = overrides[e.id];
+              let nextSt = 'open';
+              if (doorById.has(e.id)) nextSt = (curSt ?? doorById.get(e.id).initial ?? 'open') === 'open' ? 'closed' : 'open';
+              else {
+                const obj = objectById.get(e.id);
+                const states = obj?.states || [];
+                const curIdx = states.findIndex(st => st.id === (curSt ?? obj.initialState ?? states[0]?.id));
+                nextSt = states.length ? states[(Math.max(0, curIdx) + 1) % states.length].id : 'open';
+              }
+              overrides[e.id] = nextSt;
+            } else if (e.state) {
+              overrides[e.id] = e.state;
+            }
+            const stNow = overrides[e.id];
+            if (doorById.has(e.id)) {
+              if (stNow === 'open') openDoors.add(e.id); else if (stNow === 'closed') openDoors.delete(e.id);
+            } else if (objectById.has(e.id) && stNow) {
+              const obj = objectById.get(e.id);
+              const stObj = Array.isArray(obj.states) ? obj.states.find(st => st.id === stNow) : null;
+              if (stNow === 'open' || stObj?.present === false || stObj?.solid === false) openGates.add(e.id);
+              else if (obj.kind === 'gate' || stObj?.solid === true || stObj?.present === true) openGates.delete(e.id);
+              if (obj.walkable) {
+                if (stNow === 'extended' || stNow === 'open' || stObj?.present !== false) extendedBridges.add(e.id);
+                else extendedBridges.delete(e.id);
+              }
+            }
+          }
         }
       }
       const res = { openDoors, openGates, extendedBridges, satisfiedRules, overrides };
@@ -9408,11 +11407,11 @@
     'combat-encounters': { path: 'level-design/craft/combat-encounters.md', keywords: /战斗|遭遇|交火|掩体|波次|boss|刷怪|combat|encounter|arena|cover|wave|flank/i },
     'player-psychology': { path: 'level-design/craft/player-psychology.md', keywords: /心理|恐惧|焦虑|好奇|疲劳|认知|情绪|psychology|fear|dread|cognitive|tension|emotion/i },
     'environmental-storytelling': { path: 'level-design/craft/environmental-storytelling.md', keywords: /叙事|环境叙事|氛围|线索|世界观|storytelling|environmental|lore|narrative|diegetic/i },
-    'quest-and-pacing': { path: 'level-design/craft/quest-and-pacing.md', keywords: /节奏|任务|流程|高潮|喘息|冷开场|pacing|quest|mission|climax|breather|cold[- ]?open|QTE|弹雨|弹幕|陨石雨|跑酷|平台跳跃|特殊跳跃|追逐逃亡|特殊玩法/i },
+    'quest-and-pacing': { path: 'level-design/craft/quest-and-pacing.md', keywords: /节奏|任务|流程|高潮|喘息|冷开场|pacing|quest|mission|climax|breather|cold[- ]?open|QTE|弹雨|弹幕|陨石雨|跑酷|平台跳跃|特殊跳跃|追逐逃亡|特殊玩法|护送|带路|引导.*玩家|跟随玩家|掉队|任务失败/i },
     'onboarding-and-teaching': { path: 'level-design/craft/onboarding-and-teaching.md', keywords: /教学|新手|引导机制|四步|onboarding|teaching|tutorial|introduce|learn/i },
     'risk-reward': { path: 'level-design/craft/risk-reward.md', keywords: /风险|收益|回报|经济|战利品|支线|撤离|risk|reward|loot|economy|payoff|extract/i },
     'nonlinear-design': { path: 'level-design/craft/nonlinear-design.md', keywords: /非线性|回环|多路线|捷径|网状|箱庭|沙盒|nonlinear|loop|shortcut|hub|multi[- ]?path|sandbox/i },
-    'natural-terrain': { path: 'level-design/craft/natural-terrain.md', keywords: /自然地形|自由地形|地形|地貌|溪谷|峡谷|山谷|山坡|坡地|林间|森林|河流|溪流|河岸|悬崖|坡道|坡面|洞穴|洞窟|不规则|曲线边界|桥梁|悬挑|terrain|landform|valley|creek|river|cliff|slope|hillside|cave|cavern|bridge|overhang|organic|heightfield|noisy[- ]?edge/i },
+    'natural-terrain': { path: 'level-design/craft/natural-terrain.md', keywords: /自然地形|自由地形|自由地块|地形|地貌|溪谷|峡谷|山谷|山坡|坡地|林间|森林|河流|溪流|河岸|荒野|荒原|露天遗迹|悬崖|坡道|坡面|洞穴|洞窟|不规则|曲线边界|桥梁|悬挑|室内外|室内外交错|terrain|landform|valley|canyon|forest|creek|river|cliff|slope|hillside|cave|cavern|bridge|overhang|organic|heightfield|noisy[- ]?edge|wilderness/i },
     'procedural-3d-art': { path: 'level-design/craft/procedural-3d-art.md', keywords: /程序化美术|程序化道具|程序化生成|枯树|废墟|祭坛|发光晶体|晶体|石笋|散布|实例化|环境美术|火盆|拱门|雕像|procedural[- ]?art|procedural[- ]?prop|foliage|tree|ruin|altar|crystal|scatter|instanced|brazier|statue|arch/i },
     'realtime-vfx': { path: 'level-design/craft/realtime-vfx.md', keywords: /实时特效|程序化特效|特效|粒子|魔法阵|符阵|雾效|薄雾|动态光源|光环|冲击波|轨迹|预警区|预警圈|余烬|vfx|particle|magic[- ]?circle|embers|fog|mist|aura|telegraph|ring[- ]?wave|beam/i },
     'interactive-cinematics': { path: 'level-design/craft/interactive-cinematics.md', keywords: /QTE|限时反应|过场|演出|镜头切换|时间轴|剧情节点|任务节点|剧情流程|字幕|运镜|分镜|sequencer|timeline|cutscene|cinematic|story[- ]?node|quest[- ]?flow|camera[- ]?cut|subtitle/i },
@@ -9561,6 +11560,8 @@
       creativeOverrides: Array.isArray(src.creativeOverrides) ? src.creativeOverrides : [],
       acceptedHeuristics,
       appliedSkills,
+      spaceSemantics: src.spaceSemantics && typeof src.spaceSemantics === 'object' ? cloneJson(src.spaceSemantics) : undefined,
+      npcOrchestration: src.npcOrchestration && typeof src.npcOrchestration === 'object' ? cloneJson(src.npcOrchestration) : undefined,
     };
   }
 
@@ -9572,11 +11573,11 @@
     { id: 'platformer', test: /跳跃|攀爬|平台|跑酷|二段跳|土狼|缓冲|梯子|外立面|jump|climb|mantle|platformer|coyote|ledge|gap|ladder/i, reason: 'Fixed-tick jump arc tuning, coyote time, jump buffer & measured gap reach (adapt 2D->3D)' },
     { id: 'physics-tuning', test: /物理|箱子|推动|搬运|堆叠|重量|重力|穿模|碰撞|physics|crate|push|carry|stack|weight|gravity|collision|tunnel/i, reason: 'Fixed timestep stability, tunnelling prevention, mass/weight & stack stability' },
     { id: 'input-systems', test: /按键|交互|输入|缓冲|手柄|键位|input|keybind|buffer|interact|carry|grab|rebind/i, reason: 'Action-mapped inputs, conflict-free keybinds, input buffering & responsiveness' },
-    { id: 'game-ai', test: /潜行|巡逻|警报|视线|敌人|保安|守卫|追逐|寻路|暗杀|ai|stealth|patrol|alert|sight|chase|pathfind|npc|enemy|guard/i, reason: 'Enemy patrol, vision cones, alert states, pathfinding & tactical AI behavior' },
-    { id: 'ai-behavior-trees-utility-ai', test: /行为树|效用|ai架构|boss阶段|多阶段|联防|小队|behavior[- ]?tree|utility[- ]?ai|state[- ]?tree|boss|squad/i, reason: 'Structured Behavior Trees / Utility AI for multi-phase bosses and squad tactics' },
+    { id: 'game-ai', test: /潜行|巡逻|警报|视线|敌人|保安|守卫|追逐|寻路|暗杀|带路|跟随|护送|同伴|掉队|ai|stealth|patrol|alert|sight|chase|pathfind|npc|enemy|guard|escort|companion|follow|guide/i, reason: 'NPC patrol, companion follow/guide/escort states, block/wait transitions & pathfinding AI behavior' },
+    { id: 'ai-behavior-trees-utility-ai', test: /行为树|行为状态|行为切换|效用|ai架构|boss阶段|多阶段|联防|小队|护送状态|behavior[- ]?tree|utility[- ]?ai|state[- ]?tree|boss|squad|fsm/i, reason: 'Structured state machines / Behavior Trees for NPC idle/move/follow/wait/blocked/arrived/failed transitions' },
     { id: 'camera-systems', test: /镜头|视角|框景|俯视|斜俯视|等距|第一人称|第三人称|中庭|挑空|观察|过场|演出|运镜|camera|fov|framing|overlook|vista|isometric|cutscene|cinematic/i, reason: 'Camera framing, isometric/FP camera decoupling, cutscene transitions & spatial readability' },
     { id: 'game-feel', test: /手感|反馈|打击感|震撼|提示|前兆|预警|闪避|翻滚|攻击|feel|juice|feedback|telegraph|dodge|combat/i, reason: 'Telegraphing, tactile combat feedback, dodge/attack responsiveness & hit readability' },
-    { id: 'dialogue-systems', test: /对话|叙事|剧情|任务线|任务节点|字幕|演出|播报|线索|dialogue|narrative|story|branching|subtitle|cutscene/i, reason: 'Interactive narrative triggers, dialogue pacing, subtitles & story flow beats' },
+    { id: 'dialogue-systems', test: /对话|叙事|剧情|任务线|任务节点|字幕|演出|播报|线索|带路|护送|祭坛.*对话|dialogue|narrative|story|branching|subtitle|cutscene|escort|quest/i, reason: 'Interactive narrative triggers, NPC escort dialogue beats, subtitles & story flow dependencies' },
     { id: 'procedural-gen', test: /程序化|随机生成|自然地形|噪声|地貌|溪谷|洞穴|pcg|procedural|generator|terrain|noise|cave|valley/i, reason: 'Procedural terrain & asset generation boundaries vs authored pacing beats' },
     { id: 'game-ui-ux', test: /ui|hud|提示|引导|新手|可读性|标识|导视|ux|onboarding|prompt|signpost/i, reason: 'Diegetic prompts, HUD clarity & cognitive load management' },
     { id: 'audio-design', test: /声音|音效|听觉|脚步声|声源|警报声|混音|audio|sound|footstep|acoustic|ambience|sfx/i, reason: 'Spatial audio cues, sound-based stealth telegraphing & ambience layering' },
@@ -9683,8 +11684,8 @@
     const layoutOverhaulCue = /整栋|整座|整图|全图|整个建筑|整体建筑|空间布局|平面布局|楼层布局|多层布局|动线|流线|重构|改造|大改|升级|\b(?:whole building|entire building|floor plan|room layout|spatial layout|circulation|overhaul|redesign)\b/.test(combined);
     const isNew = creationStage && !isReview && (newCue || !editCue);
     const broadArchitecture = /建筑|室内|室外|围合|\barchitecture\b|\bbuildings?\b|\benclosure\b|\binteriors?\b/.test(combined) || types.length > 0;
-    const gameplayFocus = /敌人|守卫|保安|怪物|触发器|触发规则|压板|踏板|推箱|箱子|机关|门禁|战斗|伤害|技能|巡逻|移动速度|警报|视锥|\b(?:enem(?:y|ies)|guards?|npcs?|triggers?|events?|combat|damage|skills?|patrol|pressure plates?|crates?|puzzle mechanics|gameplay)\b/.test(combined);
-    const singlePropertyCue = /速度|移速|巡逻速度|血量|生命值|伤害|视角|视野角度|视野距离|视距|延迟|冷却|重量|半径|步高|重力|名字|名称|标题|颜色|朝向|\b(?:speed|hp|health|damage|angle|range|delay|weight|radius|gravity|name|title|color|facing)\b/.test(brief);
+    const gameplayFocus = /敌人|守卫|保安|怪物|触发器|触发规则|压板|踏板|推箱|箱子|机关|门禁|战斗|伤害|技能|巡逻|移动速度|警报|视锥|带路|跟随|护送|掉队|村民|向导|\b(?:enem(?:y|ies)|guards?|npcs?|triggers?|events?|combat|damage|skills?|patrol|pressure plates?|crates?|puzzle mechanics|gameplay|escort|companion)\b/.test(combined);
+    const singlePropertyCue = /速度|移速|巡逻速度|血量|生命值|伤害|视角|视野角度|视野距离|视距|延迟|冷却|重量|半径|步高|重力|名字|名称|标题|颜色|朝向|\b(?:speed|hp|health|damage|angle|range|delay|weight|radius|gravity|name|title|color|facing)\b/.test(brief) && !/(带路|跟随|护送|引导|切换|改为)/.test(brief);
     const architectureReview = /建筑(?:合理性|审查|结构|构造|空间|布局)|\b(?:architectural review|architecture review|whole building review|building structure|spatial layout)\b/.test(combined);
     const spatialEditCue = /布局|空间|动线|流线|楼层|多层|改造|重构|升级|\blayout\b|\bfloor plan\b|\bspatial\b|\bcirculation\b|\bredesign\b|\boverhaul\b/.test(combined);
     const openingGeometry = /门洞|窗洞|窗户|一扇窗|单窗|门宽|窗宽|门高|窗高|窗台|门窗构造|开窗|加窗|改窗|安装窗|添加窗|\b(?:width|height|sill|geometry|fenestration|frame)\b|\b(?:add|insert|place|resize|widen|remove|replace|edit|modify|adjust) (?:a |an |the |this )?(?:doors?|windows?|openings?)\b/.test(brief);
@@ -9839,7 +11840,7 @@
     const nonDefaultCaps = Array.isArray(req.playerCapabilities)
       ? req.playerCapabilities.filter(c => typeof c === 'string' && !DEFAULT_PLAYER_CAPS.has(c.toLowerCase()))
       : [];
-    const combinedText = [
+    let combinedText = [
       req.brief,
       req.designGoal,
       req.goal,
@@ -9856,6 +11857,11 @@
       ...(Array.isArray(req.targetEmotions) ? req.targetEmotions : []),
     ].filter(Boolean).join(' ');
 
+    const spaceSem = parseSpaceSemanticsForBrief(req.brief || combinedText, sc);
+    const npcIntent = /带路|引路|向导|引到|引导.*(?:玩家|过去|到)|跟随玩家|跟着我|跟随我|跟着|护送|押送|保护.*(?:抵达|到达|到)|(?:保护|守护)(?:他|她|村民|NPC|同伴|队友)|让他等我|等我.*(?:机关|修复|修好|跟上)|掉队|分段行动|同伴|村民|陪同|一起前往|\b(?:npc|companion|escort|guide npc|follow player)\b/i.test(combinedText);
+    if (spaceSem.hasOutdoorFlow) {
+      combinedText += ' 自然地形 自由地块 terrain ';
+    }
     const scopeInfo = classifyTaskScope(req, stage, sc);
     const taskScope = scopeInfo.taskScope;
     const archSections = routeArchitectureSections(req, stage, sc, scopeInfo);
@@ -9904,7 +11910,14 @@
           }
         }
       }
-      const explicitNextGenHits = matchedCraft.filter(id => NEXTGEN_CRAFT_IDS.includes(id));
+      if (npcIntent) {
+        if (!matchedCraft.includes('interactive-cinematics')) matchedCraft.unshift('interactive-cinematics');
+        if (!matchedCraft.includes('quest-and-pacing')) matchedCraft.push('quest-and-pacing');
+      }
+      let explicitNextGenHits = matchedCraft.filter(id => NEXTGEN_CRAFT_IDS.includes(id));
+      if (npcIntent && explicitNextGenHits.includes('interactive-cinematics')) {
+        explicitNextGenHits = ['interactive-cinematics', ...explicitNextGenHits.filter(x => x !== 'interactive-cinematics')];
+      }
       const orderedCraft = [...explicitNextGenHits, ...matchedCraft.filter(id => !NEXTGEN_CRAFT_IDS.includes(id))];
       const craftCap = Math.max(maxCraft, Math.min(4, explicitNextGenHits.length + 1));
       for (const id of orderedCraft.slice(0, craftCap)) {
@@ -9988,11 +12001,20 @@
       secondaryGenres: secondaryProfiles.map(s => s.id),
       coreMechanics: intent.coreMechanics,
       supportingMechanics: intent.supportingMechanics,
+      npcIntent,
+      spaceSemantics: spaceSem,
+      recommendedSpecSections: [
+        ...(/对白|台词|原话|对话|流程|剧情|主线|指引|引导|任务点|导航|虚线|dialogue|quest|guidance/i.test(combinedText) ? [{id:'level-design/craft/interactive-cinematics.md',path:'level-design/craft/interactive-cinematics.md',section:'对白与主线指引',maxChars:2600,reason:'逐项保真、对白播放与动态任务导航'}] : []),
+        ...(npcIntent ? [{ id: 'level-design/references/npc-behavior-orchestration.md', path: 'level-design/references/npc-behavior-orchestration.md', section: '快速字段速查', maxChars: 3100, reason: 'NPC 引导/跟随/等待/护送/分段行为字段契约、状态机、事件与失败恢复规范' }] : []),
+        ...(spaceSem.hasOutdoorFlow || spaceSem.segments.some(x => x.semantics === 'outdoor_terrain') ? [{ id: 'level-design/craft/natural-terrain.md', path: 'level-design/craft/natural-terrain.md', section: '3. Unified', maxChars: 2400, reason: '自由地块 terrain.surfaces 数据模型与字段契约' }] : []),
+        ...((spaceSem.segments.length > 0 || spaceSem.hasOutdoorFlow || /森林|峡谷|神殿|室内外|暗黑.*关卡/.test(combinedText)) ? [{ id: 'level-design/references/indoor-outdoor-space-semantics.md', path: 'level-design/references/indoor-outdoor-space-semantics.md', section: '速查清单', maxChars: 1900, reason: '暗黑式关卡室内外语义强制规范（户外自由地块、室内真 Room、双向 spaceId 绑定与接缝可达）' }] : []),
+        ...(npcIntent ? [{ id: 'level-design/references/art-vfx-orchestration.md', path: 'level-design/references/art-vfx-orchestration.md', section: '1. Proactive Orchestration Principles', maxChars: 1500, reason: '主动视觉编排：为关键 NPC 节点绑定字幕/演出/VFX/地标引导并产出美术需求表' }] : []),
+      ],
       playerCapabilities: intent.playerCapabilities,
       targetEngine: targetEngine || null,
       stage,
       deepResearch,
-      recommendedManuals: workbenchModules.slice(0, deepResearch ? 6 : 4),
+      recommendedManuals: workbenchModules.slice(0, deepResearch ? 6 : (npcIntent ? 5 : 4)),
       recommendedUpstreamSkills: recommendedUpstream,
       recommendedSections: archSections,
       stageReferences: stageRefs,
@@ -10162,6 +12184,10 @@
     CAPABILITY_REGISTRY, JUMP_HORIZONTAL_MODEL,
     inferTriggerType, collectTriggerRules, normalizePressurePlateConfig,
     validateEntityCapabilities, validateTriggerRules, validateEvents,
+    NPC_FACTIONS, NPC_BEHAVIOR_MODES, NPC_AI_STATES, NPC_AI_STATE_LABELS, NPC_TRIGGER_IDS, NPC_BEHAVIOR_ACTIONS, STORY_OBJECTIVE_TYPES,
+    normalizeNpcBehaviorMode, resolveNpcFaction, isHostileNpc, resolveBehaviorStay, resolveNpcRoutePoints, resolveNpcBehavior, checkNpcArrivalLog,
+    auditFlowManifest, validateDialogues, validateNpcBehaviors, validateSpacePlanSemantics, collectSpaceSemanticWarnings, parseSpaceSemanticsForBrief, resolveSpacePlanSegments, normalizeSpaceSemanticsKind,
+    ACTION_SPECS, TRIGGER_RULE_SPECS, NPC_BEHAVIOR_PARAM_FIELDS, getRuntimeCapabilityCatalog, preflightMapData, suggestActionType, suggestTriggerType, inspectSingleAction,
     normalizePlayerMetrics, normalizeMovableObject, getObjectCapabilities,
     computePlayerHorizontalSpeed, stepJumpTick, simulateJumpArc, measureJumpMetrics,
     getCeilingHeightAt, evaluateClimbCandidate, analyzeIntraRoomNavigation,
@@ -10274,7 +12300,7 @@
       if (typeof sid !== 'string' || !ID_RE.test(sid)) return `状态 id 非法: ${sid}`;
       if (seen.has(sid)) return `状态 id 重复: ${sid}`;
       seen.add(sid);
-      for (const key of ['solid', 'present']) {
+      for (const key of ['solid', 'present', 'interactable']) {
         if (state[key] !== undefined && typeof state[key] !== 'boolean') return `状态 ${sid}: ${key} 必须是布尔值`;
       }
       if (state.baseHeight !== undefined && (!isNum(state.baseHeight) || state.baseHeight < 0)) return `状态 ${sid}: baseHeight 必须是 ≥0 的数字`;
@@ -10858,6 +12884,9 @@
       for (const e of nVal.errors || []) errors.push(e);
       for (const w of nVal.warnings || []) warnings.push(w);
     }
+    if (archG?.collectSpaceSemanticWarnings) {
+      for (const w of archG.collectSpaceSemanticWarnings(data)) warnings.push(w);
+    }
 
     return {
       errors,
@@ -11073,7 +13102,10 @@
     const hasTerrain = Boolean(T && terrainSurfaces.length);
     const compiled = hasTerrain ? T.compileTerrain(mapData) : null;
     const floors = mapData.floors || [], rooms = mapData.rooms || [];
-    const enemies = (mapData.enemies || []).filter(e => e && Array.isArray(e.center) && e.center.length >= 2);
+    const allActors = (mapData.enemies || []).filter(e => e && Array.isArray(e.center) && e.center.length >= 2);
+    const isHost = e => (R.WorkbenchGeometry && R.WorkbenchGeometry.isHostileNpc) ? R.WorkbenchGeometry.isHostileNpc(e) : (e.faction !== 'friendly' && e.faction !== 'neutral');
+    // Combat pressure & heat source pool ONLY includes hostile enemies; friendly/neutral NPCs never create combat heat or waves.
+    const enemies = allActors.filter(isHost);
     const lambda = Number.isFinite(cfg.lambda) && cfg.lambda > 0 ? cfg.lambda : (mapData.meta?.pacing?.lambda || 5.5);
     const verticalLambda = Number.isFinite(cfg.verticalLambda) && cfg.verticalLambda > 0 ? cfg.verticalLambda : (mapData.meta?.pacing?.verticalLambda || 2.2);
     const wallAttenuation = Number.isFinite(cfg.wallAttenuation) ? cfg.wallAttenuation : 0.28;
@@ -11155,7 +13187,7 @@
     const rawDps = (Number(combat.attackDamage) || 34) / Math.max(0.15, Number(combat.attackCooldown) || 0.42);
     const effectiveDPS = Math.max(8, rawDps * (Number(mapData.meta?.pacing?.dpsEfficiency) || 0.55));
 
-    return { mapData, T, S, G, hasTerrain, compiled, rooms, floors, elevOf, groundAt, groundCached, blockersAt, pressureAt, roomAt, enemies, weights, lambda, verticalLambda, effectiveDPS };
+    return { mapData, T, S, G, hasTerrain, compiled, rooms, floors, elevOf, groundAt, groundCached, blockersAt, pressureAt, roomAt, enemies, allActors, weights, lambda, verticalLambda, effectiveDPS };
   }
 
   function buildRouteProfile(mapData, eng) {
@@ -11496,6 +13528,69 @@
     return out;
   }
 
+
+  function collectNpcCompanionBeats({ mapData, eng, routeInfo, existingBeats }) {
+    const out = [];
+    const G = eng.G || rootRef().WorkbenchGeometry;
+    if (!G?.resolveNpcBehavior) return out;
+    const playerWalkSpeed = Math.max(2, Number(mapData.meta?.player?.walkSpeed) || 4.2);
+    let idx = 0;
+    for (const e of mapData.enemies || []) {
+      if (!e || !e.behavior || typeof e.behavior !== 'object') continue;
+      const beh = G.resolveNpcBehavior(e, mapData);
+      if (!beh || beh.mode === 'idle' || beh.mode === 'patrol') continue;
+      const pts = beh.points || [];
+      const poly = [];
+      if (Array.isArray(e.center) && e.center.length >= 2 && pts.length) {
+        const d0 = Math.hypot(pts[0].x - e.center[0], pts[0].z - e.center[1]);
+        if (d0 > 1.0) poly.push([Number(e.center[0]), Number(e.center[1]), Number.isFinite(e.elevation) ? e.elevation : (eng.elevOf(e.floorId) || 0)]);
+      }
+      for (const p of pts) poly.push([p.x, p.z, Number.isFinite(p.y) ? p.y : (eng.elevOf(p.floorId || e.floorId) || 0)]);
+      let routeLengthM = 0;
+      for (let i = 1; i < poly.length; i++) routeLengthM += Math.hypot(poly[i][0] - poly[i-1][0], poly[i][1] - poly[i-1][1], (poly[i][2] || 0) - (poly[i-1][2] || 0));
+      const fixedStaySec = pts.reduce((sum, p) => sum + (Number(p.stay?.durationSec) || 0), 0);
+      const waitForEstSec = pts.reduce((sum, p) => sum + (p.stay?.waitFor ? (Number(p.stay.estimatedWaitSec) || 8) : 0), 0);
+      const lagWaitEstSec = ((beh.mode === 'lead' || beh.mode === 'escort') && beh.onPlayerLag === 'wait' && routeLengthM >= 12)
+        ? Math.min(20, routeLengthM / playerWalkSpeed * 0.18)
+        : 0;
+      const rawMode = beh.mode;
+      const hasDynamicWait = waitForEstSec > 0 || lagWaitEstSec > 0;
+      let dynamicWaitOnly = 0;
+      if (rawMode === 'wait') {
+        const st0 = pts[0]?.stay || G.resolveBehaviorStay(e.behavior.stay) || null;
+        const hasStayOrWaitFor = Boolean(st0 && (st0.durationSec > 0 || st0.waitFor || st0.cutsceneId)) || e.behavior.approachDistance || e.behavior.playerApproachDistance;
+        if (!hasStayOrWaitFor && routeLengthM < 3) continue; // pure external-trigger standby: no fake timed segment
+        if (st0?.durationSec) { /* already in fixedStaySec if pts[0].stay present */ }
+        dynamicWaitOnly = hasDynamicWait ? (waitForEstSec + lagWaitEstSec) : (!st0?.durationSec ? 8 : 0);
+      }
+      // Skip trivial point-less follow with no route and no stay (pure dynamic companion, modeled by main route & combat encounters).
+      if (rawMode === 'follow' && routeLengthM < 6 && fixedStaySec === 0) continue;
+      if (routeLengthM < 2 && fixedStaySec === 0 && !hasDynamicWait && dynamicWaitOnly === 0) continue;
+      const travelSec = routeLengthM / Math.max(0.3, beh.speed);
+      const dynTotal = (waitForEstSec + lagWaitEstSec + (dynamicWaitOnly && !hasDynamicWait ? dynamicWaitOnly : 0));
+      const dur = Math.max(3, travelSec + fixedStaySec + dynTotal);
+      const midPt = pts.length ? pts[Math.floor(pts.length / 2)] : { x: e.center[0], z: e.center[1] };
+      const s = nearestRouteS(routeInfo.routePlan, midPt.x, midPt.z);
+      const modeLabel = { lead: '带路', follow: '跟随', wait: '定点等待', escort: '护送' }[rawMode] || rawMode;
+      const pos = [midPt.x, midPt.z];
+      const storyNodeId = beh.storyNodeId && !existingBeats.some(b => b.nodeId === beh.storyNodeId) && !out.some(b => b.nodeId === beh.storyNodeId) ? beh.storyNodeId : null;
+      out.push({
+        id: 'npc_comp_' + e.id, npcId: e.id, label: (e.name || e.id) + ' · ' + modeLabel + (routeLengthM >= 3 ? '（' + routeLengthM.toFixed(0) + 'm）' : ''),
+        kind: 'narrative', narrativeKind: rawMode === 'escort' ? 'escort' : (rawMode === 'wait' ? 'interact' : 'discover'),
+        pos, s, playerS: s, enemyIds: [], candidateSpawn: [], hazards: [], objKillIds: [], prereqs: [],
+        peakU: Number(e.behavior.pacingPeak) > 0 ? Math.min(5, Number(e.behavior.pacingPeak)) : (rawMode === 'escort' ? 3.0 : 2.3),
+        mechDur: Number(dur.toFixed(2)), order: 3500 + (idx++), nodeId: storyNodeId,
+        companionMeta: {
+          npcId: e.id, npcName: e.name || e.id, faction: G.resolveNpcFaction(e), npcMode: rawMode,
+          routeLengthM: Number(routeLengthM.toFixed(1)), speedMps: Number(beh.speed.toFixed(2)),
+          estimatedTravelSec: Number(travelSec.toFixed(1)), fixedStaySec: Number(fixedStaySec.toFixed(1)),
+          estimatedDynamicWaitSec: Number(dynTotal.toFixed(1)), durationEstimated: true,
+          estimateNote: dynTotal > 0 ? '估计值：含路线行进估计与动态等待估计（玩家跟随/机关开启实际时机不同会改变等待时长）' : '估计值：按 NPC 实际路线长度与移动速度估算（含固定停留）',
+        },
+      });
+    }
+    return out;
+  }
 
   function integrateMechanicBeats({ nonHaz, hazardBeats, rules, mapData, eng, routeInfo, profiles, nodes, nodeById, cutsceneById, sourcePos }) {
     const result = [...nonHaz.map(b => ({ ...b })), ...hazardBeats.map(b => ({ ...b }))];
@@ -11888,7 +13983,8 @@
 
     const baseBeats = integrateMechanicBeats({ nonHaz, hazardBeats, rules, mapData, eng, routeInfo, profiles, nodes, nodeById, cutsceneById, sourcePos });
     const narrativeBeats = collectNarrativeBeats({ mapData, eng, routeInfo, existingBeats: baseBeats, rules, nodes, nodeById, enemyById, sourcePos });
-    const allBeats = [...baseBeats, ...narrativeBeats];
+    const companionBeats = collectNpcCompanionBeats({ mapData, eng, routeInfo, existingBeats: [...baseBeats, ...narrativeBeats] });
+    const allBeats = [...baseBeats, ...narrativeBeats, ...companionBeats];
     // Causal edges for topological ordering.
     // Covers INITIAL deployed enemy groups (via enemy ownership map, not just candidateSpawn), spawned waves,
     // kill/kill_all/clear_room triggers, storyNode prereqs (including merged node beats) and node/cutscene triggers.
@@ -12062,7 +14158,7 @@
         fightDur = Math.max(9, Math.min(48, (hpSum / eng.effectiveDPS) * fightFactor));
       }
       if (b.kind === 'narrative') {
-        const dur = Math.max(2.2, Math.min(20, Number(b.mechDur) || 4.2));
+        const dur = b.companionMeta ? Math.max(3, Math.min(180, Number(b.mechDur) || 4.2)) : Math.max(2.2, Math.min(20, Number(b.mechDur) || 4.2));
         timeline.push({ kind: 'narrative', narrativeKind: b.narrativeKind || 'discover', label: b.label, tStart: t, tEnd: t + dur, sFrom: destS, sTo: destS, beatId: b.id, beat: b, peakU: b.peakU || 2.8 });
         t += dur;
         b._dur = dur; b._tStart = beatStart; b._tEnd = t; prevS = destS;
@@ -12275,6 +14371,7 @@
         s: Number(midSample.s.toFixed(2)), x: midSample.x, z: midSample.z, y: midSample.y, p: Number(maxP.toFixed(3)), meanP: Number(meanP.toFixed(3)),
         activeCount: (b.enemyIds || []).length, waveCount: (b.candidateSpawn || []).length, hazardCount: (b.hazards || []).length + (b.subPhases ? b.subPhases.reduce((n, sp) => n + (sp.hazards?.length || 0), 0) : 0),
         enemyIds: [...(b.enemyIds || [])], beatKind: b.kind, narrativeKind: b.narrativeKind || null, mechanicType: b.mechanicType || null, confinement: b.confinement ?? null, walkableWidthM: b.walkableWidthM ?? null,
+        ...(b.companionMeta ? { companionMeta: b.companionMeta, npcId: b.companionMeta.npcId, npcMode: b.companionMeta.npcMode, durationEstimated: true, estimatedDynamicWaitSec: b.companionMeta.estimatedDynamicWaitSec, routeLengthM: b.companionMeta.routeLengthM } : {}),
       };
     });
 
@@ -12666,6 +14763,8 @@
       stages: stagesOut, stagePacing: sim.stagePacing, nodeMarkers, emotionNodes,
       referenceCurve: REFERENCE_SHAPE.map(([f, v]) => ({ s: Number((f * sim.L).toFixed(2)), p: Number((v * 10).toFixed(2)) })),
       mechanicSegments: sim.stages.filter(st => st.mechanicType || st.kind === 'mechanic').map(st => ({ label: st.label, mechanicType: st.mechanicType || st.kind, tStart: st.tStart, tEnd: st.tEnd, durationSec: st.durationSec, p: st.p, meanP: st.meanP, confinement: st.confinement, walkableWidthM: st.walkableWidthM })),
+      npcCompanionSummary: (plan.beats || []).filter(b => b.companionMeta).map(b => ({ ...b.companionMeta, label: b.label, stageId: b.id, durationSec: Number(((b._tEnd || 0) - (b._tStart || 0)).toFixed(2)) })),
+      factionCounts: { hostileEnemies: eng.enemies.length, nonHostileNpcsExcludedFromHeatAndWaves: (eng.allActors ? eng.allActors.length - eng.enemies.length : 0) },
       diagnostics: diag.diagnostics, healthScore: diag.score, diagnosticTotal: diag.diagnosticTotal,
       measured,
     };
@@ -13560,7 +15659,7 @@
       rooms:['name','points','beat','spaceType','roofCoverage','edgeOverrides','wallHeight','ceilingHeight'],
       doors:['name','points','width'],windows:['name','points','height','width','sillHeight'],
       objects:['name','points','height','baseHeight','kind','solid','wallType'],
-      enemies:['name','center','roomId','enemyType','tier','branch']
+      enemies:['name','center','roomId','surfaceId','enemyType','tier','branch','faction','behavior','speed','hp']
     };
     for (const op of ops) {
       const {type,id,set,remove} = op;
@@ -13768,7 +15867,9 @@
     const turn = /转折|折线|曲折|拐角|dogleg/i.test(text) ||
       (!industrial && !/直线|直通|轴线|straight|axial/i.test(text) && (civic || covert || /教堂|神殿|遗迹|ruin|temple/i.test(text)));
     const hallWidth = /宏大|宽阔|大型|vast|large/i.test(text) ? 20 : industrial ? 16 : civic ? 14 : 12;
+    const spaceSemantics = root.WorkbenchGeometry?.parseSpaceSemanticsForBrief ? root.WorkbenchGeometry.parseSpaceSemanticsForBrief(brief) : null;
     return {
+      spaceSemantics,
       industrial, civic, covert, turn, hallWidth, floors, hasLoop,
       sequence: [industrial ? '收货门斗' : '入口门厅', industrial ? '分拣跨' : civic ? '公共中庭' : '集散大厅',
         turn ? '转折缓冲间' : '收束过厅', industrial ? '装配主跨' : '目标大空间'],
@@ -13777,7 +15878,7 @@
         floors > 1 ? (hasLoop ? '门厅外梯接外挑阳台，穿二层回廊，从内梯返回大厅。' : '室内楼梯连接俯瞰平台。') : '保留单层，以开间、净高和室内外过渡做节奏。',
         hasMechanism ? '所有支路在锁前汇合，开关位于锁前可达的侧廊。' : '比较直达与绕行的视线、暴露和收益。',
       ],
-      guidance: 'Adapt to the brief. Design room uses, massing and routes together. Sketch compression/release, door sightlines, vertical clearance, wing setbacks and usable outdoor voids. Mark split/rejoin and a distinct payoff for each bypass. Use actual projecting floor polygons, landings and railings for balconies. Trace via real openings, keep guards off thresholds and validate locks from both sides.'
+      guidance: (spaceSemantics?.segments?.length ? spaceSemantics.guidance + ' ' : '') + 'Adapt to the brief. Design room uses, massing and routes together. Sketch compression/release, door sightlines, vertical clearance, wing setbacks and usable outdoor voids. Mark split/rejoin and a distinct payoff for each bypass. Use actual projecting floor polygons, landings and railings for balconies. Trace via real openings, keep guards off thresholds and validate locks from both sides.'
     };
   }
 
@@ -14437,6 +16538,8 @@
     const storyNodes = [];
     const cutscenes = [];
     const floors = [{ id: '1F', name: '1F 主地貌层', elevation: 0, height: 4.4 }];
+    let draftSpacePlan = null;
+    let draftSpaceSemantics = null;
 
     if (prog.biome === 'coastal_cliff') {
       // TERRACED COASTAL CLIFF: south ocean drop-off, stepped rocky headland, tidal chasm bridge, elevated lighthouse promontory
@@ -14654,36 +16757,191 @@
       });
       events.push({ id: 'ev_keep_cs', name: '踏入王座厅触发演出', triggerType: 'enter_zone', from: ['o_keep_zone'], actions: [{ type: 'set_vfx', targetId: 'vfx_frost_aura', active: true }, { type: 'play_cutscene', cutsceneId: 'cs_composed_climax' }] });
     } else {
-      // GENERAL COMPOSITIONAL FRONTIER (volcanic caldera, mist marsh, highland valley, deep cavern, or custom biome!)
-      const hull = T.noisyPolygon([[-12, -14], [48, -12 + shift * 0.3], [52, 22], [18, 26], [-10, 18]], { levels: 2, amplitude: 0.15, seed: seed + 43 });
-      surfaces.push({
-        id: 'ts_main_landform', name: `${pal.name}主地貌`, kind: prog.biome === 'deep_cavern' ? 'cave_floor' : 'ground', walkable: true, solid: true, layer: 0,
-        borderStyle: prog.biome === 'deep_cavern' ? 'cave_wall' : 'cliff', maxSlopeDeg: 40, gridStep: 2.5,
-        points: hull,
-        elevationProfile: { baseY: 0.2, slopeX: 0.04, slopeZ: 0.015, originX: -6, originZ: 2, noiseAmp: 0.9, noiseFreq: 0.055, octaves: 3, seed: seed + 23, flatZones: [{ at: [-4, 4], radius: 5, blendRadius: 9, y: 0.2 }, { at: [20, 8], radius: 7, blendRadius: 11, y: 1.2 }, { at: [40, 12], radius: 7, blendRadius: 11, y: 2.2 }] },
-        material: { color: pal.ground },
-      });
-      splines.push({ id: 'sp_main_path', name: '探索主道', kind: 'road', width: 3.6, points: [[-4, 4, 0.2], [10, 6, 0.7], [20, 8, 1.2], [32, 10, 1.7], [40, 12, 2.2]] });
-      routes.push({ id: 'rt_main', name: `${pal.name}主线`, kind: 'main', floorId: '1F', points: [[-4, 4, 0.2], [20, 8, 1.2], [38, 12, 2.2]] });
-      art.push(
-        { id: 'art_landmark', name: `${pal.name}核心地标`, kind: 'altar', position: [42, 12, 2.2], groundSnap: true, collision: { solid: true, radius: 1.3, height: 3.2 }, material: { color: pal.artCol, emissive: pal.glow, emissiveIntensity: 0.65 }, light: { type: 'point', color: pal.glow, intensity: 1.5, distance: 13 } },
-        { id: 'art_env_scatter', name: '地貌散布物件', kind: 'scatter', position: [18, 6, 1.0], count: 16, radius: 22, avoidRouteDist: 3.2, seed: seed + 79, collision: { solid: false }, material: { color: pal.artCol } }
-      );
-      vfx.push({ id: 'vfx_env_atm', name: '环境氛围粒子', kind: 'embers', position: [20, 8, 1.8], radius: 18, count: 80, color: pal.vfxCol, size: 0.18, speed: 0.55, opacity: 0.72, loop: true, active: true });
-      if (prog.wantsCombat) {
-        enemies.push(
-          { id: 'e_gen_1', name: `${pal.enemies[0]}`, surfaceId: 'ts_main_landform', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'swarmer', archetype: 'swarmer', hp: 65, speed: 3.9, attackDamage: 10, attackRange: 1.9, center: [18, 10] },
-          { id: 'e_gen_2', name: `${pal.enemies[1]}`, surfaceId: 'ts_main_landform', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'ranged', archetype: 'ranged', hp: 75, speed: 2.8, attackDamage: 14, attackRange: 9.0, center: [24, 6] },
-          { id: 'e_gen_boss', name: `${pal.enemies[2]}`, surfaceId: 'ts_main_landform', floorId: '1F', tier: 'boss', branch: 'main', enemyType: 'boss', archetype: 'boss', hp: 210, speed: 3.0, attackDamage: 20, attackRange: 3.1, aoeRadius: 3.4, center: [38, 13.5] }
+      // GENERAL COMPOSITIONAL FRONTIER driven by semantic flow segments (outdoor free landforms vs real indoor Rooms).
+      const spaceSem = G.parseSpaceSemanticsForBrief ? G.parseSpaceSemanticsForBrief(text, opts.semanticClassification || null) : { segments: [] };
+      const segs = spaceSem.segments || [];
+      if (segs.length > 0) {
+        // Lay ordered segments along X with gentle organic Z meander; adjacent segments share exact straight seam lines.
+        const spans = [];
+        let curX = -18;
+        const zc = [];
+        for (let i = 0; i < segs.length; i++) {
+          zc.push(r2(6 + Math.sin(i * 1.45 + (seed % 97) * 0.03) * 3.2));
+          const len = segs[i].semantics === 'indoor_room' ? 14 : r2(20 + rng() * 3);
+          const xA = curX, xB = r2(curX + len);
+          spans.push({ xA, xB });
+          curX = xB;
+        }
+        const elevProfileBase = { baseY: 0, slopeX: 0, slopeZ: 0, noiseAmp: 0.26, noiseFreq: 0.055, octaves: 3, seed: seed + 23 };
+        const boundIds = [];
+        const segAnchors = [];
+        for (let i = 0; i < segs.length; i++) {
+          const seg = segs[i];
+          const { xA, xB } = spans[i];
+          const zMid = zc[i];
+          if (seg.semantics === 'outdoor_terrain') {
+            const zLo = -14, zHi = 20;
+            const innerL = [], innerR = [];
+            const stepsN = 8;
+            for (let k = 1; k < stepsN; k++) {
+              const t = k / stepsN;
+              const nz = (T.valueNoise2D((xA + (xB - xA) * t) * 0.13, 0, seed + 301) - 0.5) * 3.0;
+              innerL.push([r2(xA + (xB - xA) * t), r2(zLo + nz)]);
+            }
+            for (let k = stepsN - 1; k >= 1; k--) {
+              const t = k / stepsN;
+              const nz = (T.valueNoise2D((xA + (xB - xA) * t) * 0.13, 9, seed + 307) - 0.5) * 3.0;
+              innerR.push([r2(xA + (xB - xA) * t), r2(zHi + nz)]);
+            }
+            // Straight vertical seam cuts at xA and xB so neighboring surfaces share exact line segments.
+            const poly = [[xA, zLo], ...innerL, [xB, zLo], [xB, zHi], ...innerR, [xA, zHi]];
+            const sid = 'ts_seg_' + (i + 1) + '_' + (seg.id.includes('canyon') || seg.label.includes('峡谷') ? 'canyon' : seg.id.includes('forest') || seg.label.includes('森林') ? 'forest' : 'land');
+            const kind = /峡谷|山谷|溪谷|canyon|valley/i.test(seg.label) ? 'slope' : 'ground';
+            const flatZones = [];
+            if (i > 0) flatZones.push({ at: [xA, zc[i - 1]], radius: 3.5, blendRadius: 5, y: 0 });
+            flatZones.push({ at: [xB, zMid], radius: 3.5, blendRadius: 5, y: 0 });
+            surfaces.push({
+              id: sid, name: seg.label, kind, walkable: true, solid: true, layer: 0, borderStyle: 'open', maxSlopeDeg: 34, gridStep: 2.0,
+              points: poly,
+              elevationProfile: { ...elevProfileBase, flatZones },
+              material: { color: kind === 'slope' ? pal.accent : pal.ground },
+            });
+            boundIds.push(sid);
+            segAnchors.push({ x: r2((xA + xB) / 2), z: zMid, y: 0, surfaceId: sid });
+          } else {
+            // Real indoor Room with full walls, covered roof geometry, and doors on perimeter edges connecting neighbors.
+            const prevZ = i > 0 ? zc[i - 1] : zMid;
+            const nextZ = i < segs.length - 1 ? zc[i + 1] : zMid;
+            const zcRoom = r2((prevZ + zMid + nextZ) / 3);
+            const zMin = r2(zcRoom - 8), zMax = r2(zcRoom + 8);
+            const rid = 'r_seg_' + (i + 1) + '_interior';
+            rooms.push({
+              id: rid, name: seg.label, floorId: '1F', status: 'planned', spaceType: 'indoor', roofCoverage: 'covered',
+              wallHeight: 4.2, ceilingHeight: 3.8, color: '#8d8172',
+              points: [[xA, zMin], [xB, zMin], [xB, zMax], [xA, zMax]],
+            });
+            objects.push({
+              id: 'o_roof_' + rid, name: seg.label + '屋顶', kind: 'roof', floorId: '1F',
+              solid: false, walkable: false, baseHeight: 3.8, height: 0.4, color: '#5b534c',
+              points: [[xA, zMin], [xB, zMin], [xB, zMax], [xA, zMax]],
+            });
+            if (i > 0) {
+              const dz = r2(zc[i - 1]);
+              doors.push({ id: 'd_seg_' + i + '_in', name: seg.label + '入口门', floorId: '1F', width: 2.8, height: 3.1, initial: 'open', points: [[xA, r2(dz - 1.4)], [xA, r2(dz + 1.4)]] });
+            }
+            if (i < segs.length - 1) {
+              const dz = r2(zc[i]);
+              doors.push({ id: 'd_seg_' + (i + 1) + '_out', name: seg.label + '出口门', floorId: '1F', width: 2.8, height: 3.1, initial: 'open', points: [[xB, r2(dz - 1.4)], [xB, r2(dz + 1.4)]] });
+            }
+            art.push({
+              id: 'art_altar_' + rid, name: seg.label + '古祭坛', kind: 'altar', position: [r2((xA + xB) / 2 + 2), r2(zcRoom + 3.2), 0], groundSnap: true,
+              collision: { solid: true, radius: 1.2, height: 2.2 }, material: { color: pal.artCol, emissive: pal.glow, emissiveIntensity: 0.7 },
+              components: [{ shape: 'box', size: [2.2, 1.0, 1.4], offset: [0, 0.5, 0] }, { shape: 'glow_core', radius: 0.45, offset: [0, 1.8, 0] }],
+              light: { type: 'point', color: pal.glow, intensity: 1.8, distance: 14 },
+            });
+            vfx.push({ id: 'vfx_sanctum_' + rid, name: seg.label + '圣火灵氛', kind: 'magic_circle', position: [r2((xA + xB) / 2 + 2), r2(zcRoom + 3.2), 0.05], radius: 2.4, count: 28, color: pal.glow, speed: 0.8, opacity: 0.75, loop: true, active: true });
+            boundIds.push(rid);
+            segAnchors.push({ x: r2((xA + xB) / 2), z: zMid, y: 0, roomId: rid });
+          }
+        }
+        const routePts = [];
+        for (let i = 0; i < segs.length; i++) {
+          routePts.push([segAnchors[i].x, segAnchors[i].z, 0]);
+          if (i < segs.length - 1) {
+            const xSeam = spans[i].xB;
+            routePts.push([xSeam, zc[i], 0]);
+          }
+        }
+        routes.push({ id: 'rt_main', name: (segs[0]?.label || '森林') + '至' + (segs[segs.length - 1]?.label || '神殿') + '主线', kind: 'main', floorId: '1F', points: routePts });
+        splines.push({ id: 'sp_flow_road', name: '野外主道', kind: 'road', width: 3.4, points: routePts.filter((_, idx) => idx % 2 === 0 || idx === routePts.length - 1) });
+
+        const outdoorIdx = segs.map((s, idx) => s.semantics === 'outdoor_terrain' ? idx : -1).filter(idx => idx >= 0);
+        art.push({ id: 'art_env_scatter', name: '野外植被与岩石散布', kind: 'scatter', position: [segAnchors[outdoorIdx[0] ?? 0].x, segAnchors[outdoorIdx[0] ?? 0].z + 8, 0], count: 18, radius: 16, avoidRouteDist: 3.6, seed: seed + 79, collision: { solid: false }, material: { color: pal.artCol } });
+        vfx.push({ id: 'vfx_forest_mist', name: '林间薄雾', kind: 'fog_patch', position: [segAnchors[outdoorIdx[0] ?? 0].x, segAnchors[outdoorIdx[0] ?? 0].z, 0.4], radius: 16, count: 36, color: pal.vfxCol, size: 2.2, speed: 0.3, opacity: 0.22, loop: true, active: true });
+
+        if (prog.wantsCombat) {
+          const eSurf = outdoorIdx.length > 1 ? boundIds[outdoorIdx[1]] : (outdoorIdx.length ? boundIds[outdoorIdx[0]] : null);
+          const oi = outdoorIdx.length > 1 ? outdoorIdx[1] : (outdoorIdx[0] ?? 0);
+          const ox = segAnchors[oi].x, oz = segAnchors[oi].z;
+          if (eSurf) {
+            enemies.push(
+              { id: 'e_gen_1', name: pal.enemies[0], surfaceId: eSurf, floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'swarmer', archetype: 'swarmer', hp: 65, speed: 3.8, attackDamage: 10, attackRange: 1.9, center: [r2(ox - 3), r2(oz + 4.5)] },
+              { id: 'e_gen_2', name: pal.enemies[1], surfaceId: eSurf, floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'ranged', archetype: 'ranged', hp: 75, speed: 2.8, attackDamage: 14, attackRange: 9.0, center: [r2(ox + 4), r2(oz - 4.5)] }
+            );
+          }
+          const lastA = segAnchors[segAnchors.length - 1];
+          const lastIsRoom = Boolean(lastA.roomId);
+          enemies.push({
+            id: 'e_gen_boss', name: pal.enemies[2], floorId: '1F', ...(lastIsRoom ? { roomId: lastA.roomId } : { surfaceId: lastA.surfaceId }),
+            tier: 'boss', branch: 'main', enemyType: 'boss', archetype: 'boss', hp: 210, speed: 3.0, attackDamage: 20, attackRange: 3.1, aoeRadius: 3.4,
+            center: [r2(lastA.x + (lastIsRoom ? 3.0 : 3.5)), r2(lastA.z + (lastIsRoom ? -3.2 : 4.5))],
+          });
+        }
+
+        const builtSpacePlanSegs = [];
+        const snIds = [];
+        for (let i = 0; i < segs.length; i++) {
+          const seg = segs[i];
+          const a = segAnchors[i];
+          const sid = 'sn_flow_' + (i + 1);
+          snIds.push(sid);
+          builtSpacePlanSegs.push({ id: seg.id, label: seg.label, semantics: seg.semantics, spaceId: boundIds[i] });
+          const isLast = i === segs.length - 1;
+          const isOutdoor = seg.semantics === 'outdoor_terrain';
+          storyNodes.push({
+            id: sid, step: i + 1,
+            title: isLast && seg.semantics === 'indoor_room' ? ('进入' + seg.label) : ('穿过' + seg.label),
+            kind: i === 0 ? 'intro' : (isLast ? 'finale' : (prog.wantsCombat && isOutdoor ? 'combat' : 'explore')),
+            branch: 'main',
+            description: (isOutdoor ? '沿自由地貌推进：' : '进入建筑内部空间：') + seg.label,
+            position: [a.x, a.z, a.y], ...(isOutdoor ? { surfaceId: a.surfaceId } : { roomId: a.roomId }),
+            triggerRadius: 4.0, prereqs: i > 0 ? [snIds[i - 1]] : [],
+            review: { status: 'pending', memo: '' },
+          });
+        }
+        const npcIntentRe = /带路|向导|村民.*引导|跟随玩家|跟着我|跟随我|护送|保护.*抵达|让他等我/;
+        if (npcIntentRe.test(text)) {
+          const guideId = 'npc_guide';
+          const leadPts = routePts.slice(0, Math.max(2, Math.ceil(routePts.length * 0.6)));
+          enemies.push({
+            id: guideId, name: '引路村民', surfaceId: boundIds[0], floorId: '1F', faction: 'friendly', enemyType: 'npc',
+            tier: 'normal', branch: 'main', hp: 120, speed: 3.4, center: [r2(segAnchors[0].x + 1.5), r2(segAnchors[0].z + 1.5)],
+            behavior: { mode: 'lead', routePoints: leadPts.map(p => [p[0], p[1]]), followDistance: 2.6, waitDistance: 10, arriveRadius: 1.2 },
+          });
+        }
+        draftSpacePlan = { indoorOutdoorMix: spaceSem.indoorOutdoorMix, style: 'dark_fantasy', segments: builtSpacePlanSegs };
+        draftSpaceSemantics = spaceSem;
+      } else {
+        // Fallback generic frontier landform (no explicit named flow segments in brief).
+        const hull = T.noisyPolygon([[-12, -14], [48, -12 + shift * 0.3], [52, 22], [18, 26], [-10, 18]], { levels: 2, amplitude: 0.15, seed: seed + 43 });
+        surfaces.push({
+          id: 'ts_main_landform', name: pal.name + '主地貌', kind: prog.biome === 'deep_cavern' ? 'cave_floor' : 'ground', walkable: true, solid: true, layer: 0,
+          borderStyle: 'cliff', maxSlopeDeg: 40, gridStep: 2.5,
+          points: hull,
+          elevationProfile: { baseY: 0.2, slopeX: 0.04, slopeZ: 0.015, originX: -6, originZ: 2, noiseAmp: 0.9, noiseFreq: 0.055, octaves: 3, seed: seed + 23, flatZones: [{ at: [-4, 4], radius: 5, blendRadius: 9, y: 0.2 }, { at: [20, 8], radius: 7, blendRadius: 11, y: 1.2 }, { at: [40, 12], radius: 7, blendRadius: 11, y: 2.2 }] },
+          material: { color: pal.ground },
+        });
+        splines.push({ id: 'sp_main_path', name: '探索主道', kind: 'road', width: 3.6, points: [[-4, 4, 0.2], [10, 6, 0.7], [20, 8, 1.2], [32, 10, 1.7], [40, 12, 2.2]] });
+        routes.push({ id: 'rt_main', name: pal.name + '主线', kind: 'main', floorId: '1F', points: [[-4, 4, 0.2], [20, 8, 1.2], [38, 12, 2.2]] });
+        art.push(
+          { id: 'art_landmark', name: pal.name + '核心地标', kind: 'altar', position: [42, 12, 2.2], groundSnap: true, collision: { solid: true, radius: 1.3, height: 3.2 }, material: { color: pal.artCol, emissive: pal.glow, emissiveIntensity: 0.65 }, light: { type: 'point', color: pal.glow, intensity: 1.5, distance: 13 } },
+          { id: 'art_env_scatter', name: '地貌散布物件', kind: 'scatter', position: [18, 6, 1.0], count: 16, radius: 22, avoidRouteDist: 3.2, seed: seed + 79, collision: { solid: false }, material: { color: pal.artCol } }
+        );
+        vfx.push({ id: 'vfx_env_atm', name: '环境氛围粒子', kind: 'embers', position: [20, 8, 1.8], radius: 18, count: 80, color: pal.vfxCol, size: 0.18, speed: 0.55, opacity: 0.72, loop: true, active: true });
+        if (prog.wantsCombat) {
+          enemies.push(
+            { id: 'e_gen_1', name: pal.enemies[0], surfaceId: 'ts_main_landform', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'swarmer', archetype: 'swarmer', hp: 65, speed: 3.9, attackDamage: 10, attackRange: 1.9, center: [18, 10] },
+            { id: 'e_gen_2', name: pal.enemies[1], surfaceId: 'ts_main_landform', floorId: '1F', tier: 'normal', branch: 'main', enemyType: 'ranged', archetype: 'ranged', hp: 75, speed: 2.8, attackDamage: 14, attackRange: 9.0, center: [24, 6] },
+            { id: 'e_gen_boss', name: pal.enemies[2], surfaceId: 'ts_main_landform', floorId: '1F', tier: 'boss', branch: 'main', enemyType: 'boss', archetype: 'boss', hp: 210, speed: 3.0, attackDamage: 20, attackRange: 3.1, aoeRadius: 3.4, center: [38, 13.5] }
+          );
+        }
+        storyNodes.push(
+          { id: 'sn_gen_1', step: 1, title: '踏入' + pal.name, kind: 'intro', branch: 'main', description: '沿自然地势观察远景地标与前行路径。', position: [-4, 4, 0.2], surfaceId: 'ts_main_landform', triggerRadius: 4.5, prereqs: [], review: { status: 'pending', memo: '' } },
+          { id: 'sn_gen_2', step: 2, title: '中段遭遇区', kind: 'combat', branch: 'main', description: '应对近远搭配敌群。', position: [20, 8, 1.2], surfaceId: 'ts_main_landform', triggerRadius: 6.0, prereqs: ['sn_gen_1'], review: { status: 'pending', memo: '' } },
+          { id: 'sn_gen_3', step: 3, title: '抵达核心地标', kind: 'boss', branch: 'main', description: '抵达高处地标完成最终决战。', position: [38, 12, 2.2], surfaceId: 'ts_main_landform', triggerRadius: 5.5, prereqs: ['sn_gen_2'], review: { status: 'pending', memo: '' } }
         );
       }
-      storyNodes.push(
-        { id: 'sn_gen_1', step: 1, title: `踏入${pal.name}`, kind: 'intro', branch: 'main', description: '沿自然地势观察远景地标与前行路径。', position: [-4, 4, 0.2], surfaceId: 'ts_main_landform', triggerRadius: 4.5, prereqs: [], review: { status: 'pending', memo: '' } },
-        { id: 'sn_gen_2', step: 2, title: '中段遭遇区', kind: 'combat', branch: 'main', description: '应对近远搭配敌群。', position: [20, 8, 1.2], surfaceId: 'ts_main_landform', triggerRadius: 6.0, prereqs: ['sn_gen_1'], review: { status: 'pending', memo: '' } },
-        { id: 'sn_gen_3', step: 3, title: '抵达核心地标', kind: 'boss', branch: 'main', description: '抵达高处地标完成最终决战。', position: [38, 12, 2.2], surfaceId: 'ts_main_landform', triggerRadius: 5.5, prereqs: ['sn_gen_2'], review: { status: 'pending', memo: '' } }
-      );
     }
-
     if (prog.isLinear) {
       for (let i = routes.length - 1; i >= 0; i--) if (routes[i].kind !== 'main') routes.splice(i, 1);
       for (const node of storyNodes) node.linearLock = true;
@@ -14708,7 +16966,8 @@
         player: { radius: 0.35, height: 1.8, walkSpeed: 4.6, sprintSpeed: 6.8, rollDistance: 3.4, rollDuration: 0.28, interactionRange: 2.4 },
         camera: { defaultPlayMode: prog.defaultCam, isometric: { pitchDeg: 52, yawDeg: 42, distance: 19, projection: 'perspective', fov: 38, followSmooth: 9, occlusionFade: true, roofCutaway: true } },
         combat: { enabled: prog.wantsCombat, playerMaxHp: 120, attackDamage: 36, attackRange: 3.0, attackArcDeg: 120, attackCooldown: 0.4, dodgeDistance: 3.5, dodgeDuration: 0.28, dodgeCooldown: 0.85, dodgeInvulnSec: 0.24 },
-        designIntent: G.normalizeDesignIntent ? G.normalizeDesignIntent({ genre: prog.defaultCam === 'isometric_arpg' ? 'isometric-arpg' : 'narrative-exploration', topology: prog.topology }, text) : undefined,
+        designIntent: G.normalizeDesignIntent ? G.normalizeDesignIntent({ genre: prog.defaultCam === 'isometric_arpg' ? 'isometric-arpg' : 'narrative-exploration', topology: prog.topology, ...(draftSpaceSemantics ? { spaceSemantics: draftSpaceSemantics } : {}) }, text) : undefined,
+        ...(draftSpacePlan ? { spacePlan: draftSpacePlan } : {}),
         designNotes: [
           `按需求解析空间纲领：地貌 ${prog.biome} · 拓扑 ${prog.topology} · 种子 ${seed}。`,
           ...(prog.offlineLimitations.length ? prog.offlineLimitations.map(x => `⚠ 离线生成边界提示：${x}`) : []),
@@ -15331,10 +17590,12 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     return out;
   }
 
+  const FLOW_AUTHORING_RULE = '绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。完整流程或原话须先逐项提取到 meta.flowManifest.items[]，每项 {id,kind:interaction|dialogue|cutscene|state_change|beat,summary,status:"implemented",bindings:{eventIds,dialogueIds,cutsceneIds,storyNodeIds,actionIds}}，只填写相关真实 ID 数组。对白逐句保留 verbatimLines:[{speaker,text}]，禁止缩写漏句。用 dialogues:[{id,lines:[{speaker,speakerId?,text,durationSec?}],advanceMode:"duration"或"interact",walkAndTalk,onCompleteActions,nextDialogueId?}] 和 play_dialogue(dialogueId)，dialogue_complete.from=[对白ID]，目标 complete_dialogue(dialogueId)。无法实现标 status:"missing" + missingReason，列出 flowAudit.missingRequired。主线任务/剧情/交互主动编排 storyNodes(branch:"main",step,prereqs,position,objectives)，HTML 默认隐藏路线并开启 meta.questGuide 动态寻路虚线，每步 guideTargetId 指向实际交互物/NPC/门，retryTargetId 指向失败救援点。用 upsertDialogues/upsertStoryNodes 局部修补。';
   function buildGenerationPrompt(brief, designIntent = null) {
     const { G } = getDeps();
     const intent = G?.normalizeDesignIntent ? G.normalizeDesignIntent(designIntent || {}, brief) : null;
     return [
+      FLOW_AUTHORING_RULE,
       'You are a senior level designer generating a valid AI_MAP_SPEC v1 JSON blockout.',
       'Return ONLY a single raw JSON object (no markdown fences, no commentary).',
       '',
@@ -15356,11 +17617,13 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       '1. schemaVersion: 1; meta: { title, units:"m", provenance:{ kind:"design", label:"Cindy AI", source:"level-workbench", generatedAt:"2026-12-07" }, player:{ radius:0.35, height:1.8, walkSpeed:4.2, rollDistance:3.0, rollDuration:0.35, interactionRange:2.0 }, designIntent:{...}, designNotes:[...] }',
       '2. floors[]: ordered by ascending elevation (e.g. B1:-3.6, 1F:0, 2F:3.6), height > 0.',
       '3. All IDs unique across floors/rooms/objects/enemies/doors/windows/routes/stairs/water/links/events (regex ^[A-Za-z0-9][A-Za-z0-9_.:-]*$).',
-      '4. Enemies inside their roomId polygon, tier: normal|elite|boss, branch: main|optional.',
+      '4. Enemies inside their roomId polygon (or on walkable terrain with surfaceId + floorId), tier: normal|elite|boss, branch: main|optional. NPCs share enemies[] with faction:"friendly"|"neutral"|"hostile" (friendly never chase/attack player, never enter enemy waves/heat).',
       '5. Exactly 1 main route (kind:"main") with points:[x,z] or [x,z,y], keeping >=0.6m clearance from solid objects.',
       '6. Every initial:"closed" door MUST have a links[] entry opening it from a reachable trigger (no soft-locks).',
       '7. Multi-floor maps MUST include stairs[] with explicit bottom:"N"|"S"|"E"|"W".',
-      '8. Optional events[] entries (move_npc/alert_npc/spawn_npc/teleport_player/show_message) must reference existing IDs.',
+      '8. Optional events[] entries must have unique id, valid triggerType, non-empty from[] of existing IDs and non-empty actions[] with valid action type (set_door targetId+state, set_object_state targetId+state from obj.states, set_npc_behavior targetId+mode, start/pause/resume_npc_behavior targetId, damage_npc targetId, show_message text, play_cutscene cutsceneId, complete_node/unlock_node nodeId, spawn_npc targetId, spawn_wave enemyIds of HOSTILE only). NEVER invent set_state / open_door / kill actions — preflight rejects them.',
+      '8b. Bidirectional indoor/outdoor mandatory rule: outdoor flow (forest/峡谷/canyon/riverbank/wilderness/open ruins) MUST use terrain.surfaces (walkable:true), NEVER rooms (not even roofless wallHeight:0 or open-edge Rooms). Explicit building interiors (神殿内殿/神殿内部/主殿/地下室) MUST be real rooms with spaceType:"indoor", roofCoverage:"covered", wallHeight>0, plus objects[{kind:"roof",baseHeight,points}] and connecting doors[] on perimeter walls (door midpoint on room edge, outdoor terrain reaching threshold, height diff <=0.45m). When flow segments exist, write meta.spacePlan.segments:[{ id, label, semantics:"outdoor_terrain"|"indoor_room", spaceId }], with spaceId equal to each segment real terrain.surfaces[].id or rooms[].id, and adjacent segments must be nav-reachable.',
+      '8c. NPC companion behaviors (behavior on enemies[] item): mode "lead"(guide alias)|"follow"|"wait"|"escort"|"idle"|"patrol", routePoints (items [x,z] or {point:[x,z],stay:{durationSec,message,cutsceneId,waitFor:{ruleId|objectId+state|activatedId|nodeId},onArriveActions}}), routeId, toPoint, toRoomId, speed, followDistance(2.6), waitDistance(10), resumeDistance, arriveRadius(1.2), timeoutSec(0), blockTimeoutSec(3), lagTimeoutSec(0), onPlayerLag("wait"), onUnreachable("wait"), nextMode. Runtime aiState: idle/moving/following/waiting/blocked/arrived/failed. New triggers on events[] (from:[npcId]): npc_arrived (triggerConfig toPoint/radius/roomId/surfaceId — actual NPC position only, NEVER player position), npc_follow_range_enter, npc_follow_range_leave, npc_behavior_complete, npc_blocked, npc_escort_failed, npc_behavior_failed. StoryNode NPC objectives: {type:"npc_arrived",npcId,point?}, {type:"escort_complete",npcId}, {type:"npc_behavior_complete",npcId}, {type:"npc_alive",npcId}, and node failOnNpcFail+onFailActions for failure handling.',
       '',
       'DESIGN INTENT & HEURISTICS (adapt to genre & creative intent—do NOT apply a one-size-fits-all template):',
       intent ? `Active Design Intent: ${JSON.stringify(intent)}` : 'Shape topology, pacing curve, cover density, and branch payoffs to match the genre and emotional goal in the brief.',
@@ -15384,9 +17647,12 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
 
   function buildPatchPrompt(brief, editContext) {
     return [
+      FLOW_AUTHORING_RULE,
       'You are a level designer applying a focused incremental patch to an existing AI_MAP_SPEC v1 map.',
-      'Return ONLY a raw JSON object of shape { "patch": { "meta":{}, "upsertRooms":[], "upsertObjects":[], "upsertEnemies":[], "upsertDoors":[], "upsertWindows":[], "upsertRoutes":[], "upsertStairs":[], "upsertWater":[], "upsertLinks":[], "upsertEvents":[], "removeIds":[] } }.',
+      'Return ONLY a raw JSON object of shape { "patch": { "meta":{}, "upsertRooms":[], "upsertObjects":[], "upsertEnemies":[], "upsertDoors":[], "upsertWindows":[], "upsertRoutes":[], "upsertStairs":[], "upsertWater":[], "upsertLinks":[], "upsertEvents":[], "upsertDialogues":[], "upsertStoryNodes":[], "removeIds":[] } }.',
       'Keep architecture explicit: new/changed rooms carry spaceType + roofCoverage (+ edgeOverrides / windows / roof objects when the structure changes).',
+      'Outdoor flow must stay on free terrain.surfaces (never replace with Room, even roofless/open-edge); explicit interiors must remain real indoor Room (spaceType:"indoor", roofCoverage:"covered", roof geometry, doors). Preserve and update meta.spacePlan.segments spaceId bindings so each segment still points to a real spaceId and seams remain nav-reachable.',
+      'NPC behaviors: patch enemies[] items (upsertEnemies by id) with faction and behavior{mode,routePoints/routeId,toPoint,toRoomId,followDistance,waitDistance,arriveRadius,speed,timeoutSec,lagTimeoutSec,stay}; orchestrate via upsertEvents with npc_* triggers and set/start/pause/resume_npc_behavior actions. Never use action type set_state (use set_object_state with targetId+state from obj.states, or set_door). Only modify the entities/fields requested.',
       'Special gameplay (QTE / barrage / parkour / pursuit / custom mechanic) must carry mechanics tags + playable actions so runtime and ViewerPacing curve stay in sync (curve time axis is seconds, scale 0-10).',
       'Story placements: add/merge storyNodes[] with id, position, kind and playable actions; backend stamps unified emotionTag tags linking each storyNode to its curve emotion node.',
       'Only include entities that must be created, modified, or removed. Never touch unrelated entities. Respect meta.designIntent.',
@@ -15411,16 +17677,20 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     if (hasTargetedIds && G?.buildAiEditContext) {
       const slice = G.buildAiEditContext(mapData, { selectedId: hardIssues.find(i => i.id)?.id || null, validation, hops: 1 });
       return [
-        'Fix ONLY the listed Hard Constraint errors/warnings using a minimal incremental patch.',
-        'Return ONLY a raw JSON object of shape { "patch": { "upsertRooms":[], "upsertDoors":[], "upsertWindows":[], "upsertObjects":[], "upsertEnemies":[], "upsertRoutes":[], "upsertStairs":[], "upsertLinks":[], "upsertEvents":[], "removeIds":[] } }.',
+        FLOW_AUTHORING_RULE,
+      'Fix ONLY the listed Hard Constraint errors/warnings using a minimal incremental patch.',
+      FLOW_AUTHORING_RULE,
+        'Return ONLY a raw JSON object of shape { "patch": { "upsertRooms":[], "upsertDoors":[], "upsertWindows":[], "upsertObjects":[], "upsertEnemies":[], "upsertRoutes":[], "upsertStairs":[], "upsertLinks":[], "upsertEvents":[], "upsertDialogues":[], "upsertStoryNodes":[], "removeIds":[] } }.',
         `Original brief: ${brief}`,
+        `Repair discipline: fix ONLY the failing fields / failing regions listed below (e.g. only the broken actions array of one event, or only the specific indoor Room / spacePlan.spaceId / offending outdoor Room id). Do NOT regenerate the whole map, do NOT rewrite unrelated rooms/terrain/NPCs. Use set_door(targetId,state) or set_object_state(targetId,state in obj.states) or set_npc_behavior(targetId,mode). For outdoor-room-substitution convert only the flagged outdoor region to terrain.surfaces and update meta.spacePlan spaceId; for missing/swallowed indoor segment add only the missing indoor Room+roof+door and bind its spaceId. If preflight.surgicalPatch is provided, apply it via apply_patch mergeMode:"merge".`,
         `Hard constraint issues to fix: ${JSON.stringify(hardIssues)}`,
         'Minimal neighborhood slice:',
         JSON.stringify(slice),
       ].join('\n');
     }
     return [
-      'Fix ONLY the listed Hard Constraint validation errors in this AI_MAP_SPEC v1 JSON map while preserving the Design Intent.',
+      FLOW_AUTHORING_RULE,
+      'Fix ONLY the listed Hard Constraint validation errors in this AI_MAP_SPEC v1 JSON map while preserving the Design Intent. Surgical repair only: change only failing fields/entities; do not regenerate or re-layout unrelated entities. Replace invalid action types with canonical ones (set_door / set_object_state / set_npc_behavior), fix references to real IDs/states, and satisfy bidirectional space semantics (outdoor on terrain.surfaces, explicit indoor in covered indoor Room, meta.spacePlan spaceId bindings and reachable seams).',
       'Return ONLY the repaired raw JSON object (no markdown, no explanation).',
       `Original brief: ${brief}`,
       `Hard constraint issues to fix: ${JSON.stringify(hardIssues)}`,
@@ -16309,6 +18579,16 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       Math.abs((floors.get(d.floorId) ?? 0) - footY) <= 1.8
     );
 
+    // Standable bridge / platform / walkway objects (respecting states + overrides) also count as external walkable landing at seams.
+    const walkableObjEntries = [];
+    for (const obj of data?.objects || []) {
+      if (!obj || (obj.walkable === false && !(Array.isArray(obj.states) && obj.states.some(st => st && st.walkable === true)))) continue;
+      const rt = root.WorkbenchGeometry?.resolveRuntimeObject ? root.WorkbenchGeometry.resolveRuntimeObject(data, obj, { overrides }) : null;
+      if (rt && rt.present && rt.isStandable && Array.isArray(rt.points) && rt.points.length >= 3) {
+        walkableObjEntries.push({ points: rt.points, topY: rt.topY });
+      }
+    }
+
     const hasExternalWalkableAt = (px, pz, edgeY, selfId, { anyDepthBelow = false } = {}) => {
       // 1) Other terrain surfaces (strictly excluding self!)
       const maxDrop = anyDepthBelow ? 50 : cliffDrop;
@@ -16339,6 +18619,13 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       for (const st of stairs) {
         if (!Array.isArray(st.points) || st.points.length < 3) continue;
         if (pointInPoly2D([px, pz], st.points)) return true;
+      }
+      // 4) Standable bridge / platform / drawbridge objects connected to this terrain edge
+      for (const w of walkableObjEntries) {
+        const okY = anyDepthBelow
+          ? (w.topY < edgeY - 0.15)
+          : (w.topY <= edgeY + stepH + 0.08 && w.topY >= edgeY - cliffDrop - 0.08);
+        if (okY && pointInPoly2D([px, pz], w.points)) return true;
       }
       return false;
     };
@@ -16392,7 +18679,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         }
 
         // Sample 3 points along long edges (25%, 50%, 75%) so partially connected edges block the unconnected portions
-        const subCount = len > 4.0 ? Math.min(6, Math.ceil(len / 2.5)) : 1;
+        const subCount = len > 1.2 ? Math.min(64, Math.ceil(len / 1.0)) : 1;
         for (let si = 0; si < subCount; si++) {
           const t0 = si / subCount, t1 = (si + 1) / subCount;
           const tm = (t0 + t1) * 0.5;
@@ -16936,7 +19223,34 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     return false;
   }
 
-  // Return ALL distinct walkable height layers at (x, z) across BOTH rooms and terrain surfaces.
+  function dedupHasNear(layers, y, eps) {
+    for (const l of layers) if (Math.abs(l.y - y) < eps) return true;
+    return false;
+  }
+  const navStairRampCache = new WeakMap();
+  function cachedNavStairRamps(data) {
+    if (!data || !(data.stairs || []).length) return [];
+    const hit = navStairRampCache.get(data);
+    if (hit && hit.stairsRef === data.stairs && hit.roomsRef === data.rooms && hit.floorsRef === data.floors) return hit.ramps;
+    const G = root.WorkbenchGeometry;
+    const floors = data.floors || [];
+    const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
+    const rbf = new Map();
+    for (const r of data.rooms || []) {
+      if (!r.points || r.points.length < 3) continue;
+      if (!rbf.has(r.floorId)) rbf.set(r.floorId, []);
+      rbf.get(r.floorId).push(r);
+    }
+    const ramps = [];
+    for (const st of data.stairs || []) {
+      const rmp = G && G.resolveStairRamp ? G.resolveStairRamp(st, rbf, id => elevMap.get(id) ?? 0) : null;
+      if (rmp) ramps.push(rmp);
+    }
+    navStairRampCache.set(data, { stairsRef: data.stairs, roomsRef: data.rooms, floorsRef: data.floors, ramps });
+    return ramps;
+  }
+
+  // Return ALL distinct walkable height layers at (x, z) across rooms, terrain surfaces, stairs and standable objects.
   function sampleAllWalkableLayersAt(data, x, z, opts = {}) {
     const G = root.WorkbenchGeometry;
     const T = root.WorkbenchTerrain;
@@ -16963,6 +19277,37 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       layers.push({ y, kind: 'room', id: r.id, roomId: r.id, floorId: r.floorId, surfaceId: null, layer: 0, walkable: true });
     }
 
+    // Filter out floor layers that lie inside the solid stair ramp body (insufficient standing headroom beneath slope).
+    const navRampsAll = opts.skipStairs ? [] : cachedNavStairRamps(data);
+    if (navRampsAll.length && layers.length) {
+      const pm = G?.normalizePlayerMetrics ? G.normalizePlayerMetrics(data?.meta?.player) : { height: 1.8 };
+      const clearanceH = Math.max(1.75, (pm.height || 1.8) + 0.05);
+      for (let i = layers.length - 1; i >= 0; i--) {
+        const l = layers[i];
+        if (l.kind === 'stair') continue;
+        for (const ramp of navRampsAll) {
+          if (typeof ramp.localOf !== 'function') continue;
+          const [du, dv] = ramp.localOf(x, z);
+          if (Math.abs(du) > ramp.halfLen + 0.05 || Math.abs(dv) > ramp.halfWid + 0.12) continue;
+          const head = ramp.surfaceY(x, z) - l.y;
+          if (head > 0.3 && head < clearanceH) { layers.splice(i, 1); break; }
+        }
+      }
+    }
+
+    // 2b) Stair ramp surfaces (walkable sloped layers inside stair run — matches player groundHeightAt ramp priority).
+    if (!opts.skipStairs) {
+      for (const ramp of (navRampsAll.length ? navRampsAll : cachedNavStairRamps(data))) {
+        if (typeof ramp.localOf !== 'function') continue;
+        const [du, dv] = ramp.localOf(x, z);
+        if (Math.abs(du) <= ramp.halfLen && Math.abs(dv) <= ramp.halfWid) {
+          const sy = ramp.surfaceY(x, z);
+          if (dedupHasNear(layers, sy, 0.12)) continue;
+          layers.push({ y: sy, kind: 'stair', id: ramp.id, stairId: ramp.id, roomId: null, floorId: null, surfaceId: null, layer: 0, walkable: true });
+        }
+      }
+    }
+
     layers.sort((a, b) => a.y - b.y);
     // Deduplicate overlapping room + terrain at nearly identical height (prefer room when within 0.22m for doorway semantics)
     const dedup = [];
@@ -16975,6 +19320,23 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         dedup.push(l);
       }
     }
+
+    // 3) Standable bridge / platform / walkway object surfaces (so drawbridges & repairable bridges get nav grid nodes on deck!).
+    if (!opts.skipObjects) {
+      const overrides = opts.overrides || {};
+      const G2 = root.WorkbenchGeometry;
+      for (const obj of data?.objects || []) {
+        if (!obj || (obj.walkable === false && !(Array.isArray(obj.states) && obj.states.some(st => st && st.walkable === true)))) continue;
+        if (Array.isArray(opts.liveCrates) || (opts.liveCrates instanceof Map)) { /* live crates resolved via resolveRuntimeObject */ }
+        const rt = G2?.resolveRuntimeObject ? G2.resolveRuntimeObject(data, obj, { overrides, liveCrates: opts.liveCrates }) : null;
+        if (!rt || !rt.present || !rt.isStandable || !Array.isArray(rt.points) || rt.points.length < 3) continue;
+        if (!root.WorkbenchGeometry.pointInPolygon([x, z], rt.points)) continue;
+        // Avoid duplicating a floor/terrain layer at nearly the exact same height unless object top is meaningfully distinct.
+        if (dedup.some(l => Math.abs(l.y - rt.topY) < 0.12)) continue;
+        dedup.push({ y: rt.topY, kind: 'object', id: obj.id, roomId: null, floorId: rt.floorId || null, surfaceId: obj.id, layer: 0, walkable: true });
+      }
+    }
+    dedup.sort((a, b) => a.y - b.y);
     return dedup;
   }
 
@@ -16993,7 +19355,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     let bestBelow = null;
 
     // 1) Terrain & Room layers
-    const layers = sampleAllWalkableLayersAt(data, x, z, { compiled, openingsByFloor: opts.openingsByFloor });
+    const layers = sampleAllWalkableLayersAt(data, x, z, { compiled, openingsByFloor: opts.openingsByFloor, skipObjects: true });
     for (const l of layers) {
       if (l.y <= curFootY + stepUp + 0.08) {
         const d = Math.abs(l.y - curFootY);
@@ -17006,11 +19368,11 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
 
     // 2) Standable static/stateful objects
     const overrides = opts.overrides || {};
-    for (const obj of opts.skipObjects ? [] : data?.objects || []) {
+    for (const obj of opts.skipObjects ? [] : opts.navDecks || data?.objects || []) {
       // Prefilter never-standable cover/props before resolveRuntimeObject (which would
       // otherwise run a terrain ground-snap raycast for every sample point just to be discarded).
       if (obj.walkable === false && !(Array.isArray(obj.states) && obj.states.some(s => s && s.walkable === true))) continue;
-      const rt = G?.resolveRuntimeObject ? G.resolveRuntimeObject(data, obj, { overrides, liveCrates: opts.liveCrates }) : null;
+      const rt = opts.navDecks ? obj : G?.resolveRuntimeObject?.(data, obj, { overrides, liveCrates: opts.liveCrates });
       if (!rt || !rt.present || !rt.isStandable || !rt.points?.length) continue;
       if (rt.topY > curFootY + stepUp + 0.06) continue;
       if (!G.pointInPolygon([x, z], rt.points)) continue;
@@ -17131,7 +19493,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         compiled: opts.compiled,
         stepHeight: stepH,
         cliffDrop: opts.cliffDrop ?? 0.95,
-        playerHeight: playerH, overrides: opts.ignoreClosedDoors ? Object.fromEntries((data.doors || []).map(d => [d.id, 'open'])) : overrides,
+        playerHeight: playerH, overrides: opts.ignoreClosedDoors ? { ...overrides, ...Object.fromEntries((data.doors || []).map(d => [d.id, 'open'])) } : overrides,
       });
       for (const ts of tSegs) segs.push(ts);
     }
@@ -17155,12 +19517,14 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
   }
 
   const navGraphCache = new WeakMap();
+  const emptyNavTerrain = { surfaces: [], splines: [] };
+  let navBuildCount = 0;
 
   function buildSpatialNavGraph(data, opts = {}) {
     const G = root.WorkbenchGeometry;
     const T = root.WorkbenchTerrain;
-    const overrides = opts.overrides || {};
-    const compiled = opts.compiled || (T && data?.terrain?.surfaces?.length ? T.compileTerrain(data) : { surfaces: [], splines: [] });
+    const overrides = Object.create(null);
+    const compiled = opts.compiled || (T && data?.terrain?.surfaces?.length ? T.compileTerrain(data) : emptyNavTerrain);
     const openingsByFloor = G?.collectFloorOpenings ? G.collectFloorOpenings(data) : null;
     const pm = G?.normalizePlayerMetrics ? G.normalizePlayerMetrics(data?.meta?.player) : { radius: 0.35, stepHeight: 0.45, height: 1.8 };
     const stepH = Math.max(pm.stepHeight || 0.35, 0.45);
@@ -17169,7 +19533,6 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     const elevMap = new Map(floors.map(f => [f.id, Number.isFinite(f.elevation) ? f.elevation : 0]));
 
     const cacheKey = JSON.stringify({
-      ov: Object.keys(overrides).sort().map(k => [k, overrides[k]]),
       ic: Boolean(opts.ignoreClosedDoors),
       gs: opts.gridStep || 0,
       agentRadius, stepH, playerHeight: pm.height, floors, rooms: data.rooms, doors: data.doors,
@@ -17178,8 +19541,32 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     let byComp = navGraphCache.get(compiled);
     if (byComp && byComp.has(cacheKey)) return byComp.get(cacheKey);
 
-    const blockerCache = new Map();
-    const blockersAt = y => {
+    // Broad phase covers every possible footprint, including absent decks.
+    const volumes = [], decks = [];
+    function volume(id, points, low, high) {
+      const xs = points.map(p => p[0]), zs = points.map(p => p[1]);
+      volumes.push({id, low, high, x0: Math.min(...xs)-agentRadius, x1: Math.max(...xs)+agentRadius,
+        z0: Math.min(...zs)-agentRadius, z1: Math.max(...zs)+agentRadius});
+    }
+    for (const d of data.doors || []) {
+      overrides[d.id] = 'open';
+      const y = elevMap.get(d.floorId) || 0;
+      if (d.points?.length) volume(d.id,d.points,y,y+(floors.find(f=>f.id===d.floorId)?.height || 3.2));
+    }
+    for (const obj of data.objects || []) {
+      for (const st of obj.states || []) {
+        const rt = G.resolveRuntimeObject(data,obj,{overrides:{[obj.id]:st.id}});
+        if (!rt.present || !rt.points?.length) continue;
+        if (rt.isStandable) { decks.push(rt); overrides[obj.id] = st.id; }
+        if (rt.solid || rt.isStandable || obj.kind === 'ladder') volume(obj.id,rt.points,rt.baseY,rt.topY);
+      }
+    }
+    const deps = (a,b) => volumes.filter(v =>
+      Math.max(a.x,b.x)>=v.x0 && Math.min(a.x,b.x)<=v.x1 && Math.max(a.z,b.z)>=v.z0 && Math.min(a.z,b.z)<=v.z1 &&
+      Math.min(a.y,b.y)<=v.high+1 && Math.max(a.y,b.y)+(pm.height||1.8)+0.4>=v.low).map(v=>v.id);
+    const makeBlockers = overrides => {
+      const blockerCache = new Map();
+      return y => {
       const bucket = Math.round(y / 0.6) * 0.6;
       if (!blockerCache.has(bucket)) {
         blockerCache.set(bucket, collectUnifiedBlockers(data, bucket, {
@@ -17187,31 +19574,126 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         }));
       }
       return blockerCache.get(bucket);
+      };
     };
 
-    const canTraverseDirect = (a, b, rad = agentRadius) => {
+    const navRoomsByFloor = new Map();
+    for (const r of data.rooms || []) {
+      if (!r.points || r.points.length < 3) continue;
+      if (!navRoomsByFloor.has(r.floorId)) navRoomsByFloor.set(r.floorId, []);
+      navRoomsByFloor.get(r.floorId).push(r);
+    }
+    const navRamps = [];
+    for (const st of data.stairs || []) {
+      const rmp = G?.resolveStairRamp ? G.resolveStairRamp(st, navRoomsByFloor, id => elevMap.get(id) ?? 0) : null;
+      if (rmp) navRamps.push(rmp);
+    }
+    const rampClearanceH = Math.max(1.75, (pm.height || 1.8) + 0.05);
+    // A straight segment may enter a stair ramp only via its climb axis / mouths or cleanly underneath it.
+    // Diagonal side crossings hit the sloped ramp body where surface rise exceeds physical step-up height.
+    // Exact segment-vs-ramp-local-rect overlap test: segments may traverse a stair ramp only along its climb
+    // corridor between end mouths, or straight underneath where standing headroom is full.
+    const stairProfileClear = (a, b, dist2) => {
+      if (!navRamps.length) return true;
+      const minSegX = Math.min(a.x, b.x) - 0.6, maxSegX = Math.max(a.x, b.x) + 0.6;
+      const minSegZ = Math.min(a.z, b.z) - 0.6, maxSegZ = Math.max(a.z, b.z) + 0.6;
+      const latCorridor = (HW) => Math.max(0.2, HW - 0.25);
+      for (const rmp of navRamps) {
+        if (!rmp.box || typeof rmp.localOf !== 'function') continue;
+        if (maxSegX < rmp.box.minX - 0.6 || minSegX > rmp.box.maxX + 0.6 || maxSegZ < rmp.box.minZ - 0.6 || minSegZ > rmp.box.maxZ + 0.6) continue;
+        const HL = rmp.halfLen + 0.02, HW = rmp.halfWid + 0.02;
+        const [u1, v1] = rmp.localOf(a.x, a.z);
+        const [u2, v2] = rmp.localOf(b.x, b.z);
+        const du = u2 - u1, dv = v2 - v1;
+        let tIn = 0, tOut = 1;
+        let okClip = true;
+        const clipAxis = (p0, dp, lo, hi) => {
+          if (Math.abs(dp) < 1e-9) { if (p0 < lo || p0 > hi) okClip = false; return; }
+          let ta = (lo - p0) / dp, tb = (hi - p0) / dp;
+          if (ta > tb) { const tmp = ta; ta = tb; tb = tmp; }
+          if (ta > tIn) tIn = ta;
+          if (tb < tOut) tOut = tb;
+          if (tIn > tOut) okClip = false;
+        };
+        clipAxis(u1, du, -HL, HL);
+        clipAxis(v1, dv, -HW, HW);
+        if (!okClip || tOut - tIn < 1e-4) continue;
+        const ptAt = t => ({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, y: a.y + (b.y - a.y) * t });
+        // Mode A: on-ramp traversal along climb corridor entering/exiting via end mouths.
+        let onRampOk = true;
+        const latLim = latCorridor(rmp.halfWid);
+        if (tIn > 1e-4) {
+          const uIn = u1 + du * tIn, vIn = v1 + dv * tIn;
+          if (!(Math.abs(uIn) >= rmp.halfLen - 0.18 && Math.abs(vIn) <= latLim)) onRampOk = false;
+        } else if (Math.abs(v1) > latLim) {
+          onRampOk = false;
+        }
+        if (onRampOk && tOut < 1 - 1e-4) {
+          const uOut = u1 + du * tOut, vOut = v1 + dv * tOut;
+          if (!(Math.abs(uOut) >= rmp.halfLen - 0.18 && Math.abs(vOut) <= latLim)) onRampOk = false;
+        } else if (onRampOk && tOut >= 1 - 1e-4 && Math.abs(v2) > latLim) {
+          onRampOk = false;
+        }
+        if (onRampOk) {
+          for (let k = 0; k <= 6; k++) {
+            const t = tIn + (tOut - tIn) * (k / 6);
+            const p = ptAt(t);
+            if (Math.abs(rmp.surfaceY(p.x, p.z) - p.y) > 0.45) { onRampOk = false; break; }
+          }
+        }
+        if (onRampOk) continue;
+        // Mode B: walking underneath the ramp with full standing headroom along the whole overlap.
+        let underOk = true;
+        for (let k = 0; k <= 8; k++) {
+          const t = tIn + (tOut - tIn) * (k / 8);
+          const p = ptAt(t);
+          if (rmp.surfaceY(p.x, p.z) - p.y < rampClearanceH) { underOk = false; break; }
+        }
+        if (!underOk) return false;
+      }
+      return true;
+    };
+    const traversalFor = overrides => {
+      const blockersAt = makeBlockers(overrides);
+      const navDecks = (data.objects||[]).filter(obj=>obj.walkable!==false || obj.states?.some(s=>s.walkable===true))
+        .map(obj=>G.resolveRuntimeObject(data,obj,{overrides})).filter(rt=>rt?.present && rt.isStandable);
+      const openingsByFloor = G.collectFloorOpenings(data, {overrides});
+      return (a, b, rad = agentRadius) => {
       const dist2 = Math.hypot(b.x - a.x, b.z - a.z);
       if (dist2 < 1e-4) return Math.abs(b.y - a.y) <= stepH + 0.1;
       const dy = Math.abs(b.y - a.y);
       const maxSlopeDy = Math.max(stepH + 0.12, dist2 * 0.92 + 0.16);
       if (dy > maxSlopeDy) return false;
+      if (!stairProfileClear(a, b, dist2)) return false;
       if (segmentBlocked(a.x, a.z, b.x, b.z, blockersAt(a.y), rad)) return false;
       if (Math.abs(b.y - a.y) > 0.35 && segmentBlocked(a.x, a.z, b.x, b.z, blockersAt(b.y), rad)) return false;
-      const steps = Math.max(1, Math.min(256, Math.ceil(dist2 / 1.25)));
-      let prevY = a.y;
-      for (let k = 1; k < steps; k++) {
-        const t = k / steps;
+      const sampleStep = 0.45;
+      const steps = Math.max(2, Math.min(256, Math.ceil(dist2 / sampleStep)));
+      const groundOpts = { compiled, openingsByFloor, overrides, navDecks, stepHeight: Math.max(stepH, 0.6), allowDrop: true, maxDrop: 0.95 };
+      // Both endpoints must stand on real ground matching their y (no floating portal/slope side edges).
+      const ga = sampleUnifiedGround(data, a.x, a.z, a.y, groundOpts);
+      if (!ga || !ga.walkable || Math.abs(ga.y - a.y) > stepH + 0.1) return false;
+      const gb = sampleUnifiedGround(data, b.x, b.z, b.y, groundOpts);
+      if (!gb || !gb.walkable || Math.abs(gb.y - b.y) > stepH + 0.1) return false;
+      let prevY = ga.y;
+      for (let k = 1; k <= steps; k++) {
+        const t = Math.min(1, k / (steps + 1));
         const mx = a.x + (b.x - a.x) * t, mz = a.z + (b.z - a.z) * t;
-        const expectedY = a.y + (b.y - a.y) * t;
-        const hit = sampleUnifiedGround(data, mx, mz, prevY, { compiled, openingsByFloor, overrides, stepHeight: Math.max(stepH, 0.75), allowDrop: true, maxDrop: 1.05 });
+        const expectedY = ga.y + (gb.y - ga.y) * t;
+        const hit = sampleUnifiedGround(data, mx, mz, prevY, groundOpts);
         if (!hit || !hit.walkable) return false;
-        if (Math.abs(hit.y - prevY) > Math.max(stepH + 0.25, (dist2 / steps) * 1.05 + 0.22)) return false;
-        if (Math.abs(hit.y - expectedY) > 1.25) return false;
+        const segLen = dist2 / (steps + 1);
+        if (Math.abs(hit.y - prevY) > Math.max(stepH + 0.15, segLen * 1.1 + 0.12)) return false;
+        if (Math.abs(hit.y - expectedY) > Math.max(0.85, segLen * 1.5)) return false;
         prevY = hit.y;
       }
+      if (Math.abs(prevY - gb.y) > stepH + 0.12) return false;
       return true;
+      };
     };
-
+    const staticClear = traversalFor(overrides);
+    // Keep potentially traversable edges near dynamic geometry. Exact test is query-local.
+    const canTraverseDirect = (a,b,r) => deps(a,b).length > 0 || staticClear(a,b,r);
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const s of compiled.surfaces || []) {
       if (!s.bbox || !s.walkable) continue;
@@ -17236,11 +19718,12 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     const nodes = [null, null];
     const adj = [[], []];
     const addNode = n => { const idx = nodes.length; nodes.push(n); adj.push([]); return idx; };
-    const link = (i, j, costMul = 1) => {
+    const link = (i, j, costMul = 1, radius=agentRadius) => {
       const a = nodes[i], b = nodes[j];
       const w = Math.hypot(a.x - b.x, a.z - b.z, (a.y - b.y) * 1.35) * costMul;
-      adj[i].push({ to: j, w });
-      adj[j].push({ to: i, w });
+      const dynIds = [...new Set(deps(a,b))];
+      adj[i].push({ to: j, w, dynIds, radius });
+      adj[j].push({ to: i, w, dynIds, radius });
     };
 
     const cellNodes = Array.from({ length: rows }, () => Array.from({ length: cols }, () => []));
@@ -17248,7 +19731,11 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       const z = minZ + r * stepZ;
       for (let c = 0; c < cols; c++) {
         const x = minX + c * stepX;
-        const layers = sampleAllWalkableLayersAt(data, x, z, { compiled, openingsByFloor });
+        const layers = sampleAllWalkableLayersAt(data, x, z, { compiled, openingsByFloor, overrides, skipStairs: true });
+        for (const deck of decks) {
+          if (G.pointInPolygon([x,z],deck.points) && !layers.some(l=>Math.abs(l.y-deck.topY)<0.12))
+            layers.push({y:deck.topY,kind:'object',surfaceId:deck.id,floorId:deck.floorId});
+        }
         for (const l of layers) {
           const idx = addNode({ x: Number(x.toFixed(2)), z: Number(z.toFixed(2)), y: l.y, via: l.kind, surfaceId: l.surfaceId, roomId: l.roomId, floorId: l.floorId });
           cellNodes[r][c].push(idx);
@@ -17313,25 +19800,20 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         if (sh && sh.walkable) {
           const sIdx = addNode({ x: sx, z: sz, y: sh.y, via: 'door-side', floorId: sh.floorId, roomId: sh.roomId, surfaceId: sh.surfaceId });
           portalIds.push(sIdx);
-          if (canTraverseDirect(nodes[dMid], nodes[sIdx], agentRadius * 0.65)) link(dMid, sIdx);
+          if (canTraverseDirect(nodes[dMid], nodes[sIdx], agentRadius * 0.65)) link(dMid, sIdx, 1, agentRadius*.65);
           connectPortalToGrid(sIdx);
         }
       }
     }
 
-    const roomsByFloor = new Map();
-    for (const r of data.rooms || []) {
-      if (!roomsByFloor.has(r.floorId)) roomsByFloor.set(r.floorId, []);
-      roomsByFloor.get(r.floorId).push(r);
-    }
-    for (const st of data.stairs || []) {
-      const ramp = G?.resolveStairRamp ? G.resolveStairRamp(st, roomsByFloor, id => elevMap.get(id) ?? 0) : null;
-      if (!ramp) continue;
+    for (const ramp of navRamps) {
       const nLM = addNode({ x: ramp.lowMouth[0], z: ramp.lowMouth[1], y: ramp.lowElev, via: 'stair-entry', floorId: ramp.lowFloorId });
       const nLE = addNode({ x: ramp.lowEdge[0], z: ramp.lowEdge[1], y: ramp.lowElev, via: 'stair', floorId: ramp.lowFloorId });
       const nHE = addNode({ x: ramp.highEdge[0], z: ramp.highEdge[1], y: ramp.upperElev, via: 'stair', floorId: ramp.upperFloorId });
       const nHM = addNode({ x: ramp.highMouth[0], z: ramp.highMouth[1], y: ramp.upperElev, via: 'stair-exit', floorId: ramp.upperFloorId });
-      link(nLM, nLE); link(nLE, nHE, 1.05); link(nHE, nHM);
+      const midPt = ramp.ptLocal ? ramp.ptLocal(0, 0) : [(ramp.lowEdge[0] + ramp.highEdge[0]) * 0.5, (ramp.lowEdge[1] + ramp.highEdge[1]) * 0.5];
+      const nMid = addNode({ x: midPt[0], z: midPt[1], y: (ramp.lowElev + ramp.upperElev) * 0.5, via: 'stair', floorId: ramp.lowFloorId });
+      link(nLM, nLE); link(nLE, nMid, 1.02); link(nMid, nHE, 1.02); link(nHE, nHM);
       connectPortalToGrid(nLM); connectPortalToGrid(nHM);
       portalIds.push(nLM, nHM);
     }
@@ -17393,7 +19875,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
 
     const graph = {
       nodes, adj, cellNodes, portalIds, minX, minZ, cols, rows, stepX, stepZ, cell,
-      agentRadius, compiled, openingsByFloor, overrides, elevMap, canTraverseDirect,
+      agentRadius, compiled, elevMap, traversalFor, graphBuildId: ++navBuildCount,
     };
     if (!byComp) { byComp = new Map(); navGraphCache.set(compiled, byComp); }
     if (byComp.size > 24) byComp.clear();
@@ -17405,7 +19887,10 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
   function findUnifiedMultiLayerNavPath(data, start, goal, opts = {}) {
     if (!data || !start || !goal) return null;
     const graph = opts.graph || buildSpatialNavGraph(data, opts);
-    const { nodes, adj, cellNodes, portalIds, minX, minZ, cols, rows, stepX, stepZ, cell, agentRadius, compiled, openingsByFloor, overrides, elevMap, canTraverseDirect } = graph;
+    const { nodes, adj, cellNodes, portalIds, minX, minZ, cols, rows, stepX, stepZ, cell, agentRadius, compiled, elevMap } = graph;
+    const overrides = opts.overrides || {};
+    const openingsByFloor = root.WorkbenchGeometry.collectFloorOpenings(data, {overrides});
+    const canTraverseDirect = graph.traversalFor(overrides);
 
     const startHintY = Number.isFinite(start.y) ? start.y : (start.floorId ? (elevMap.get(start.floorId) ?? 0) : 0);
     const goalHintY = Number.isFinite(goal.y) ? goal.y : (goal.floorId ? (elevMap.get(goal.floorId) ?? 0) : 0);
@@ -17416,7 +19901,10 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     const startNode = { x: start.x, z: start.z, y: sHit.y, via: 'start', surfaceId: sHit.surfaceId || null, roomId: sHit.roomId || null, floorId: sHit.floorId || null };
     const goalNode = { x: goal.x, z: goal.z, y: gHit.y, via: 'goal', surfaceId: gHit.surfaceId || null, roomId: gHit.roomId || null, floorId: gHit.floorId || null };
 
-    if (canTraverseDirect(startNode, goalNode, agentRadius)) {
+    // The controlled player can stand flush against a collider. Drop only the
+    // extra planner margin at the starting point, keeping the full body radius.
+    const startRadius = opts.fromPlayer ? Math.min(agentRadius, root.WorkbenchGeometry.normalizePlayerMetrics(data.meta?.player).radius) : agentRadius;
+    if (canTraverseDirect(startNode, goalNode, startRadius)) {
       return [startNode, goalNode];
     }
 
@@ -17434,7 +19922,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
             if (seenIdx.has(j)) continue;
             const nb = nodes[j];
             const dist = Math.hypot(nb.x - ep.x, nb.z - ep.z);
-            if (dist <= Math.max(stepX, stepZ) * 2.5 && canTraverseDirect(ep, nb, agentRadius)) {
+            if (dist <= Math.max(stepX, stepZ) * 2.5 && canTraverseDirect(ep, nb, ep===startNode ? startRadius : agentRadius)) {
               seenIdx.add(j);
               out.push({ to: j, w: Math.hypot(nb.x - ep.x, nb.z - ep.z, (nb.y - ep.y) * 1.35) });
             }
@@ -17445,7 +19933,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         if (seenIdx.has(pid)) continue;
         const nb = nodes[pid];
         const dist = Math.hypot(nb.x - ep.x, nb.z - ep.z);
-        if (dist <= cell * 3.0 && canTraverseDirect(ep, nb, agentRadius)) {
+        if (dist <= cell * 3.0 && canTraverseDirect(ep, nb, ep===startNode ? startRadius : agentRadius)) {
           seenIdx.add(pid);
           out.push({ to: pid, w: Math.hypot(nb.x - ep.x, nb.z - ep.z, (nb.y - ep.y) * 1.35) });
         }
@@ -17487,6 +19975,16 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       for (let ei = 0; ei < edges.length; ei++) {
         const e = edges[ei];
         if (closed[e.to]) continue;
+        if (e.dynIds?.length) {
+          // Store only the two most recent exact checks per directed edge.
+          const signature=JSON.stringify(e.dynIds.map(id=>overrides[id]));
+          if (!e.checks) e.checks=new Map();
+          if (!e.checks.has(signature)) {
+            if (e.checks.size>=2) e.checks.delete(e.checks.keys().next().value);
+            e.checks.set(signature,canTraverseDirect(nodes[u],nodes[e.to],e.radius));
+          }
+          if (!e.checks.get(signature)) continue;
+        }
         const cand = gScore[u] + e.w;
         if (cand < gScore[e.to]) {
           prev[e.to] = u;
@@ -17519,7 +20017,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       let furthest = i + 1;
       for (let j = Math.min(rawPath.length - 1, i + 8); j > i + 1; j--) {
         if (rawPath[j].via === 'stair' || rawPath[j].via === 'door') continue;
-        if (canTraverseDirect(rawPath[i], rawPath[j], agentRadius * 1.05)) {
+        if (canTraverseDirect(rawPath[i], rawPath[j], i===0 && opts.fromPlayer ? startRadius : agentRadius * 1.05)) {
           furthest = j;
           break;
         }
@@ -17648,13 +20146,16 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
       // Explore reachable trigger rules that mutate doors/objects (supports BOTH links[].to and events[].actions!)
       for (const r of rules) {
         const toTargets = Array.isArray(r.to) ? r.to.filter(t => t && t.id && t.state) : [];
-        const actions = (r.actions || []).filter(a => a && (a.type === 'set_state' || a.type === 'toggle_state' || a.type === 'unlock_node') && (a.targetId || a.target));
+        const actions = (r.actions || []).filter(a => a && ((a.type === 'set_state' || a.type === 'toggle_state' || a.type === 'set_object_state' || a.type === 'set_door') && (a.targetId || a.target)));
         if (!toTargets.length && !actions.length) continue;
         // Check if rule's trigger sources are reachable in current state (allowing interaction reach around solid switches/enemies!)
         const srcs = Array.isArray(r.from) ? r.from : [];
         if (!srcs.length) continue;
         let canTrigger = false;
-        if (r.triggerType === 'kill_all') {
+        if (String(r.triggerType || '').startsWith('npc_')) {
+          // NPC-driven triggers originate from NPC runtime state rather than static player position.
+          canTrigger = true;
+        } else if (r.triggerType === 'kill_all') {
           canTrigger = srcs.every(sid => Boolean(canReachPointOrNear(entityPoint(sid), cur.overrides, 1.35)));
         } else {
           canTrigger = srcs.some(sid => Boolean(canReachPointOrNear(entityPoint(sid), cur.overrides, 1.35)));
@@ -17670,11 +20171,14 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         }
         for (const a of actions) {
           const tgt = a.targetId || a.target;
-          if (a.type === 'set_state' && a.state && nextOv[tgt] !== a.state) {
+          if ((a.type === 'set_state' || a.type === 'set_object_state' || a.type === 'set_door') && a.state && a.state !== 'toggle' && nextOv[tgt] !== a.state) {
             nextOv[tgt] = a.state;
             changed = true;
-          } else if (a.type === 'toggle_state') {
-            nextOv[tgt] = nextOv[tgt] === 'open' ? 'closed' : 'open';
+          } else if (a.type === 'set_door' && !a.state && nextOv[tgt] !== 'open') {
+            nextOv[tgt] = 'open'; changed = true;
+          } else if (a.type === 'toggle_state' || ((a.type === 'set_object_state' || a.type === 'set_door') && (a.state === 'toggle' || a.toggle === true))) {
+            if (nextOv[tgt] === 'open' || nextOv[tgt] === 'closed') nextOv[tgt] = nextOv[tgt] === 'open' ? 'closed' : 'open';
+            else nextOv[tgt] = nextOv[tgt] === true ? false : true;
             changed = true;
           }
         }
@@ -17843,6 +20347,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     segCross2D,
     segToSegDist2D,
     segmentBlocked,
+    buildSpatialNavGraph,
     sampleAllWalkableLayersAt,
     sampleUnifiedGround,
     collectUnifiedBlockers,
@@ -18069,6 +20574,16 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
           if (n.review?.status !== undefined && !REVIEW_STATUSES.includes(n.review.status)) {
             errors.push({ code: 'story-node-review-invalid', id: nid, msg: `任务节点 ${nid}: review.status 非法` });
           }
+          if (n.objectives !== undefined && !Array.isArray(n.objectives)) {
+            errors.push({ code: 'story-objective-invalid', id: nid, msg: `任务节点 ${nid}: objectives 必须是数组` });
+          } else {
+            const allowedObjTypes = root.WorkbenchGeometry?.STORY_OBJECTIVE_TYPES || ['enter_zone', 'kill_enemies', 'activate_trigger', 'interact', 'complete_cutscene', 'npc_arrived', 'npc_behavior_complete', 'npc_alive', 'escort_complete'];
+            for (const o of n.objectives || []) {
+              if (!o || typeof o !== 'object' || !allowedObjTypes.includes(o.type)) {
+                errors.push({ code: 'story-objective-type-invalid', id: nid, msg: `任务节点 ${nid}: 未知或不支持的 objective.type="${o?.type}"（支持 ${allowedObjTypes.join(' / ')}）` });
+              }
+            }
+          }
         }
         for (const n of data.storyNodes) {
           for (const pre of n?.prereqs || []) {
@@ -18276,5 +20791,1340 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
   };
   if (typeof module === 'object' && module.exports) module.exports = nextGenApi;
   else root.WorkbenchNextGen = nextGenApi;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* === art-vfx-orchestration.js === */
+/* Level Workbench — Procedural Art & VFX Active Orchestration Director (v2.1.3 worker pack).
+   Pure declarative planner/composer + completeness analyzer for art[], vfx[], cutscenes[] and event bindings.
+   Appended to lib/core.js in integration; depends on root.Workbench* lazily at call time only. */
+(root => {
+  'use strict';
+
+  const CATEGORIES = {
+    space_atmosphere: { label: '空间氛围', short: '氛围' },
+    gameplay_feedback: { label: '玩法反馈', short: '反馈' },
+    story_performance: { label: '剧情表现', short: '剧情' },
+    visual_guidance: { label: '视觉引导', short: '引导' },
+  };
+  const CATEGORY_KEYS = Object.keys(CATEGORIES);
+
+  const QUIET_RE = /(无战斗|无敌人|纯探索|安静|宁静|喘息|漫步|散步|观景|观光|休整|自由探索|放松|疗愈|peaceful|quiet|no\s*combat|pure\s*exploration|exploration[-\s]only|breather|scenic)/i;
+  const GAMEPLAY_IMPORTANT_RE = /(机关|开关|拉杆|启动|解锁|封印|开门|闸门|首领|boss|陷阱|伏击|战斗|击败|唤醒|激活|祭坛启动|施法|关键道具|宝物|宝箱|阶段转换|切换状态|unlock|activate|mechanism|switch|lever|boss|ambush|trap)/i;
+  const STORY_RE = /(封印|解除|解封|施法|法术|魔法|咏唱|关键道具|圣物|神器|圣剑|剧情|对话|回忆|献祭|召唤|降临|现身|苏醒|环境变化|崩塌|坠落|净化|黑化|逃脱|结界|story|ritual|spell|seal|relic|cinematic)/i;
+  const GUIDANCE_RE = /(入口|出口|目的地|远景地标|地标|路标|方向引导|视觉引导|引导光|光柱|信标|灯塔|航线|指向|撤离点|传送门位置|landmark|beacon|guidance|guide\s*light)/i;
+  const ATMOS_RE = /(雾|薄雾|迷雾|浓雾|飘落|飞雪|落雪|雪|雨|落叶|余烬|火星|萤火|孢子|孢尘|尘埃|光束|光柱|发光|荧光|氛围|遗迹|森林|密林|洞窟|洞穴|深海|荒原|fog|mist|embers|spores|dust|atmosphere|ruins)/i;
+  const DAMAGE_HINT_RE = /(陷阱|伤害区|落石|火柱|毒圈|地刺|陨石|法术轰炸|攻击预警|预警圈|aoe)/i;
+
+  const AV_ONLY_ACTIONS = new Set(['set_vfx', 'set_art_visible', 'play_cutscene', 'show_message', 'set_camera_mode']);
+  const GAMEPLAY_EFFECT_ACTIONS = new Set([
+    'set_door', 'set_object_state', 'move_npc', 'alert_npc', 'spawn_npc', 'teleport_player',
+    'complete_node', 'unlock_node', 'spawn_wave', 'damage_area', 'set_npc_behavior',
+    'start_npc_behavior', 'pause_npc_behavior', 'resume_npc_behavior', 'damage_npc',
+  ]);
+
+  const VFX_KIND_LABELS = {
+    magic_circle: '旋转符文法阵 (magic_circle)',
+    ring_wave: '扩散冲击环波 (ring_wave)',
+    beam_trail: '高空光束/光柱 (beam_trail)',
+    fog_patch: '地面薄雾团 (fog_patch)',
+    particles: '漂浮粒子 (particles)',
+    embers: '余烬/萤火微粒 (embers)',
+    aura: '持续能量光环 (aura)',
+    telegraph: '预警区域特效 (telegraph)',
+    slash_arc: '刀光弧线 (slash_arc)',
+  };
+  const ART_KIND_LABELS = {
+    altar: '祭坛/石台 (altar)',
+    crystal: '发光晶簇 (crystal)',
+    ruin: '遗迹石柱 (ruin)',
+    arch: '石门拱架 (arch)',
+    statue: '雕像 (statue)',
+    brazier: '火盆 (brazier)',
+    tree: '树木 (tree)',
+    foliage: '植被 (foliage)',
+    prop: '道具摆件 (prop)',
+    rock: '岩石 (rock)',
+    custom_composite: '组合构件 (custom_composite)',
+  };
+
+  function deepClone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+  function num(v, fallback = 0) { const n = Number(v); return Number.isFinite(n) ? n : fallback; }
+  function round2(v) { return Math.round(num(v, 0) * 100) / 100; }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function asArr(v) { return Array.isArray(v) ? v : []; }
+
+  function hashStr(str) {
+    let h = 2166136261 >>> 0;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h.toString(36);
+  }
+
+  function cleanIdPart(s, maxLen = 32) {
+    let out = String(s || 'x').replace(/[^A-Za-z0-9_]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
+    if (!out) out = 'x';
+    if (!/^[A-Za-z0-9]/.test(out)) out = 's_' + out;
+    return out.slice(0, maxLen);
+  }
+
+  function uniqueId(base, usedSet) {
+    let id = base;
+    let k = 2;
+    while (usedSet.has(id)) { id = `${base}_${k++}`; }
+    usedSet.add(id);
+    return id;
+  }
+
+  function getLimits() {
+    const L = root.WorkbenchNextGen?.ART_BUDGET_LIMITS || {};
+    return {
+      maxArtItems: num(L.maxArtItems, 180),
+      maxComponentsPerArt: num(L.maxComponentsPerArt, 32),
+      maxScatterInstances: num(L.maxScatterInstances, 400),
+      maxTotalScatterInstances: num(L.maxTotalScatterInstances, 1600),
+      maxVfxItems: num(L.maxVfxItems, 80),
+      maxParticlesPerVfx: num(L.maxParticlesPerVfx, 300),
+      maxTotalParticles: num(L.maxTotalParticles, 2400),
+    };
+  }
+
+  function pointInPolyLocal(pt, poly) {
+    if (root.WorkbenchGeometry?.pointInPolygon) {
+      try { return root.WorkbenchGeometry.pointInPolygon(pt, poly); } catch (_) {}
+    }
+    if (!Array.isArray(poly) || poly.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = num(poly[i]?.[0]), zi = num(poly[i]?.[1]);
+      const xj = num(poly[j]?.[0]), zj = num(poly[j]?.[1]);
+      if (((zi > pt[1]) !== (zj > pt[1])) && (pt[0] < ((xj - xi) * (pt[1] - zi)) / ((zj - zi) || 1e-9) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+
+  function polygonCenter(pts) {
+    const list = asArr(pts).filter(p => Array.isArray(p) && p.length >= 2);
+    if (!list.length) return [0, 0];
+    return [list.reduce((s, p) => s + num(p[0]), 0) / list.length, list.reduce((s, p) => s + num(p[1]), 0) / list.length];
+  }
+
+  function groundYAt(map, x, z, hintY = 0, compiled = null) {
+    const T = root.WorkbenchTerrain;
+    if (T?.sampleSurfaceAt && asArr(map?.terrain?.surfaces).length) {
+      try {
+        const opts = { allowDrop: true, stepHeight: 1.0 };
+        if (compiled) opts.compiled = compiled;
+        const hit = T.sampleSurfaceAt(map, x, z, num(hintY, 0), opts);
+        if (hit && Number.isFinite(hit.y) && hit.walkable !== false) return round2(hit.y);
+      } catch (_) {}
+    }
+    const room = asArr(map?.rooms).find(r => Array.isArray(r.points) && pointInPolyLocal([x, z], r.points));
+    if (room) {
+      const floor = asArr(map?.floors).find(f => f.id === room.floorId);
+      if (Number.isFinite(num(floor?.elevation, NaN))) return round2(num(floor.elevation));
+    }
+    return round2(num(hintY, 0));
+  }
+
+  function buildMaps(map) {
+    const byId = new Map();
+    const selectable = new Set();
+    const groups = [
+      ['rooms', 'room', true], ['objects', 'object', true], ['enemies', 'enemy', true],
+      ['doors', 'door', true], ['windows', 'window', true], ['routes', 'route', true],
+      ['stairs', 'stairs', true], ['water', 'water', true], ['links', 'link', true],
+      ['events', 'event', true],
+    ];
+    for (const [key, type, sel] of groups) {
+      for (const e of asArr(map?.[key])) {
+        if (!e?.id) continue;
+        if (!byId.has(e.id)) byId.set(e.id, { ent: e, type });
+        if (sel) selectable.add(e.id);
+      }
+    }
+    for (const s of asArr(map?.terrain?.surfaces)) {
+      if (s?.id && !byId.has(s.id)) byId.set(s.id, { ent: s, type: 'terrain' });
+      if (s?.id) selectable.add(s.id);
+    }
+    const nodes = asArr(map?.storyNodes);
+    const cutscenes = asArr(map?.cutscenes);
+    for (const n of nodes) if (n?.id && !byId.has(n.id)) byId.set(n.id, { ent: n, type: 'storyNode' });
+    for (const c of cutscenes) if (c?.id && !byId.has(c.id)) byId.set(c.id, { ent: c, type: 'cutscene' });
+    return { byId, selectable, nodes, cutscenes };
+  }
+
+  function entityPlanPos(map, ent, compiled = null) {
+    if (!ent) return null;
+    let x, z, y;
+    if (Array.isArray(ent.center) && ent.center.length >= 2) { [x, z] = ent.center; y = ent.center[2]; }
+    else if (Array.isArray(ent.position) && ent.position.length >= 2) { [x, z] = ent.position; y = ent.position[2]; }
+    else if (Array.isArray(ent.points) && ent.points.length) {
+      if (ent._kindDoor || (ent.points.length === 2 && ent.initial)) {
+        x = (num(ent.points[0][0]) + num(ent.points[1][0])) / 2;
+        z = (num(ent.points[0][1]) + num(ent.points[1][1])) / 2;
+      } else [x, z] = polygonCenter(ent.points);
+      y = ent.baseHeight ?? ent.elevation;
+    } else return null;
+    if (!Number.isFinite(Number(x)) || !Number.isFinite(Number(z))) return null;
+    const gy = y !== undefined && Number.isFinite(Number(y)) ? num(y) : groundYAt(map, num(x), num(z), 0, compiled);
+    return [round2(x), round2(z), round2(gy)];
+  }
+
+  function getArtCountEstimate(v) {
+    const kind = v?.kind || 'particles';
+    const defaultCount = kind === 'fog_patch' ? 40 : (['particles', 'embers', 'aura'].includes(kind) ? 48 : (kind === 'magic_circle' ? 48 : 0));
+    return Math.max(0, Math.min(300, Math.round(num(v?.count, defaultCount))));
+  }
+
+  function hasGameplayActions(actions) {
+    return asArr(actions).some(a => a && GAMEPLAY_EFFECT_ACTIONS.has(a.type));
+  }
+
+  function hasVisualTriggerAction(actions) {
+    return asArr(actions).some(a => a && (
+      a.type === 'play_cutscene' || a.type === 'damage_area' ||
+      (a.type === 'set_vfx' && a.active !== false) ||
+      (a.type === 'set_art_visible' && a.visible !== false)
+    ));
+  }
+
+  // Collect every declared action list in the map with human-readable provenance.
+  function collectActionContexts(map, maps, compiled) {
+    const contexts = [];
+    const nodeById = new Map(maps.nodes.map(n => [n.id, n]));
+    const csById = new Map(maps.cutscenes.map(c => [c.id, c]));
+
+    const addCtx = (ctx) => {
+      ctx.actions = asArr(ctx.actions).filter(a => a && typeof a.type === 'string');
+      if (!ctx.actions.length && !ctx.cutsceneId) return;
+      contexts.push(ctx);
+    };
+
+    for (const [coll, origin] of [['events', 'event'], ['links', 'link']]) {
+      asArr(map[coll]).forEach((r, idx) => {
+        if (!r || typeof r !== 'object') return;
+        const srcIds = asArr(r.from);
+        const firstPos = srcIds.map(id => entityPlanPos(map, maps.byId.get(id)?.ent, compiled)).find(Boolean) || null;
+        const triggerType = r.triggerType || (root.WorkbenchGeometry?.inferTriggerType ? root.WorkbenchGeometry.inferTriggerType(r, map) : 'interact');
+        addCtx({
+          origin, rule: r, ruleId: r.id || `${coll}[${idx}]`, triggerType,
+          sourceIds: srcIds, actions: r.actions, targetsTo: asArr(r.to), pos: firstPos,
+        });
+      });
+    }
+
+    for (const n of maps.nodes) {
+      if (!n) continue;
+      const pos = entityPlanPos(map, n, compiled) || [0, 0, 0];
+      if (asArr(n.onEnterActions).length) {
+        addCtx({
+          origin: 'node_enter', ruleId: null, nodeId: n.id, triggerType: 'story_node_enter',
+          sourceIds: [n.id], actions: n.onEnterActions, pos, nodeTitle: n.title || n.id,
+        });
+      }
+      if (asArr(n.onCompleteActions).length) {
+        addCtx({
+          origin: 'node_complete', ruleId: null, nodeId: n.id, triggerType: 'story_node_complete',
+          sourceIds: [n.id], actions: n.onCompleteActions, pos, nodeTitle: n.title || n.id,
+        });
+      }
+      // Explicit node-triggered rules (node_enter / node_complete from this node) are also local.
+      for (const r of asArr(map.events)) {
+        if (!r || !['node_enter', 'node_complete'].includes(r.triggerType) || !asArr(r.from).includes(n.id)) continue;
+        const already = contexts.some(c => c.rule === r);
+        if (!already) addCtx({
+          origin: r.triggerType === 'node_enter' ? 'node_enter_rule' : 'node_complete_rule',
+          rule: r, ruleId: r.id, nodeId: n.id, triggerType: r.triggerType,
+          sourceIds: asArr(r.from), actions: r.actions, pos,
+        });
+      }
+    }
+
+    // NPC behavior waypoints / stay actions and cutscene ids.
+    for (const en of asArr(map.enemies)) {
+      if (!en || !en.behavior || typeof en.behavior !== 'object') continue;
+      const seen = new Set();
+      const walk = (obj, depth) => {
+        if (!obj || typeof obj !== 'object' || depth > 5 || seen.has(obj)) return;
+        seen.add(obj);
+        const stay = obj.stay && typeof obj.stay === 'object' ? obj.stay : (obj.onArriveActions || obj.cutsceneId ? obj : null);
+        if (stay) {
+          const acts = [...asArr(stay.onArriveActions), ...asArr(stay.actions)];
+          const stayPos = Array.isArray(stay.point || stay.toPoint) ? (stay.point || stay.toPoint) : (Array.isArray(en.center) ? [en.center[0], en.center[1], num(en.elevation)] : [0, 0, 0]);
+          if (acts.length || stay.cutsceneId) {
+            addCtx({
+              origin: 'npc_stay', ruleId: null, npcId: en.id, triggerType: 'npc_arrived',
+              sourceIds: [en.id], actions: acts, cutsceneId: stay.cutsceneId || null,
+              pos: [num(stayPos[0]), num(stayPos[1]), num(stayPos[2])], npcName: en.name || en.id,
+            });
+          }
+        }
+        if (Array.isArray(obj)) { obj.forEach(v => walk(v, depth + 1)); return; }
+        for (const [k, v] of Object.entries(obj)) {
+          if (v && typeof v === 'object' && k !== 'stay') walk(v, depth + 1);
+        }
+      };
+      walk(en.behavior, 0);
+    }
+
+    void nodeById;
+    return { contexts, csById };
+  }
+
+  // Follow play_cutscene references into cutscene tracks and signal actions.
+  function expandBindingsFromActions(actions, csById, extraCutsceneIds = []) {
+    const vfx = new Map(); // id -> { on, off, viaTrack, viaSignal, viaEvent }
+    const art = new Map(); // id -> { on, off }
+    const cutsceneIds = [];
+    const cutsceneDurations = [];
+    let damageTelegraph = null;
+    const visitedCs = new Set();
+
+    const bumpVfx = (id, patch) => {
+      if (!id) return;
+      const cur = vfx.get(id) || { on: false, off: false, viaTrack: false, viaSignal: false, viaEvent: false };
+      Object.assign(cur, { on: cur.on || !!patch.on, off: cur.off || !!patch.off });
+      if (patch.viaTrack) cur.viaTrack = true;
+      if (patch.viaSignal) cur.viaSignal = true;
+      if (patch.viaEvent) cur.viaEvent = true;
+      vfx.set(id, cur);
+    };
+    const bumpArt = (id, patch) => {
+      if (!id) return;
+      const cur = art.get(id) || { on: false, off: false };
+      cur.on = cur.on || !!patch.on;
+      cur.off = cur.off || !!patch.off;
+      art.set(id, cur);
+    };
+    const pushCs = (cid, dur) => {
+      if (cid && !cutsceneIds.includes(cid)) cutsceneIds.push(cid);
+      if (dur > 0) cutsceneDurations.push(dur);
+    };
+
+    const visitCutscene = (cid) => {
+      if (!cid || visitedCs.has(cid)) return;
+      visitedCs.add(cid);
+      const cs = csById.get(cid);
+      if (!cs) return;
+      pushCs(cid, num(cs.duration, 0));
+      for (const tr of asArr(cs.tracks)) {
+        if (!tr) continue;
+        if (tr.type === 'vfx' && tr.targetId) {
+          const startT = num(tr.t, 0);
+          const endT = Number.isFinite(Number(tr.endT)) ? num(tr.endT) : num(cs.duration, 1);
+          bumpVfx(tr.targetId, { on: true, off: endT < num(cs.duration, 1) || Number.isFinite(Number(tr.endT)), viaTrack: true });
+        } else if (tr.type === 'signal') {
+          visitActions(asArr(tr.actions), true);
+        } else if (tr.type === 'entity_transform' && tr.targetId && tr.targetId !== 'player') {
+          bumpArt(tr.targetId, { on: true });
+        }
+      }
+    };
+
+    const visitActions = (acts, inSignal = false) => {
+      for (const a of asArr(acts)) {
+        if (!a || typeof a !== 'object') continue;
+        if (a.type === 'set_vfx') bumpVfx(a.targetId, { on: a.active !== false, off: a.active === false, viaSignal: inSignal, viaEvent: !inSignal });
+        else if (a.type === 'set_art_visible') bumpArt(a.targetId, { on: a.visible !== false, off: a.visible === false });
+        else if (a.type === 'play_cutscene') {
+          const cid = a.cutsceneId || a.targetId;
+          visitCutscene(cid);
+          if (cid && !csById.get(cid)) pushCs(cid, 0);
+        } else if (a.type === 'damage_area') {
+          const dur = Math.max(0.1, num(a.telegraphSec, 0.9));
+          damageTelegraph = { durationSec: dur, radius: num(a.radius, 3), position: asArr(a.at) };
+        }
+      }
+    };
+
+    visitActions(actions, false);
+    for (const cid of extraCutsceneIds) {
+      // Explicitly supplied cutscene ids are only followed when caller verified they are triggered.
+      visitCutscene(cid);
+    }
+    return { vfx, art, cutsceneIds, cutsceneDurations, damageTelegraph };
+  }
+
+  function describeTrigger(ctx, map, maps) {
+    const t = ctx.triggerType || 'interact';
+    const names = asArr(ctx.sourceIds).map(id => maps.byId.get(id)?.ent?.name || id);
+    const srcLabel = names.length ? `「${names.slice(0, 3).join('、')}」` : '指定触发源';
+    let description = '触发条件待确认';
+    switch (t) {
+      case 'interact': description = `玩家靠近${srcLabel}按 F 交互时`; break;
+      case 'enter_zone': description = `玩家进入${srcLabel}所在区域时`; break;
+      case 'pressure_plate': {
+        const cfg = ctx.rule?.triggerConfig || {};
+        description = `玩家或重物踩下${srcLabel}压板时${cfg.releaseReset || cfg.plateMode === 'hold' ? '（松开后复位）' : ''}`; break;
+      }
+      case 'node_enter': description = `进入任务节点${srcLabel}范围时（node_enter 规则）`; break;
+      case 'node_complete': description = `完成${srcLabel}任务节点时（node_complete 规则）`; break;
+      case 'story_node_enter': description = `进入剧情节点「${ctx.nodeTitle || ctx.sourceIds[0]}」范围触发 onEnterActions 时`; break;
+      case 'story_node_complete': description = `剧情节点「${ctx.nodeTitle || ctx.sourceIds[0]}」达成目标触发 onCompleteActions 时`; break;
+      case 'cutscene_end': description = `过场演出${srcLabel}播放结束或被跳过时`; break;
+      case 'kill': description = `击败目标敌人${srcLabel}时`; break;
+      case 'kill_all': description = `击败${srcLabel}全部指定敌人时`; break;
+      case 'clear_room': description = `清空${srcLabel}区域内敌人时`; break;
+      case 'boss_phase': {
+        const pct = ctx.rule?.triggerConfig?.hpPercent ?? ctx.rule?.triggerConfig?.threshold ?? 60;
+        description = `首领${srcLabel}生命低于 ${pct}% 发生阶段转换时`; break;
+      }
+      case 'capture_point': description = `玩家在${srcLabel}区域持续占领读条完成时`; break;
+      case 'npc_arrived': description = `NPC「${ctx.npcName || ctx.sourceIds[0]}」到达路径点并进入停留时`; break;
+      case 'cutscene': description = `演出「${ctx.rule?.name || ctx.ruleId}」信号轨道触发时`; break;
+      default: description = `满足触发器「${ctx.rule?.name || ctx.ruleId || t}」（${t}）时`;
+    }
+    const primAct = asArr(ctx.actions).find(a => GAMEPLAY_EFFECT_ACTIONS.has(a.type)) ||
+      asArr(ctx.actions).find(a => !AV_ONLY_ACTIONS.has(a.type) && a.type !== 'show_message') ||
+      asArr(ctx.actions)[0];
+    return {
+      description,
+      triggerType: t,
+      ruleId: ctx.ruleId || null,
+      sourceIds: [...asArr(ctx.sourceIds)],
+      actionType: primAct?.type || (ctx.cutsceneId ? 'play_cutscene' : (asArr(ctx.actions)[0]?.type || 'none')),
+      ...(ctx.triggerConfig ? {} : {}),
+    };
+  }
+
+  function classifyNodeRequirement(map, node, opts, briefText) {
+    const text = `${node.title || ''} ${node.description || ''} ${(node.tags || []).join(' ')} ${node.kind || ''}`;
+    const objs = asArr(node.objectives);
+    const enterActs = asArr(node.onEnterActions);
+    const completeActs = asArr(node.onCompleteActions);
+    const hasKill = objs.some(o => o?.type === 'kill_enemies' && asArr(o.targetIds).length) || node.kind === 'combat' || node.kind === 'boss';
+    const qm = text.match(QUIET_RE) || (briefText ? String(briefText).match(QUIET_RE) : null);
+    const quietNodeTextMatch = text.match(QUIET_RE);
+
+    const importantAction = hasGameplayActions(enterActs) || hasGameplayActions(completeActs);
+    const importantObj = objs.some(o => ['kill_enemies', 'activate_trigger', 'interact', 'complete_cutscene'].includes(o?.type));
+    const importantKind = ['boss', 'combat', 'interact', 'cutscene', 'finale'].includes(node.kind);
+    const keywordImportant = GAMEPLAY_IMPORTANT_RE.test(text) || STORY_RE.test(text) || node.cutsceneId;
+    const guidanceRequested = Boolean(opts.requireGuidance || GUIDANCE_RE.test(briefText || '') || GUIDANCE_RE.test(text));
+
+    // Locate enemies near node to tell pure exploration from combat encounters.
+    let nearHostile = false;
+    const pos = Array.isArray(node.position) ? node.position : null;
+    if (pos && hasKill === false) {
+      for (const e of asArr(map.enemies)) {
+        if (!Array.isArray(e.center) || (e.faction && e.faction !== 'hostile')) continue;
+        const d = Math.hypot(num(e.center[0]) - num(pos[0]), num(e.center[1]) - num(pos[1]));
+        if (d <= Math.max(6, num(node.triggerRadius, 4.5) + 4) && (e.faction !== 'friendly' && e.faction !== 'neutral')) {
+          // Only count as encounter if node explicitly references enemy or kind combat-like
+          if (objs.some(o => asArr(o?.targetIds).includes(e.id)) || node.kind === 'combat') { nearHostile = true; break; }
+        }
+      }
+    }
+
+    let quiet = false;
+    let quietReason = '';
+    const matchedQuiet = quietNodeTextMatch ? [quietNodeTextMatch[0]] : [];
+    if (quietNodeTextMatch && node.kind !== 'boss' && !hasKill) {
+      quiet = true;
+      quietReason = `节点文案明确标注「${quietNodeTextMatch[0]}」等低压力/纯探索意图，豁免强制事件特效；保留可读性但不堆粒子。`;
+    } else if (!importantKind && !importantObj && !importantAction && !keywordImportant && !guidanceRequested && !nearHostile &&
+               (node.kind === 'explore' || node.kind === 'intro' || node.kind === 'branch' || node.kind === undefined)) {
+      quiet = true;
+      quietReason = `纯探索/过渡段落（kind=${node.kind || 'explore'}，无战斗、机关或解锁目标），氛围由空间地形与自然光线承担，不强制堆叠特效。`;
+    }
+
+    let category = 'gameplay_feedback';
+    if (quiet) category = GUIDANCE_RE.test(text) ? 'visual_guidance' : 'space_atmosphere';
+    else if (node.kind === 'intro' || ((node.kind === 'explore' || node.kind === 'branch') && guidanceRequested && !GAMEPLAY_IMPORTANT_RE.test(text))) {
+      category = 'visual_guidance';
+      if (STORY_RE.test(text) && node.kind !== 'explore') category = 'story_performance';
+    } else if (STORY_RE.test(text) || node.kind === 'cutscene' || node.kind === 'dialogue' || node.cutsceneId || enterActs.some(a => a.type === 'play_cutscene')) {
+      category = 'story_performance';
+    } else if (ATMOS_RE.test(text) && node.kind === 'explore') {
+      category = 'space_atmosphere';
+    }
+    return { quiet, quietReason, matchedQuiet, category, guidanceRequested, hasKill, nearHostile };
+  }
+
+  function visualIntentFor(category, rowTitle, text = '') {
+    switch (category) {
+      case 'gameplay_feedback':
+        if (DAMAGE_HINT_RE.test(text)) return `清晰预告「${rowTitle}」的危险范围与生效时机，让玩家来得及闪避；预警色与图标优先于环境粒子。`;
+        if (/解锁|unlock/i.test(text)) return `明确传达「${rowTitle}」区域/目标已解锁，通过地面扩散波与状态光色变化形成「操作→反馈→通路开启」的因果闭环。`;
+        if (/首领|boss|阶段/i.test(text)) return `强化「${rowTitle}」首领登场或阶段转换的压迫感与招式节奏提示，使用高对比冲击环/法阵，不与预警红圈争抢可读性。`;
+        return `在「${rowTitle}」触发瞬间给出明确光效/法阵响应，让玩家不看提示文字也能确认机关或目标状态已改变。`;
+      case 'story_performance':
+        return `外化「${rowTitle}」的关键叙事转折（施法、封印解除、关键道具出现或环境状态改变），用短镜头/法阵/显现物件把剧情变化变成可见事件。`;
+      case 'visual_guidance':
+        return `为「${rowTitle}」建立可远距离辨识的地标/入口/目的地光柱或色标，在关键转向前引导视线，到达下一节点后及时关闭以免光污染。`;
+      case 'space_atmosphere':
+      default:
+        return `用低亮度、低对比的薄雾/微粒烘托「${rowTitle}」的空间气质与纵深层次，服务氛围而不干扰战斗预警与路径识别。`;
+    }
+  }
+
+  function suggestedPlaceholderFor(category, text = '') {
+    if (category === 'visual_guidance') {
+      return { vfxKind: 'beam_trail', vfxParams: { radius: 5.5, color: '#ffd166', active: false }, actionType: 'set_vfx', note: '事件开启光柱，节点完成或进入下一节点关闭' };
+    }
+    if (category === 'story_performance') {
+      return { vfxKind: 'magic_circle', vfxParams: { radius: 3.4, color: '#b98cff', active: false }, artKind: 'crystal', actionType: 'play_cutscene + set_vfx', note: '短时演出 vfx 轨道 + 结束 signal 关闭，或 set_art_visible 显现关键道具' };
+    }
+    if (category === 'space_atmosphere') {
+      return { vfxKind: DAMAGE_HINT_RE.test(text) ? 'ring_wave' : 'fog_patch', vfxParams: { count: 32, opacity: 0.26, active: false }, actionType: 'set_vfx', note: '随区域进入开启、离开区域/进入下一区域关闭' };
+    }
+    if (DAMAGE_HINT_RE.test(text)) {
+      return { vfxKind: 'ring_wave', vfxParams: { radius: 3.2, color: '#ff5a3c', active: false }, actionType: 'damage_area + set_vfx', note: '复用 damage_area 内置地面红圈预警，或 ring_wave 作为附加冲击环' };
+    }
+    return { vfxKind: 'magic_circle', vfxParams: { radius: 2.8, count: 36, active: false }, actionType: 'set_vfx', note: '初始 active:false，事件 set_vfx 开启，完成/演出轨道结束关闭' };
+  }
+
+  function formalAssetFor(category, item, visualIntent, text = '') {
+    const hint = item?.assetHint;
+    if (hint && typeof hint === 'object') {
+      return {
+        needed: true,
+        assetType: hint.assetType || '特效序列帧 / 贴图材质',
+        description: hint.description || visualIntent,
+        priority: ['high', 'medium', 'low'].includes(hint.priority) ? hint.priority : 'medium',
+        notes: item.placeholder?.vfxIds?.length || item.placeholder?.artIds?.length
+          ? `替换占位 ID：${[...(item.placeholder?.vfxIds || []), ...(item.placeholder?.artIds || [])].join(', ')}。${item.duration?.note || ''}`
+          : (hint.notes || '按触发时机对齐正式资产长度与消散的循环段落。'),
+      };
+    }
+    if (item.status === 'quiet_no_fx_needed') {
+      return { needed: false, assetType: '无（氛围/探索豁免段）', description: '安静或纯探索段落不需要专属爆发特效资产。', priority: 'low', notes: item.reason };
+    }
+    let assetType = '程序化特效对应的正式粒子材质与贴图';
+    let priority = 'medium';
+    if (category === 'gameplay_feedback') {
+      priority = /首领|boss|解锁|核心/i.test(text) ? 'high' : 'medium';
+      assetType = DAMAGE_HINT_RE.test(text) ? '技能预警范围贴花 (Decal) + 地面冲击碎屑粒子 + 音效同步帧' : '机关激活符文序列帧 + 状态环材质 (Emissive) + 解锁能量波纹贴图';
+    } else if (category === 'story_performance') {
+      priority = 'high';
+      assetType = '剧情技能/封印解除特效贴图序列、法阵模型贴图、关键道具高精度网格或高模替换资源';
+    } else if (category === 'visual_guidance') {
+      priority = 'medium';
+      assetType = '远景地标光柱材质（半透明渐变 + 噪波）或目标信标网格/图标';
+    } else if (category === 'space_atmosphere') {
+      priority = 'low';
+      assetType = '环境雾气贴图、飘落叶片/尘埃/余烬序列帧粒子材质';
+    }
+    const ids = [...(item.placeholder?.vfxIds || []), ...(item.placeholder?.artIds || []), ...(item.placeholder?.cutsceneIds || [])];
+    return {
+      needed: true,
+      assetType,
+      description: visualIntent,
+      priority,
+      notes: ids.length
+        ? `参考占位 ${ids.join(', ')}；正式资产需支持在「${item.triggerCondition?.description || '绑定触发时机'}」立即出现并在约 ${item.durationSec?.value || 4}s（或动态关闭点）干净消散，预留粒子发射器参数与 Color/Size 曲线接口。`
+        : `补齐占位后按上述视觉意图制作正式资产，明确开始帧、峰值帧与结束消散时长。`,
+    };
+  }
+
+  function budgetInfo(map, limits) {
+    const arts = asArr(map?.art);
+    const vfxs = asArr(map?.vfx);
+    const visualCount = asArr(map?.objects).filter(o => o?.visual && typeof o.visual === 'object').length;
+    const scatterInstances = arts.reduce((s, a) => s + Math.max(0, num(a?.scatter?.count, 0)), 0);
+    const maxSingleScatter = arts.reduce((m, a) => Math.max(m, num(a?.scatter?.count, 0)), 0);
+    const totalParticlesEstimate = vfxs.reduce((s, v) => s + getArtCountEstimate(v), 0);
+    const maxSingleParticles = vfxs.reduce((m, v) => Math.max(m, num(v?.count, 0)), 0);
+    const ok = arts.length <= limits.maxArtItems && (arts.length + visualCount) <= limits.maxArtItems &&
+      vfxs.length <= limits.maxVfxItems && scatterInstances <= limits.maxTotalScatterInstances &&
+      maxSingleScatter <= limits.maxScatterInstances && totalParticlesEstimate <= limits.maxTotalParticles &&
+      maxSingleParticles <= limits.maxParticlesPerVfx;
+    return {
+      artCount: arts.length,
+      maxArtItems: limits.maxArtItems,
+      artWithVisualCount: arts.length + visualCount,
+      vfxCount: vfxs.length,
+      maxVfxItems: limits.maxVfxItems,
+      scatterInstances,
+      maxScatterInstances: limits.maxTotalScatterInstances,
+      maxScatterPerGroup: limits.maxScatterInstances,
+      maxSingleScatterInstances: maxSingleScatter,
+      totalParticlesEstimate,
+      maxTotalParticles: limits.maxTotalParticles,
+      maxSingleParticles,
+      maxParticlesPerVfx: limits.maxParticlesPerVfx,
+      ok,
+    };
+  }
+
+  function analyzeArtVfxCompleteness(mapData, opts = {}) {
+    const map = mapData && typeof mapData === 'object' ? mapData : {};
+    const limits = getLimits();
+    const briefText = String(opts.brief || map.meta?.designIntent?.goal || '');
+    const maps = buildMaps(map);
+    let compiled = null;
+    try { if (root.WorkbenchTerrain?.compileTerrain && asArr(map.terrain?.surfaces).length) compiled = root.WorkbenchTerrain.compileTerrain(map); } catch (_) {}
+    const { contexts, csById } = collectActionContexts(map, maps, compiled);
+
+    const vfxById = new Map(asArr(map.vfx).map(v => [v.id, v]));
+    const artById = new Map(asArr(map.art).map(a => [a.id, a]));
+
+    // Global VFX references (any set_vfx anywhere, or cutscene vfx track on any cutscene in map).
+    const referencedVfxIds = new Set();
+    for (const ctx of contexts) {
+      for (const a of ctx.actions) if (a.type === 'set_vfx' && a.targetId) referencedVfxIds.add(a.targetId);
+      if (ctx.cutsceneId && csById.get(ctx.cutsceneId)) {
+        for (const tr of asArr(csById.get(ctx.cutsceneId).tracks)) if (tr?.type === 'vfx' && tr.targetId) referencedVfxIds.add(tr.targetId);
+      }
+    }
+    for (const cs of maps.cutscenes) {
+      for (const tr of asArr(cs?.tracks)) if (tr?.type === 'vfx' && tr.targetId) referencedVfxIds.add(tr.targetId);
+    }
+    const unboundDecorVfx = asArr(map.vfx).filter(v => v && v.id && !referencedVfxIds.has(v.id)).map(v => ({
+      id: v.id, kind: v.kind || 'particles', position: asArr(v.position).slice(0, 3), active: v.active !== false,
+    }));
+
+    const table = [];
+    const quietSegments = [];
+    const seenRowIds = new Set();
+
+    const buildPlaceholder = (localBindings, pos, contextActions, extraCutsceneIds = []) => {
+      // Direct refs + cutscene track refs + position-nearby vfx that are already triggered locally.
+      const vfxIds = new Set();
+      const artIds = new Set();
+      for (const id of localBindings.vfx.keys()) if (vfxById.has(id)) vfxIds.add(id);
+      for (const id of localBindings.art.keys()) if (artById.has(id)) artIds.add(id);
+      // Also collect VFX referenced directly by the context's cutscene tracks (already in vfx map).
+      const cutsceneIds = [...localBindings.cutsceneIds];
+
+      // Nearby unbound decor within 9m: show in placeholder but NEVER mark boundByEvent because of proximity.
+      const nearbyUnbound = [];
+      for (const v of asArr(map.vfx)) {
+        if (!v?.id || vfxIds.has(v.id) || !Array.isArray(v.position)) continue;
+        const d = Math.hypot(num(v.position[0]) - pos[0], num(v.position[1]) - pos[1]);
+        if (d <= 9) { nearbyUnbound.push(v.id); vfxIds.add(v.id); }
+      }
+
+      const kindLabels = [];
+      for (const id of vfxIds) {
+        const v = vfxById.get(id);
+        if (v) kindLabels.push(VFX_KIND_LABELS[v.kind] || `${v.kind || 'particles'}(${id})`);
+      }
+      for (const id of artIds) {
+        const a = artById.get(id);
+        if (a) kindLabels.push(ART_KIND_LABELS[a.kind] || `${a.kind || 'art'}(${id})`);
+      }
+      if (localBindings.damageTelegraph) kindLabels.push(`范围伤害地面红圈预警 (damage_area, ${localBindings.damageTelegraph.durationSec}s)`);
+      if (cutsceneIds.length) kindLabels.push(`实时过场演出 (${cutsceneIds.join(', ')})`);
+
+      const positiveVfx = [...localBindings.vfx.entries()].filter(([, st]) => st.on).map(([id]) => id).filter(id => vfxById.has(id));
+      const positiveArt = [...localBindings.art.entries()].filter(([, st]) => st.on).map(([id]) => id).filter(id => artById.has(id));
+      const visualCs = cutsceneIds.filter(cid => {
+        const cs = csById.get(cid);
+        return cs && asArr(cs.tracks).length > 0;
+      });
+      const boundByEvent = positiveVfx.length > 0 || positiveArt.length > 0 || Boolean(localBindings.damageTelegraph) || visualCs.length > 0;
+      const present = vfxIds.size > 0 || artIds.size > 0 || cutsceneIds.length > 0 || Boolean(localBindings.damageTelegraph);
+      return {
+        placeholder: {
+          present, kindLabels: [...new Set(kindLabels)],
+          artIds: [...artIds], vfxIds: [...vfxIds], cutsceneIds,
+        },
+        boundByEvent,
+        nearbyUnbound,
+        positiveCount: positiveVfx.length + positiveArt.length + visualCs.length,
+      };
+    };
+
+    const computeDuration = (bindings, pos, defaultEstimated = true) => {
+      // Fixed telegraph duration if damage_area drives primary feedback and no longer cutscene window.
+      if (bindings.damageTelegraph && bindings.cutsceneIds.length === 0 && bindings.vfx.size === 0) {
+        return { value: bindings.damageTelegraph.durationSec, estimated: false, note: `由 damage_area.telegraphSec 固定的预警秒数（${bindings.damageTelegraph.durationSec}s），预警结束即结算。` };
+      }
+      // Fixed cutscene-bounded window (vfx track endT)
+      for (const cid of bindings.cutsceneIds) {
+        const cs = csById.get(cid);
+        if (!cs) continue;
+        const tr = asArr(cs.tracks).find(t => t?.type === 'vfx' && Number.isFinite(Number(t.endT)));
+        if (tr) {
+          const span = Math.max(0.1, round2(num(tr.endT, 0) - num(tr.t, 0)));
+          return { value: span, estimated: false, note: `演出「${cs.name || cid}」vfx 轨道固定开启窗口（t=${num(tr.t, 0)}s 至 endT=${num(tr.endT)}s），到点自动关闭。` };
+        }
+      }
+      if (bindings.damageTelegraph) {
+        return { value: bindings.damageTelegraph.durationSec, estimated: false, note: `范围预警圈固定持续 ${bindings.damageTelegraph.durationSec}s。` };
+      }
+      if (bindings.cutsceneIds.length) {
+        const dur = bindings.cutsceneDurations[0] || 4.5;
+        return { value: round2(dur), estimated: false, note: `绑定演出固定时长 ${round2(dur)}s（演出结束或跳过 signal 复位）。` };
+      }
+      const est = pos ? 8 : 6;
+      return { value: est, estimated: true, note: `事件驱动开启、完成/后续事件关闭的持续性状态光效，实际持续时间取决于玩家停留或战斗耗时（${est}s 为典型停留估计值，非硬编码定时器）。` };
+    };
+
+    // 1) Story node requirements.
+    maps.nodes.forEach((node, idx) => {
+      if (!node || !node.id) return;
+      const cls = classifyNodeRequirement(map, node, opts, briefText);
+      const pos = entityPlanPos(map, node, compiled) || [0, 0, 0];
+      // Local action contexts: node own actions + node_enter/node_complete rules + rules whose from matches node objective targetIds.
+      const targetIds = new Set(asArr(node.objectives).flatMap(o => [...asArr(o?.targetIds), ...(o?.targetId ? [o.targetId] : [])]));
+      const localContexts = contexts.filter(c => {
+        if (c.nodeId === node.id && (c.origin === 'node_enter' || c.origin === 'node_complete' || c.origin === 'node_enter_rule' || c.origin === 'node_complete_rule')) return true;
+        if (c.rule && (c.triggerType === 'node_enter' || c.triggerType === 'node_complete') && asArr(c.rule.from).includes(node.id)) return true;
+        if (c.rule && asArr(c.rule.from).some(id => targetIds.has(id))) return true;
+        return false;
+      });
+      const localActions = localContexts.flatMap(c => c.actions);
+      const localCtx = localContexts[0] || {
+        origin: 'node_enter', ruleId: null, nodeId: node.id, triggerType: 'story_node_enter',
+        sourceIds: [node.id], actions: [], nodeTitle: node.title || node.id,
+      };
+      const bindings = expandBindingsFromActions(localActions, csById);
+      const ph = buildPlaceholder(bindings, pos, localActions);
+
+      let status, reason, boundByEvent;
+      if (cls.quiet) {
+        status = 'quiet_no_fx_needed';
+        boundByEvent = ph.boundByEvent;
+        reason = cls.quietReason + (ph.boundByEvent ? '（当前已有关联占位/引导效果，复用而不重复堆砌。）' : (ph.placeholder.present && ph.nearbyUnbound.length ? '（附近存在仅摆放的未绑定装饰粒子，不作为该段落已绑定反馈。）' : ''));
+      } else if (ph.boundByEvent) {
+        status = 'bound';
+        boundByEvent = true;
+        reason = `已通过真实事件动作或演出轨道绑定视觉反馈（控制占位：${[...ph.placeholder.vfxIds.filter(id => bindings.vfx.get(id)?.on), ...ph.placeholder.artIds.filter(id => bindings.art.get(id)?.on)].join(', ') || ph.placeholder.cutsceneIds.join(', ')}）。`;
+      } else {
+        status = 'missing_feedback';
+        boundByEvent = false;
+        reason = ph.placeholder.present
+          ? `重要事件缺少「已绑定的视觉反馈」：附近虽有占位粒子/美术（${[...ph.placeholder.vfxIds, ...ph.placeholder.artIds].join(', ')}），但它们未被本节点/机关的动作或演出轨道启停，属于仅摆放未绑定装饰。`
+          : `重要事件（${node.kind || 'story'}）当前没有任何事件驱动的占位美术/特效/演出反馈，触发时玩家只能靠文字或地形猜测结果。`;
+      }
+
+      // Locate id: prefer a real selectable entity (objective target or linked rule source) else node id.
+      const linkedSourceId = localContexts.map(c => c.sourceIds.find(id => maps.selectable.has(id))).find(Boolean);
+      const locateId = [...targetIds].find(id => maps.selectable.has(id)) || linkedSourceId || node.id;
+      const trig = describeTrigger(localCtx, map, maps);
+      if (localContexts.length > 1) {
+        trig.sourceIds = [...new Set(localContexts.flatMap(c => c.sourceIds))];
+        trig.description = `${trig.description}；或关联机制事件（${localContexts.slice(1, 3).map(c => c.rule?.name || c.ruleId).filter(Boolean).join('、')}）触发时`;
+      }
+      const row = {
+        id: `req_node_${node.id}`,
+        storyNodeId: node.id,
+        storyNodeTitle: node.title || node.id,
+        category: cls.category,
+        title: `${node.step ? `#${node.step} ` : ''}${node.title || node.id} · ${CATEGORIES[cls.category].short}需求`,
+        position: [round2(pos[0]), round2(pos[1]), round2(pos[2])],
+        triggerCondition: trig,
+        visualIntent: visualIntentFor(cls.category, node.title || node.id, `${node.description || ''} ${node.title || ''}`),
+        placeholder: ph.placeholder,
+        boundByEvent,
+        status,
+        reason,
+        locateId,
+        relatedActionIds: localContexts.map(c => c.ruleId).filter(Boolean),
+      };
+      row.durationSec = status === 'quiet_no_fx_needed'
+        ? { value: 0, estimated: true, note: '安静/纯探索豁免段无强制特效时长；若已有可选引导效果，随对应节点进入开启并在节点推进时关闭。' }
+        : computeDuration(bindings, pos);
+      row.formalAssetNeed = formalAssetFor(cls.category, { ...row, duration: row.durationSec }, row.visualIntent, `${node.title || ''} ${node.description || ''}`);
+      row.suggestedPlaceholder = suggestedPlaceholderFor(cls.category, `${node.title || ''} ${node.description || ''}`);
+      table.push(row);
+      if (!seenRowIds.has(row.id)) seenRowIds.add(row.id);
+      if (cls.quiet) {
+        quietSegments.push({
+          storyNodeId: node.id, nodeId: node.id, title: node.title || node.id,
+          position: row.position, category: cls.category, reason: cls.quietReason,
+          matchedKeywords: cls.matchedQuiet,
+        });
+      }
+      void idx;
+    });
+
+    // 2) Gameplay event / link rule requirements (skip pure AV helper rules and rules generated by this director).
+    const allRules = [
+      ...asArr(map.events).map(r => ({ r, origin: 'event' })),
+      ...asArr(map.links).map(r => ({ r, origin: 'link' })),
+    ];
+    for (const { r } of allRules) {
+      if (!r || !r.id || String(r.id).startsWith('avd_')) continue;
+      const acts = asArr(r.actions);
+      const hasEffect = hasGameplayActions(acts) || asArr(r.to).length > 0;
+      const triggerType = r.triggerType || 'interact';
+      const triggerImportant = ['interact', 'pressure_plate', 'boss_phase', 'capture_point'].includes(triggerType);
+      if (!hasEffect && !(triggerImportant && acts.some(a => a.type !== 'show_message'))) continue;
+      if (String(r.triggerConfig?.plateMode || '') === 'hold' && !acts.length && !asArr(r.to).length) continue;
+
+      const ctx = contexts.find(c => c.rule === r) || { rule: r, ruleId: r.id, triggerType, sourceIds: asArr(r.from), actions: acts };
+      const pos = ctx.pos || entityPlanPos(map, maps.byId.get(r.id)?.ent, compiled) || [0, 0, 0];
+      const ruleText = `${r.name || ''} ${r.description || ''} ${(r.tags || []).join(' ')} ${asArr(r.actions).map(a => a.text || '').join(' ')}`;
+      if (QUIET_RE.test(ruleText) && !GAMEPLAY_IMPORTANT_RE.test(ruleText)) continue;
+
+      // Associate to story node when rule source is node's objective target or node is near.
+      const ownerNode = maps.nodes.find(n => {
+        if (!n) return false;
+        if (asArr(r.from).includes(n.id)) return true;
+        const tids = asArr(n.objectives).flatMap(o => asArr(o?.targetIds));
+        if (tids.some(id => asArr(r.from).includes(id))) return true;
+        if (Array.isArray(n.position) && ctx.pos && Math.hypot(num(n.position[0]) - pos[0], num(n.position[1]) - pos[1]) <= 3.5) return true;
+        return false;
+      }) || null;
+
+      const bindings = expandBindingsFromActions(acts, csById);
+      const ph = buildPlaceholder(bindings, pos, acts);
+      // Prefer node's onEnter/onComplete or nearby node if rule has no own AV bindings? Rule row checks ITS OWN event actions — strict & honest.
+      const boundByEvent = ph.boundByEvent;
+      const category = STORY_RE.test(ruleText) || acts.some(a => a.type === 'play_cutscene') && !hasGameplayActions(acts)
+        ? 'story_performance' : 'gameplay_feedback';
+      const status = boundByEvent ? 'bound' : 'missing_feedback';
+      const reason = boundByEvent
+        ? `规则「${r.name || r.id}」的 actions 直接控制视觉占位/演出（${bindings.vfx.size ? 'set_vfx 目标已绑定' : ''}${bindings.art.size ? ' set_art_visible 已绑定' : ''}${bindings.cutsceneIds.length ? ' play_cutscene 已绑定' : ''}${bindings.damageTelegraph ? ' damage_area 内置预警已绑定' : ''}）。`
+        : (ph.placeholder.present
+          ? `事件规则「${r.name || r.id}」触发后只有白盒状态变化/文字提示；附近粒子或美术未被该规则 actions 引用，属于仅摆放未绑定装饰。`
+          : `重要机制事件「${r.name || r.id}」（${triggerType}）缺少触发即生效的占位特效/演出反馈。`);
+      const trig = describeTrigger(ctx, map, maps);
+      trig.actionType = acts.find(a => GAMEPLAY_EFFECT_ACTIONS.has(a.type))?.type || acts[0]?.type || 'none';
+      const row = {
+        id: `req_rule_${r.id}`,
+        storyNodeId: ownerNode?.id || null,
+        storyNodeTitle: ownerNode ? (ownerNode.title || ownerNode.id) : null,
+        category,
+        title: `机制事件：${r.name || r.id}`,
+        position: [round2(pos[0]), round2(pos[1]), round2(pos[2])],
+        triggerCondition: trig,
+        visualIntent: visualIntentFor(category, r.name || r.id, ruleText),
+        placeholder: ph.placeholder,
+        boundByEvent,
+        status,
+        reason,
+        locateId: asArr(r.from).find(id => maps.selectable.has(id)) || (maps.selectable.has(r.id) ? r.id : pos && null) || r.id,
+        ruleId: r.id,
+        suggestedPlaceholder: suggestedPlaceholderFor(category, ruleText),
+      };
+      row.durationSec = computeDuration(bindings, pos);
+      row.formalAssetNeed = formalAssetFor(category, { ...row, duration: row.durationSec }, row.visualIntent, ruleText);
+      table.push(row);
+    }
+
+    const missingItems = table.filter(r => r.status === 'missing_feedback');
+    const quietRows = table.filter(r => r.status === 'quiet_no_fx_needed');
+    const boundCount = table.filter(r => r.status === 'bound').length;
+    const requiredCount = boundCount + missingItems.length;
+    const summary = {
+      requiredCount,
+      boundCount,
+      missingCount: missingItems.length,
+      quietExemptCount: quietRows.length,
+      decorOnlyUnboundCount: unboundDecorVfx.length,
+    };
+    return {
+      completenessScore: requiredCount > 0 ? Number((boundCount / requiredCount).toFixed(3)) : 1,
+      summary,
+      requirementTable: table,
+      missingItems,
+      quietSegments,
+      unboundDecorVfx,
+      budget: budgetInfo(map, limits),
+    };
+  }
+
+  // ================= Brief-level art & VFX orchestration plan =================
+  function planArtVfxForBrief(brief, designIntent = null, opts = {}) {
+    const text = String(brief || '');
+    const intent = designIntent && typeof designIntent === 'object' ? designIntent : {};
+    const contextText = [text, intent.goal || '', asArr(intent.coreMechanics).join(' '), asArr(intent.targetEmotions).join(' '), intent.genre || ''].join(' ');
+
+    // Segment the brief into clauses and identify explicit quiet / pure exploration passages.
+    const clauses = text.split(/[，。；\n,;]|(?:->|→)|(?:以及)|(?:然后)|(?:接着)/).map(s => s.trim()).filter(Boolean);
+    const quietSegments = [];
+    for (const c of clauses) {
+      const m = c.match(QUIET_RE);
+      if (m && !/首领|boss|战斗开始/i.test(c)) {
+        quietSegments.push({
+          segment: c,
+          matchedKeywords: [m[0]],
+          reason: `文案明确要求「${m[0]}」的安静/喘息/纯探索氛围，无需强刺激事件特效或频繁闪烁粒子；保持地形轮廓、柔和环境光与必要的低亮度路标即可，避免干扰情绪节奏对比。`,
+          policy: 'exempt_gameplay_burst_fx_keep_optional_low_key_guidance',
+        });
+      }
+    }
+    const quietList = [...quietSegments];
+    if (!quietList.length && opts.assumeQuietExplore && !GAMEPLAY_IMPORTANT_RE.test(text)) {
+      quietList.push({ segment: '纯探索段落', matchedKeywords: ['纯探索'], reason: '纯探索流程不强制堆砌战斗反馈粒子。' });
+    }
+
+    const hasStoryNodesHint = /剧情|节点|对话|过场|首领|boss|任务|story/i.test(contextText);
+    const cat = (key, requested, items, designNote) => ({
+      category: key,
+      label: CATEGORIES[key].label,
+      requested: Boolean(requested),
+      priority: requested ? (key === 'gameplay_feedback' ? 'high' : 'medium') : 'recommended',
+      designNote,
+      suggestions: items,
+    });
+
+    const suggestionsSpace = [
+      {
+        intentCategory: 'space_atmosphere',
+        scenario: '雾气 / 谷地薄雾 / 洞窟潮湿感',
+        vfxKind: 'fog_patch',
+        params: { radius: 11, count: 32, opacity: 0.26, size: 2.1, color: '#b9d4ce', loop: true, active: false, position: '[x, z, groundY+0.05]' },
+        binding: { triggerType: 'node_enter', onAction: { type: 'set_vfx', active: true }, offAction: { type: 'set_vfx', active: false }, offTriggerType: 'next_node_enter 或离开区域触发器' },
+        formalAssetNeed: { assetType: '体积雾片/软粒子烟雾贴图', description: '带深度衰减的软粒子雾团，不穿透地面且不遮挡红色预警圈。', priority: 'low' },
+      },
+      {
+        intentCategory: 'space_atmosphere',
+        scenario: '飘落微粒 / 余烬萤火 / 雪片',
+        vfxKind: /雪/.test(contextText) ? 'particles' : 'embers',
+        params: { radius: 10, count: 48, size: 0.16, speed: 0.45, color: /雪/.test(contextText) ? '#e8f4ff' : '#9ef2c2', loop: true, active: false },
+        binding: { triggerType: 'enter_zone（区域状态）', onAction: { type: 'set_vfx', active: true }, offAction: { type: 'set_vfx', active: false } },
+        formalAssetNeed: { assetType: '叶片/余烬/雪花序列帧粒子材质', description: '替换纯 Points 圆点为带旋转与贴图的粒子材质。', priority: 'low' },
+      },
+      {
+        intentCategory: 'space_atmosphere',
+        scenario: '遗迹发光物与斜射光束',
+        vfxKind: 'beam_trail',
+        artKind: 'crystal',
+        params: { radius: 4.5, count: 24, color: '#5eead4', loop: true, active: false },
+        artParams: { components: [{ shape: 'crystal_spire', radius: 0.4, height: 2.4, offset: [0, 0, 0] }], light: { color: '#5eead4', intensity: 1.4, distance: 10 } },
+        binding: { triggerType: '故事世界状态（区域激活）', onAction: { type: 'set_art_visible', visible: true }, offAction: { type: 'set_art_visible', visible: false } },
+        formalAssetNeed: { assetType: '遗迹发光晶石网格 + 自发光符文材质', description: '带 Emissive 遮罩的晶石模型与远景体积光束材质。', priority: 'medium' },
+      },
+    ];
+
+    const suggestionsFeedback = [
+      {
+        intentCategory: 'gameplay_feedback',
+        scenario: '机关启动 / 拉杆激活',
+        vfxKind: 'magic_circle',
+        params: { radius: 2.8, count: 36, color: '#39f0d8', speed: 1.4, loop: true, active: false },
+        binding: { triggerType: 'interact（绑定 events[] 中同一规则）', onAction: { type: 'set_vfx', active: true }, endBinding: '短时演出 vfx 轨道 endT 关闭 + 末尾 signal set_vfx false' },
+        formalAssetNeed: { assetType: '机关启动符文序列帧 + 齿轮/石块震动反馈材质', description: '高亮边缘光与清晰扩散波，持续 0.8-2s 后回落为低亮度常亮指示。', priority: 'medium' },
+      },
+      {
+        intentCategory: 'gameplay_feedback',
+        scenario: '区域解锁 / 封印解除（空间状态改变）',
+        vfxKind: 'ring_wave',
+        artKind: 'altar',
+        params: { radius: 4.5, color: '#ffd166', secondaryColor: '#ffffff', speed: 1.8, active: false },
+        binding: { triggerType: 'unlock_node / set_door / set_object_state 同一触发事件', onAction: { type: 'set_vfx', active: true }, artRevealAction: { type: 'set_art_visible', visible: true }, offAction: { type: 'set_vfx', active: false } },
+        formalAssetNeed: { assetType: '解锁冲击波扩散贴图 + 封印符文碎裂特效贴图', description: '强调「由锁定变为可通行」的方向性外扩波纹与颜色从紫转金。', priority: 'high' },
+      },
+      {
+        intentCategory: 'gameplay_feedback',
+        scenario: '攻击 / 陷阱预警与目标状态变化',
+        vfxKind: 'ring_wave',
+        params: { radius: 3.4, color: '#ff5a3c', count: 24, active: false },
+        extraAction: { type: 'damage_area', at: '[x, z]', radius: 3, telegraphSec: 1.0, damage: 18 },
+        binding: { triggerType: 'boss_phase / enter_zone / 攻击计时触发', note: '优先使用 damage_area 内置红圈预警（纯白盒模式也可见），ring_wave 作辅助扩散层' },
+        formalAssetNeed: { assetType: '地面危险预警贴花（外圈刻度+内圈填充进度）+ 爆发冲击帧动画', description: 'Primary Read 最高对比层级，预警时长严格等于 telegraphSec。', priority: 'high' },
+      },
+    ];
+
+    const suggestionsStory = [
+      {
+        intentCategory: 'story_performance',
+        scenario: 'NPC 施法 / 召唤 / 觉醒演出',
+        vfxKind: 'magic_circle',
+        cutsceneTrack: { type: 'vfx', targetId: '<vfxId>', t: 0.2, endT: 4.4, action: 'start' },
+        params: { radius: 3.6, count: 42, color: '#b98cff', secondaryColor: '#e9d5ff', active: false },
+        binding: { triggerType: 'story_node_enter（onEnterActions 显式 play_cutscene）', note: 'node.cutsceneId 字段本身不会在 3D 试玩自动播放，必须由 onEnterActions 的 play_cutscene 或事件触发' },
+        formalAssetNeed: { assetType: '角色施法手势绑定特效、聚能法阵贴图与空间扭曲材质', description: '前摇 0.8s 聚能 → 1.2s 爆发 → 3s 余波，支持跳过（signal onceOnSkip）结算到同一状态。', priority: 'high' },
+      },
+      {
+        intentCategory: 'story_performance',
+        scenario: '封印解除 / 环境变化 / 关键道具出现',
+        vfxKind: 'ring_wave',
+        artKind: 'crystal',
+        params: { radius: 4.2, color: '#ffd166', active: false },
+        artParams: { kind: 'crystal', visible: false, components: [{ shape: 'crystal_spire', height: 2.6, radius: 0.5 }], animation: { type: 'bob', speed: 1.5, amplitude: 0.18 } },
+        cutsceneTrack: { type: 'signal', t: 1.0, onceOnSkip: true, actions: [{ type: 'set_art_visible', visible: true }] },
+        binding: { triggerType: 'play_cutscene（信号轨道控制道具出现，正式事件持久化世界状态）', note: 'previewOnly 预览默认跳过 signal 以保持状态纯净，因此同时配置 vfx 轨道保证预览可见' },
+        formalAssetNeed: { assetType: '关键剧情道具高精度模型、登场光爆序列帧、封印屏障消散材质', description: '道具出现前后剪影对比要强，建议配字幕点明道具名与意义。', priority: 'high' },
+      },
+    ];
+
+    const suggestionsGuidance = [
+      {
+        intentCategory: 'visual_guidance',
+        scenario: '远景地标 / 目的地高空光柱',
+        vfxKind: 'beam_trail',
+        params: { radius: 5.5, color: '#ffd166', opacity: 0.55, speed: 0.7, loop: true, active: false },
+        binding: { triggerType: 'node_enter（onEnterActions set_vfx true）', offBinding: '下一节点 node_enter 规则 set_vfx false，保证到达后关闭引导' },
+        formalAssetNeed: { assetType: '半透明渐隐光柱材质（竖向 UV 流动 + 顶部衰减）', description: '15-25m 可视高度，色彩与场景基调拉开冷暖对比。', priority: 'medium' },
+      },
+      {
+        intentCategory: 'visual_guidance',
+        scenario: '入口 / 可交互物辨识光环',
+        vfxKind: 'magic_circle',
+        params: { radius: 1.8, count: 20, color: '#6ce8ff', opacity: 0.6, active: false },
+        binding: { triggerType: '区域进入 / 玩家接近可交互物事件', onAction: { type: 'set_vfx', active: true }, offAction: { type: 'set_vfx', active: false } },
+        formalAssetNeed: { assetType: '地面交互提示圈贴花（呼吸描边 + 图标投射）', description: '交互完成后降亮或切换为已使用配色。', priority: 'low' },
+      },
+    ];
+
+    const categories = {
+      space_atmosphere: cat('space_atmosphere', ATMOS_RE.test(contextText) || Boolean(opts.includeAtmosphere), suggestionsSpace,
+        '低亮度第三层级氛围层：绑定区域进入/世界状态开启与离开关闭，严禁无差别铺满屏幕高亮粒子。'),
+      gameplay_feedback: cat('gameplay_feedback', GAMEPLAY_IMPORTANT_RE.test(contextText) || true, suggestionsFeedback,
+        '每个机关/解锁/首领阶段事件在触发瞬间必须有可读反馈；预警层级永远高于装饰粒子。'),
+      story_performance: cat('story_performance', STORY_RE.test(contextText) || hasStoryNodesHint, suggestionsStory,
+        '通过 cutscene vfx 轨道 + signal 轨道 + set_art_visible 组合，保证预览可见且跳过结算幂等。'),
+      visual_guidance: cat('visual_guidance', GUIDANCE_RE.test(contextText) || Boolean(opts.requireGuidance), suggestionsGuidance,
+        '引导光效必须有明确关闭时机（到达目的地/进入下一节点），避免变成永久摆设。'),
+    };
+
+    const allSuggestions = CATEGORY_KEYS.flatMap(k => categories[k].suggestions);
+    const assetMap = new Map();
+    for (const s of allSuggestions) {
+      const fa = s.formalAssetNeed;
+      if (!assetMap.has(fa.assetType)) assetMap.set(fa.assetType, { ...fa, forCategory: CATEGORIES[s.intentCategory].label, placeholderKind: s.vfxKind });
+    }
+
+    return {
+      version: 1,
+      brief: text,
+      categories,
+      categoryList: CATEGORY_KEYS.map(k => categories[k]),
+      suggestions: allSuggestions,
+      bindingDiscipline: {
+        start: '在事件 actions、storyNodes.onEnterActions 或 cutscene signal 中用 set_vfx { targetId, active:true } / set_art_visible { targetId, visible:true } 开启，生成的动态特效默认 active:false（或 visible:false）以免开局剧透或空放。',
+        end: 'loop 特效必须有显式关闭路径：cutscene vfx 轨道 endT 截止、cutscene 末尾 signal set_vfx active:false、或进入下一剧情节点 node_enter 规则关闭，不能只开不关。',
+        reset: 'resetPlaytest 重建或重置 vfxRuntime / artRuntime 回地图初始 active / visible（编辑器与独立 HTML 共用同一运行时实现），试玩重置后所有状态闭环还原。',
+        rules: ['只使用 set_vfx、set_art_visible、play_cutscene、damage_area 与演出轨道，不写入任何脚本/eval/code 字段。'],
+      },
+      quietSegments: quietList,
+      assetRequirements: [...assetMap.values()],
+      budgetGuidance: {
+        limits: getLimits(),
+        rules: [
+          '优先生成绑定了事件的核心反馈特效（Primary/Secondary Read），预算不足时先砍无事件绑定的装饰性氛围粒子。',
+          '单个发射器 count <= 300，全图估算粒子总数 <= 2400；单组 scatter <= 400 实例，总实例 <= 1600；art+vfx 数量与组件数遵守 ART_BUDGET_LIMITS。',
+          '生成后必须跑 WorkbenchValidate.validate 与 WorkbenchGeometry.validateTriggerRules 自检 0 新增错误，并通过 analyzeArtVfxCompleteness 复查需求表。',
+        ],
+      },
+      summary: `已解析四类视觉编排建议（氛围/反馈/剧情/引导），识别 ${quietList.length} 个安静或纯探索豁免段落；所有动态 loop 特效均要求开启与关闭成对绑定。`,
+    };
+  }
+
+  // ================= Declarative map composer (pure, deep-copy, idempotent) =================
+  function composeArtVfxForMap(mapData, brief = '', opts = {}) {
+    const input = mapData && typeof mapData === 'object' ? mapData : {};
+    const out = deepClone(input);
+    const warnings = [];
+    const limits = getLimits();
+    out.vfx = asArr(out.vfx);
+    out.art = asArr(out.art);
+    out.cutscenes = asArr(out.cutscenes);
+    out.events = asArr(out.events);
+
+    const allExistingIds = new Set();
+    const collectIds = (arr) => asArr(arr).forEach(x => { if (x?.id) allExistingIds.add(x.id); });
+    ['rooms', 'objects', 'enemies', 'doors', 'windows', 'routes', 'stairs', 'water', 'events', 'links', 'art', 'vfx', 'storyNodes', 'cutscenes'].forEach(k => collectIds(out[k]));
+    collectIds(out.terrain?.surfaces);
+
+    let compiled = null;
+    try { if (root.WorkbenchTerrain?.compileTerrain && asArr(out.terrain?.surfaces).length) compiled = root.WorkbenchTerrain.compileTerrain(out); } catch (_) {}
+
+    const budget = budgetInfo(out, limits);
+    const maxNewVfx = Number.isFinite(opts.maxNewVfx) ? opts.maxNewVfx : 22;
+    const maxNewArt = Number.isFinite(opts.maxNewArt) ? opts.maxNewArt : 10;
+    const maxNewCutscenes = Number.isFinite(opts.maxNewCutscenes) ? opts.maxNewCutscenes : 8;
+    let addedVfx = 0, addedArt = 0, addedCutscenes = 0, addedEvents = 0;
+    let particleEstimate = budget.totalParticlesEstimate;
+    let artTotalWithVisual = budget.artWithVisualCount;
+
+    const canAddVfxItem = (count) => {
+      const c = clamp(Math.round(num(count, 32)), 8, limits.maxParticlesPerVfx);
+      return out.vfx.length < limits.maxVfxItems && addedVfx < maxNewVfx &&
+        (particleEstimate + c) <= limits.maxTotalParticles;
+    };
+    const canAddArtItem = () => artTotalWithVisual < limits.maxArtItems && addedArt < maxNewArt;
+    const canAddCs = () => out.cutscenes.length < 80 && addedCutscenes < maxNewCutscenes;
+
+    const hasSetVfx = (list, targetId, on) => asArr(list).some(a => a?.type === 'set_vfx' && a.targetId === targetId && (a.active !== false) === Boolean(on));
+    const pushSetVfx = (listOwner, key, targetId, on) => {
+      if (!Array.isArray(listOwner[key])) listOwner[key] = [];
+      if (!hasSetVfx(listOwner[key], targetId, on)) listOwner[key].push({ type: 'set_vfx', targetId, active: Boolean(on) });
+    };
+    const hasCsAction = (list, cid) => asArr(list).some(a => a?.type === 'play_cutscene' && (a.cutsceneId || a.targetId) === cid);
+    const pushPlayCs = (listOwner, key, cid) => {
+      if (!Array.isArray(listOwner[key])) listOwner[key] = [];
+      if (!hasCsAction(listOwner[key], cid)) listOwner[key].push({ type: 'play_cutscene', cutsceneId: cid });
+    };
+    const hasArtVis = (list, targetId, vis) => asArr(list).some(a => a?.type === 'set_art_visible' && a.targetId === targetId && (a.visible !== false) === Boolean(vis));
+    const pushArtVis = (listOwner, key, targetId, vis) => {
+      if (!Array.isArray(listOwner[key])) listOwner[key] = [];
+      if (!hasArtVis(listOwner[key], targetId, vis)) listOwner[key].push({ type: 'set_art_visible', targetId, visible: Boolean(vis) });
+    };
+
+    const vfxStyleFor = (row) => {
+      const text = `${row.title} ${row.visualIntent} ${row.triggerCondition?.description || ''}`;
+      if (row.category === 'visual_guidance') return { kind: 'beam_trail', color: '#ffd166', secondaryColor: '#fff3c4', radius: 5.2, count: 16, opacity: 0.55, speed: 0.8, assetType: '远景地标光柱半透明渐变材质', assetDesc: '竖向 UV 滚动 + 顶端渐隐的引导光柱材质' };
+      if (row.category === 'story_performance') return { kind: 'magic_circle', color: '#b98cff', secondaryColor: '#f3e8ff', radius: 3.5, count: 40, opacity: 0.88, speed: 1.1, assetType: '剧情法阵序列帧与符文贴图', assetDesc: '多层旋转符文 + 聚能亮边贴图，支持缩放强度曲线' };
+      if (/解锁|封印|unlock/i.test(text)) return { kind: 'ring_wave', color: '#ffd166', secondaryColor: '#fff7d6', radius: 4.2, count: 24, opacity: 0.85, speed: 1.5, assetType: '解锁扩散冲击环贴图材质', assetDesc: '外扩能量波纹与边缘辉光材质，支持一次性爆发后快速消散' };
+      return { kind: 'magic_circle', color: '#39f0d8', secondaryColor: '#d8fffa', radius: 2.8, count: 36, opacity: 0.86, speed: 1.25, assetType: '机关激活法阵/能量环贴图', assetDesc: '高对比青色能量环贴图，激活时高亮、随后回落为常亮弱光' };
+    };
+
+    const nodes = asArr(out.storyNodes);
+    const nodeIndexOf = (id) => nodes.findIndex(n => n.id === id);
+    const findNextNode = (node) => {
+      const i = nodeIndexOf(node.id);
+      if (i < 0 || !nodes.length) return null;
+      // Prefer nodes that declare this node as prereq, else next node in list order.
+      return nodes.find((n, idx) => idx !== i && asArr(n.prereqs).includes(node.id)) || nodes[i + 1] || null;
+    };
+    const findNodeById = id => nodes.find(n => n.id === id) || null;
+
+    // Add one feedback VFX + short deterministic cutscene and bind to its real trigger actions.
+    const bindRow = (row) => {
+      const style = vfxStyleFor(row);
+      const count = style.count;
+      if (!canAddVfxItem(count)) { warnings.push(`预算已满，跳过为「${row.title}」新增 ${style.kind} 占位特效`); return; }
+
+      const keyHash = hashStr(row.id);
+      const keySlug = cleanIdPart(row.storyNodeId || row.ruleId || row.id, 22);
+      const vfxId = uniqueId(`avd_vfx_${keySlug}_${keyHash}`, allExistingIds);
+      const pos = asArr(row.position).slice(0, 3);
+      const x = num(pos[0]), z = num(pos[1]);
+      const gy = groundYAt(out, x, z, num(pos[2], 0), compiled);
+      const vy = round2(gy + (style.kind === 'magic_circle' ? 0.06 : 0.05));
+
+      const vfxItem = {
+        id: vfxId,
+        name: `${CATEGORIES[row.category]?.short || '视觉'}占位·${(row.storyNodeTitle || row.title || '').slice(0, 14)}`,
+        kind: style.kind,
+        position: [round2(x), round2(z), vy],
+        groundSnap: true,
+        radius: style.radius,
+        count,
+        color: style.color,
+        secondaryColor: style.secondaryColor,
+        size: 0.24,
+        speed: style.speed,
+        opacity: style.opacity,
+        loop: true,
+        active: false,
+        seed: 100 + (parseInt(keyHash.slice(0, 4), 36) % 900),
+        intentCategory: row.category,
+        purpose: row.visualIntent,
+        assetHint: { assetType: style.assetType, description: style.assetDesc, priority: row.formalAssetNeed?.priority || 'medium' },
+      };
+      out.vfx.push(vfxItem);
+      addedVfx += 1;
+      particleEstimate += count;
+
+      // Locate the REAL trigger list to append on-actions to.
+      let ownerList = null;
+      if (row.triggerCondition?.ruleId) {
+        ownerList = [...asArr(out.events), ...asArr(out.links)].find(r => r.id === row.triggerCondition.ruleId) || null;
+      }
+      const storyNode = row.storyNodeId ? findNodeById(row.storyNodeId) : null;
+
+      // Generate short non-hijacking cutscene for fixed lifecycle + previewable track (camera track only for story beats).
+      let csId = null;
+      if (canAddCs()) {
+        csId = uniqueId(`avd_cs_${keySlug}_${keyHash}`, allExistingIds);
+        const dur = row.category === 'story_performance' ? 5.0 : 4.2;
+        const tracks = [
+          { type: 'vfx', targetId: vfxId, t: 0.05, endT: round2(dur - 0.35), action: 'start' },
+          { type: 'subtitle', t: 0.05, endT: round2(dur - 0.35), speaker: CATEGORIES[row.category]?.label || '视觉反馈', text: row.visualIntent.slice(0, 72), mood: row.category === 'gameplay_feedback' && DAMAGE_HINT_RE.test(row.title + row.visualIntent) ? 'alert' : 'normal' },
+          { type: 'signal', t: round2(dur - 0.2), onceOnSkip: true, actions: [{ type: 'set_vfx', targetId: vfxId, active: false }] },
+        ];
+        if (row.category === 'story_performance') {
+          tracks.unshift({
+            type: 'camera',
+            keyframes: [
+              { t: 0, pos: [round2(x - 8), round2(z - 11), round2(vy + 7)], lookAt: [round2(x), round2(z), round2(gy + 1.2)], fov: 42, ease: 'easeOut' },
+              { t: dur, pos: [round2(x - 5.5), round2(z - 9), round2(vy + 5.5)], lookAt: [round2(x), round2(z), round2(gy + 1.3)], fov: 38, ease: 'easeInOut' },
+            ],
+          });
+        }
+        out.cutscenes.push({
+          id: csId, name: `反馈演出·${(row.storyNodeTitle || row.title || '').slice(0, 16)}`,
+          duration: dur, skippable: true, once: false, returnControl: true, tracks,
+        });
+        addedCutscenes += 1;
+      }
+
+      if (ownerList) {
+        if (!Array.isArray(ownerList.actions)) ownerList.actions = [];
+        pushSetVfx(ownerList, 'actions', vfxId, true);
+        if (csId) pushPlayCs(ownerList, 'actions', csId);
+      }
+      if (storyNode) {
+        // Avoid auto-firing onEnter loop on trivial explore rows unless storyNode is required; row itself is required.
+        pushSetVfx(storyNode, 'onEnterActions', vfxId, true);
+        if (csId) pushPlayCs(storyNode, 'onEnterActions', csId);
+        // Extra explicit end binding on non-instant completion OR paired node completion.
+        if (asArr(storyNode.objectives).some(o => o?.type && o.type !== 'enter_zone')) {
+          pushSetVfx(storyNode, 'onCompleteActions', vfxId, false);
+        } else if (!csId) {
+          // Fallback closure on next node enter via declarative event rule when cutscene not added.
+          const nextN = findNextNode(storyNode);
+          if (nextN) {
+            const offRuleId = uniqueId(`avd_ev_off_${cleanIdPart(nextN.id, 24)}_${keyHash}`, allExistingIds);
+            out.events.push({ id: offRuleId, name: `关闭引导特效·${storyNode.title || storyNode.id}`, triggerType: 'node_enter', from: [nextN.id], actions: [{ type: 'set_vfx', targetId: vfxId, active: false }] });
+            addedEvents += 1;
+          }
+        }
+      }
+
+      // Story performance optional visible key-prop art reveal bound to same real trigger.
+      if (row.category === 'story_performance' && canAddArtItem() && opts.addStoryProps !== false) {
+        const artId = uniqueId(`avd_art_relic_${keySlug}_${keyHash}`, allExistingIds);
+        out.art.push({
+          id: artId, name: `剧情关键物占位·${(storyNode?.title || '').slice(0, 10)}`,
+          kind: 'crystal', position: [round2(x + 1.2), round2(z), round2(gy)], groundSnap: true,
+          visible: false, seed: 77, collision: { solid: false, walkable: false },
+          material: { color: '#7b61ff', accent: '#c4b5fd', emissive: '#9b6bff', emissiveIntensity: 0.85 },
+          components: [
+            { shape: 'cylinder', radius: 0.55, height: 0.35, offset: [0, 0.17, 0] },
+            { shape: 'crystal_spire', radius: 0.42, height: 2.1, count: 4, offset: [0, 0.35, 0] },
+            { shape: 'glow_core', radius: 0.28, offset: [0, 2.6, 0] },
+          ],
+          light: { type: 'point', color: '#a78bfa', intensity: 1.6, distance: 10, flicker: 0.12 },
+          intentCategory: 'story_performance',
+          visualIntent: `关键剧情道具/封印核心显现占位：表达「${row.title}」中叙事状态已改变`,
+          assetHint: { assetType: '关键剧情道具高精度网格与自发光材质', description: '替换程序化石座+晶簇组合为正式剧情道具，配独立出现光效与音效同步点', priority: 'high' },
+        });
+        addedArt += 1;
+        artTotalWithVisual += 1;
+        // Persistent world-state reveal: art starts hidden (visible:false) and is shown by the real trigger.
+        if (ownerList) pushArtVis(ownerList, 'actions', artId, true);
+        if (storyNode) pushArtVis(storyNode, 'onEnterActions', artId, true);
+      }
+    };
+
+    // Analyze initial missing items and bind them first (gameplay/story priorities first).
+    const initialAnalysis = analyzeArtVfxCompleteness(out, { brief, requireGuidance: opts.requireGuidance });
+    const priorityRank = r => (r.category === 'gameplay_feedback' ? 0 : (r.category === 'story_performance' ? 1 : (r.category === 'visual_guidance' ? 2 : 3)));
+    const sortedMissing = [...initialAnalysis.missingItems].sort((a, b) => priorityRank(a) - priorityRank(b));
+    for (const row of sortedMissing) bindRow(row);
+
+    // Region-bound atmosphere layer (only when brief asks for atmosphere or opts.forceAtmosphere).
+    const plan = planArtVfxForBrief(brief, out.meta?.designIntent || null, opts);
+    if ((plan.categories.space_atmosphere.requested || opts.forceAtmosphere) && opts.addAtmosphere !== false) {
+      const rawCandidates = nodes.filter(n => n && (ATMOS_RE.test(`${n.title || ''} ${n.description || ''}`) || n.kind === 'explore' || n.kind === 'intro'));
+      const candidates = rawCandidates.filter(n => Boolean(findNextNode(n)) || asArr(n.objectives).some(o => o?.type && o.type !== 'enter_zone'));
+      const pool = candidates.length ? candidates : nodes.filter(n => Boolean(findNextNode(n))).slice(0, 1);
+      for (const n of pool.slice(0, 3)) {
+        if (!n?.id) continue;
+        const detId = `avd_atmo_${cleanIdPart(n.id, 30)}`;
+        if (out.vfx.some(v => v.id === detId || (v.intentCategory === 'space_atmosphere' && asArr(n.onEnterActions).some(a => a.targetId === v.id)))) continue;
+        const kind = /余烬|火|火星|embers/i.test(brief) ? 'embers' : (/雪|叶|飘落|孢子|尘埃/.test(brief) ? 'particles' : 'fog_patch');
+        const count = kind === 'fog_patch' ? 28 : 40;
+        if (!canAddVfxItem(count)) { warnings.push('预算不足，跳过额外的区域氛围占位粒子'); break; }
+        const pos = Array.isArray(n.position) ? n.position : [0, 0, 0];
+        const gy = groundYAt(out, num(pos[0]), num(pos[1]), num(pos[2], 0), compiled);
+        out.vfx.push({
+          id: detId, name: `区域氛围占位·${(n.title || n.id).slice(0, 12)}`, kind,
+          position: [round2(num(pos[0])), round2(num(pos[1])), round2(gy + (kind === 'fog_patch' ? 0.1 : 0.4))],
+          groundSnap: true, radius: kind === 'fog_patch' ? 10 : 8, count,
+          color: kind === 'embers' ? '#ffb36b' : '#b7d8d2', size: kind === 'fog_patch' ? 2.2 : 0.22,
+          speed: kind === 'fog_patch' ? 0.25 : 0.4, opacity: kind === 'fog_patch' ? 0.26 : 0.65,
+          loop: true, active: false,
+          intentCategory: 'space_atmosphere',
+          purpose: `随「${n.title || n.id}」区域进入开启的低对比氛围粒子，离开/进入下一节点关闭，烘托空间深度`,
+          assetHint: { assetType: kind === 'fog_patch' ? '软粒子体积雾贴图' : '飘落微粒序列帧材质', description: '低亮度环境氛围层，需开启软粒子与深度淡出', priority: 'low' },
+        });
+        addedVfx += 1;
+        particleEstimate += count;
+        pushSetVfx(n, 'onEnterActions', detId, true);
+        const nextN = findNextNode(n);
+        if (nextN) pushSetVfx(nextN, 'onEnterActions', detId, false);
+        else pushSetVfx(n, 'onCompleteActions', detId, false);
+      }
+    }
+
+    // Ensure nodes with explicit cutsceneId actually play it on enter (runtime only auto-plays play_cutscene actions).
+    for (const n of nodes) {
+      if (n?.cutsceneId && out.cutscenes.some(c => c.id === n.cutsceneId) && !hasCsAction(n.onEnterActions, n.cutsceneId)) {
+        pushPlayCs(n, 'onEnterActions', n.cutsceneId);
+      }
+    }
+
+    // Self-check with real validators and budget; rollback additions if we introduce new errors.
+    const countRuleErrors = (m) => {
+      try { return root.WorkbenchGeometry?.validateTriggerRules ? root.WorkbenchGeometry.validateTriggerRules(m) : []; }
+      catch (e) { return [{ code: 'exception', msg: String(e?.message || e) }]; }
+    };
+    const runValidate = (m) => {
+      try {
+        if (root.WorkbenchValidate?.validate) return root.WorkbenchValidate.validate(m);
+        if (root.WorkbenchNextGen?.validateNextGen) {
+          const nv = root.WorkbenchNextGen.validateNextGen(m);
+          return { errors: nv.errors || [], warnings: nv.warnings || [] };
+        }
+      } catch (e) { return { errors: [{ code: 'validate-exception', msg: String(e?.message || e) }], warnings: [] }; }
+      return { errors: [], warnings: [] };
+    };
+
+    const baseVal = runValidate(input);
+    const baseRuleErr = countRuleErrors(input);
+    let val = runValidate(out);
+    let ruleErr = countRuleErrors(out);
+    const addedIds = new Set([...out.vfx.map(v => v.id).filter(id => !asArr(input.vfx).some(x => x.id === id)),
+      ...out.art.map(a => a.id).filter(id => !asArr(input.art).some(x => x.id === id)),
+      ...out.cutscenes.map(c => c.id).filter(id => !asArr(input.cutscenes).some(x => x.id === id))]);
+    const newRuleIds = new Set(out.events.map(e => e.id).filter(id => !asArr(input.events).some(x => x.id === id)));
+
+    if (val.errors.length > baseVal.errors.length || ruleErr.length > baseRuleErr.length ||
+        [...val.errors, ...ruleErr].some(e => addedIds.has(String(e?.id)) || newRuleIds.has(String(e?.id)))) {
+      warnings.push('自检发现新增视觉元素触发校验错误，已自动回退本次新增编排以保证地图零新增错误');
+      out.vfx = deepClone(asArr(input.vfx));
+      out.art = deepClone(asArr(input.art));
+      out.cutscenes = deepClone(asArr(input.cutscenes));
+      out.events = deepClone(asArr(input.events));
+      out.storyNodes = deepClone(asArr(input.storyNodes));
+      out.links = deepClone(asArr(input.links));
+      val = runValidate(out);
+      ruleErr = countRuleErrors(out);
+    }
+
+    if (!budgetInfo(out, limits).ok) warnings.push('警告：编排后预算检查接近或达到上限，请通过 analyzeArtVfxCompleteness().budget 复核');
+    // Non-enumerable diagnostics: keeps deepStrictEqual / JSON idempotency checks clean.
+    try {
+      Object.defineProperty(out, 'artVfxReport', {
+        enumerable: false,
+        configurable: true,
+        value: {
+          addedVfx: out.vfx.length - asArr(input.vfx).length,
+          addedArt: out.art.length - asArr(input.art).length,
+          addedCutscenes: out.cutscenes.length - asArr(input.cutscenes).length,
+          addedEvents: out.events.length - asArr(input.events).length,
+          validationErrorCount: val.errors.length,
+          triggerRuleErrorCount: ruleErr.length,
+          warnings,
+          completeness: analyzeArtVfxCompleteness(out, { brief }).completenessScore,
+        },
+      });
+    } catch (_) {}
+    return out;
+  }
+
+  // Concise Chinese markdown summary for Agent replies and design review packets.
+  function formatRequirementTableMarkdown(table) {
+    const rows = Array.isArray(table) ? table : [];
+    const statusLabel = { bound: '已绑定', missing_feedback: '待补齐', quiet_no_fx_needed: '安静豁免' };
+    const catLabel = key => CATEGORIES[key]?.label || key;
+    const lines = [
+      '| 剧情节点 | 类别 | 需求/占位 | 触发条件 | 时长 | 绑定状态 | 正式资产需求 |',
+      '|---|---|---|---|---|---|---|',
+    ];
+    for (const r of rows.slice(0, 40)) {
+      const nodeTitle = r.storyNodeTitle ? `${r.storyNodeTitle}${r.storyNodeId ? ` (${r.storyNodeId})` : ''}` : '—';
+      const ph = r.placeholder?.present ? (r.placeholder.kindLabels || []).slice(0, 3).join('、') || '有占位' : '无占位';
+      const dur = r.durationSec ? `${r.durationSec.value}s${r.durationSec.estimated ? '（估计）' : ''}` : '—';
+      const asset = r.formalAssetNeed?.needed ? `${r.formalAssetNeed.priority || 'medium'}: ${r.formalAssetNeed.assetType || ''}` : '无需专属资产';
+      lines.push(`| ${nodeTitle} | ${catLabel(r.category)} | ${r.title} / ${ph} | ${(r.triggerCondition?.description || '').replace(/\|/g, '/')} | ${dur} | ${statusLabel[r.status] || r.status}（${r.boundByEvent ? '事件绑定' : '非事件绑定'}） | ${asset} |`);
+    }
+    if (!rows.length) lines.push('| — | — | 暂无需求条目 | — | — | — | — |');
+    return lines.join('\n');
+  }
+
+  const api = {
+    VERSION: '1.0.0',
+    CATEGORIES: deepClone(CATEGORIES),
+    planArtVfxForBrief,
+    composeArtVfxForMap,
+    analyzeArtVfxCompleteness,
+    formatRequirementTableMarkdown,
+  };
+  root.WorkbenchArtVfxDirector = api;
+  if (typeof module === 'object' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
 

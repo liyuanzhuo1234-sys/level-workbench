@@ -48,3 +48,12 @@ When a rock, tree, pillar, prop, or clue must behave like legacy level whitebox 
 ## 5. Budgets & Pure Whitebox Parity
 - Respect `ART_BUDGET_LIMITS`: `<= 180` art items, `<= 32` components per item, `<= 400` instances per scatter group (`<= 1600` total).
 - Toggling `美术/特效` ↔ `纯白盒` (`view3d.setShowArtVfx(false)`) hides decorative art cleanly without mutating map JSON or breaking gameplay colliders.
+## 6. 主动视觉编排与需求表（Art / VFX Orchestration）
+
+美术不是关卡完成后的可选装饰：在设计地形、敌人与路线时，必须同步考虑空间氛围、玩法反馈、剧情表现与视觉引导。使用共享运行时 `WorkbenchArtVfxDirector`（位于 `core.js` 末尾），不临时写关卡专用脚本。
+
+- **可交互/关键道具归位原则不变**：能被 F 交互、有玩法规则或需要真实碰撞的道具继续放在 `objects[]`（可附 `object.visual`）；`art[]` 用于远景地标、祭坛发光核心、环境晶簇，或通过 `set_art_visible` 控制的“关键道具显现/封印解除外观”表现层。
+- **绑定世界状态**：生成的显现道具默认 `visible: false`，由触发它的真实 `events[].actions` 或 `storyNodes[].onEnterActions` 执行 `{ type: "set_art_visible", targetId, visible: true }`。未被任何动作或轨道引用的美术不会算作 `boundByEvent`。
+- **落地与坐标**：`position` 使用平面约定 `[x, z, y]`（Three.js 中映射为 `(x, y, -z)`）。`groundSnap: true` 本身不会重新采样地面高度，必须先用 `WorkbenchTerrain.sampleSurfaceAt` 或楼层高程算出 `y` 再写入 `position[2]`，非交互摆件设 `collision: { solid: false, walkable: false }`。
+- **正式资产意图字段**：允许在 `art[]` 上附带 `intentCategory`（四类之一：`space_atmosphere` / `gameplay_feedback` / `story_performance` / `visual_guidance`）、`visualIntent`（中文视觉意图）与 `assetHint: { assetType, description, priority }`。
+- **需求表与预算**：用 `analyzeArtVfxCompleteness(map)` 自动生成需求表；生成后必须满足 `ART_BUDGET_LIMITS`（含 `art[]` + `objects[].visual` 总数不超过 `maxArtItems`）且 `validate` 零新增错误。完整契约见 `references/art-vfx-orchestration.md`。

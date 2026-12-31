@@ -202,3 +202,89 @@ All v2 extensions are optional and 100% backward-compatible with `AI_MAP_SPEC v1
   - If history snapshot persistence fails while the main map saves, the response explicitly sets `historyDegraded: true`, `rollbackCapability: "degraded"`, and `persistenceWarnings`.
 - **Drafts vs Clean Maps**:
   - Pass `allowDraft: true` to save a work-in-progress map that still has Hard Constraints. The response sets `hardConstraintsPassed: false` and `draftStatus: "draft_with_hard_constraints"`. Never describe such a draft as passing all Hard Constraints.
+
+## 6. NPC Faction & Behavior Schema, NPC Triggers/Actions & Story State Objectives (v2.2)
+
+NPC 与敌人统一存放在 `enemies[]`，复用同一移动与多层 A* 寻路体系（不新增独立友方数组）。
+
+```jsonc
+// enemies[] item
+{
+  "id": "npc_villager", "name": "引路村民", "floorId": "1F", "surfaceId": "ts_village", "center": [2, 3],
+  "tier": "normal", "branch": "main", "speed": 3.6, "hp": 120,
+  "faction": "friendly", // friendly | neutral | hostile (默认 hostile；有 behavior.mode 未写 faction 默认 friendly)
+  "behavior": {
+    "mode": "lead",               // idle | lead (别名 guide) | follow | wait | escort | patrol
+    "routePoints": [[10, 3], [22, 5, 0], { "point": [30, 8], "stay": { "message": "断桥未修好，等机关开启", "waitFor": { "ruleId": "ev_fix_bridge" } } }, [42, 12]],
+    "routeId": "rt_guide_alt",    // 可选，引用 routes[].id（routePoints 非空优先）
+    "toPoint": [42, 12],          // 或 toRoomId / toSurfaceId（终点/等待点）
+    "speed": 3.6,                 // 默认 enemy.speed 或 3.2
+    "followDistance": 2.6,        // follow 保持间距
+    "followRange": 12,            // 进出跟随范围事件默认判定距离
+    "waitDistance": 10,           // lead/escort 玩家掉队停等阈值
+    "resumeDistance": 7,          // 玩家回到此距离内继续（须 < waitDistance）
+    "arriveRadius": 1.2,          // 到达判定半径
+    "timeoutSec": 0,              // 行为总超时秒数（>0 超时判失败）
+    "blockTimeoutSec": 3,         // 持续 blocked 多少秒触发 npc_blocked（onUnreachable:"fail" 时也判失败）
+    "lagTimeoutSec": 0,           // 掉队等待超过多少秒判 lag_timeout（0 无限等）
+    "onPlayerLag": "wait",        // wait | continue
+    "onUnreachable": "wait",      // wait（blocked 周期重寻路，恢复后自动继续） | fail
+    "damageable": false,          // escort 默认 true；其余友方默认 false
+    "failOnDeath": false,         // escort 默认 true
+    "failOnHpPercent": 0,         // 低于该生命百分比判 injured 失败（0–100，默认 0）
+    "nextMode": "follow"          // 可选：完成后自动切到指定模式；默认停在 arrived
+  }
+}
+```
+
+### 6.1 运行时统一行为状态 `aiState`
+`idle`（待命）/ `moving`（移动）/ `following`（跟随）/ `waiting`（等待，`waitReason` 为 `player_lag` / `stay` / `point_wait` / `timeout_wait`）/ `blocked`（受阻，自动周期重寻路）/ `arrived`（到达）/ `failed`（失败，`failedReason` 为 `npc_dead` / `injured` / `lag_timeout` / `timeout` / `unreachable`）。
+
+### 6.2 新增触发器（写在 `events[]`，`from` 为 NPC 实体 ID 数组）
+`npc_arrived`、`npc_follow_range_enter`、`npc_follow_range_leave`、`npc_behavior_complete`、`npc_blocked`、`npc_escort_failed`、`npc_behavior_failed`。
+- `npc_arrived.triggerConfig`: `toPoint` ([x,z]) / `radius` / `roomId` / `surfaceId` / `mode`（空间过滤在 NPC 到达指定处时即触发，支持沿途检查点；无空间过滤时在行为终点 `arrived` 触发）。只看 NPC 真实位置，玩家位置不影响触发。
+- `npc_follow_range_*` 的 `triggerConfig.distance`（别名 `radius`）指定判定距离。
+- `repeatable`（默认 false）控制是否可反复触发；支持通用 `delaySec`、`require` ("all"/"any")。
+
+### 6.3 新增动作（写在 `actions[]`）
+| type | 必填 | 可选字段 |
+|---|---|---|
+| `set_npc_behavior` | `targetId` | `mode` 及所有 behavior 参数覆盖（routePoints/routeId/toPoint/toRoomId/followDistance/waitDistance/speed/arriveRadius/timeoutSec/lagTimeoutSec/stay/nextMode 等，也可包在 `behaviorPatch` 里）；立即切换运行时 mode 与 aiState |
+| `start_npc_behavior` | `targetId` | 同 `set_npc_behavior`；不传 mode 则按地图配置启动 |
+| `pause_npc_behavior` | `targetId` | 无（原地暂停，`paused:true`、`aiState:"idle"`，冻结超时与掉队计时） |
+| `resume_npc_behavior` | `targetId` | 无（解除暂停继续剩余行动；对存活失败/中断 NPC 可重新出发） |
+| `damage_npc` | `targetId` | `damage`（默认 25，真实扣血） |
+
+### 6.4 `storyNodes` 真实 NPC 状态目标与失败
+- `objectives[]` 支持：`enter_zone`、`kill_enemies`、`activate_trigger`、`interact`、`complete_cutscene`、`npc_arrived` (`npcId`, 可选 `point`/`radius`/`roomId`/`surfaceId`/`mode`)、`escort_complete` (`npcId`)、`npc_behavior_complete` (`npcId`, 可选 `mode`)、`npc_alive` (`npcId`)。未知 `type` 报 schema 错误且运行时绝不自动完成。
+- 失败：`storyNodes[].failOnNpcFail`（NPC id 或数组）、`onFailActions`；节点失败进入 `getStorySnapshot().failed`，复活并重启该 NPC 行为会自动清除对应失败标记以支持重试。
+- 旧地图无 `behavior`/`faction` 的 `enemies` 完全走旧有警戒、追击与移动逻辑，保持兼容。
+
+## 7. 运行时能力目录与预检契约、Bidirectional Space Plan (v2.2)
+
+- **能力目录同源生成**：`G.ACTION_SPECS`、`G.TRIGGER_RULE_SPECS` 同时被 `validateTriggerRules` 和 `G.getRuntimeCapabilityCatalog(opts)` 使用；目录包含 `allActionTypes`、`allTriggerTypes`、`actions[]`（requiredFields/optionalFields/fields/example/invalidAliasesToAvoid）、`triggers[]`（fromRule/triggerConfigFields/example）与 `commonMistakes`。
+- **预检错误即指南**：动作 `type` 未知时 `msg` 与 `suggestion` 直接给出正确替代（如 `set_state` → `set_object_state`（targetId, state）或 `set_door`（targetId, state）），`correctExample` 用地图真实存在的 ID 填充。引用字段（`targetId`、`nodeId`、`cutsceneId` 等）与 `set_object_state.state` 不存在都会作为硬约束报错，并列出可用 ID/状态。`spawn_wave` 混入 friendly/neutral NPC 报 `spawn-wave-nonhostile`；`kill_all` 无非敌对来源报 `kill-all-no-hostile-source`。
+- **局部修复 surgicalPatch**：`preflight.surgicalPatch` 形如 `{ "upsertEvents": [{ "id": "ev_x", "actions": [/* 完整修正后的 actions 数组 */] }] }`。由于 `mergeEntityFields` 对实体字段做深合并（数组整体替换），未列出的 `from`、`triggerType`、`triggerConfig`、`to` 保持不变；提交 `apply_patch` 时设 `mergeMode:"merge"`、`autoSnap:false`、`expectedRevision` 即可只改出错字段。对空间段错误则只 patch `meta.spacePlan`、对应 Room/terrain.surfaces 或 door 字段。
+
+### 7.1 `meta.spacePlan` 与双向空间硬约束
+- `meta.spacePlan.segments[]`：`{ "id", "label", "semantics": "outdoor_terrain" | "indoor_room", "spaceId" }`（`meta.spacePlan.segments` 非空时优先于 `meta.designIntent.spaceSemantics.segments`）。
+- 硬错误码：`space-segment-unbound`、`space-segment-id-unknown`、`space-outdoor-uses-room`、`space-outdoor-surface-unwalkable`、`space-indoor-not-room`、`indoor-segment-missing-room`、`space-indoor-room-type`、`space-indoor-room-roof`、`space-indoor-room-noroof`、`space-indoor-room-wallless`、`space-indoor-room-all-open`、`space-segment-no-walkable-ground`、`space-seam-indoor-outdoor-unreachable`、`space-seam-unreachable`。
+- 旧地图（两者都无）不触发段绑定硬校验、不自动重构；仅给非阻断警告 `outdoor-room-name-suspect`。
+
+
+## 对白与主线指引
+
+完整流程或原话须先逐项提取到 meta.flowManifest.items[]，每项 {id,kind:interaction|dialogue|cutscene|state_change|beat,summary,status:"implemented",bindings:{eventIds,dialogueIds,cutsceneIds,storyNodeIds,actionIds}}，只填写相关真实 ID 数组。对白逐句保留 verbatimLines:[{speaker,text}]，禁止缩写漏句。用 dialogues:[{id,lines:[{speaker,speakerId?,text,durationSec?}],advanceMode:"duration"或"interact",walkAndTalk,onCompleteActions,nextDialogueId?}] 和 play_dialogue(dialogueId)，dialogue_complete.from=[对白ID]，目标 complete_dialogue(dialogueId)。无法实现标 status:"missing" + missingReason，列出 flowAudit.missingRequired。主线任务/剧情/交互主动编排 storyNodes(branch:"main",step,prereqs,position,objectives)，HTML 默认隐藏路线并开启 meta.questGuide 动态寻路虚线，每步 guideTargetId 指向实际交互物/NPC/门，retryTargetId 指向失败救援点。用 upsertDialogues/upsertStoryNodes 局部修补。
+
+每个交互、对白、演出和状态变化分别登记。required 默认 true。interaction 绑定 interact 事件，dialogue 绑定 dialogueIds，演出绑定 cutsceneIds。每项原文与绑定序列按顺序、说话人与标点逐字比对。先保存原始清单，再生成运行时内容，禁止根据已生成的台词倒推清单。静态检查后试玩，每个必需事件核对 firedRules、dialogueHistory、任务状态和现场变化。
+
+示例：{"id":"dlg_1","trigger":{"type":"interact","sourceId":"guard"},"lines":[{"speaker":"守卫","speakerId":"guard","text":"跟紧我。","durationSec":3}],"walkAndTalk":true,"advanceMode":"duration","onCompleteActions":[{"type":"set_door","targetId":"gate","state":"open"}]}。trigger 也可选 npc_arrived、enter_zone、node_enter 或省略后从事件 actions 调用 {"type":"play_dialogue","dialogueId":"dlg_1"}，不要重复绑定。interact 推进按 F；nextDialogueId 接下一段，禁止循环。
+
+当需求提到 MMO、找路、任务文档或分段剧情，主动逐步设计可达目标。先定位玩家必须操作的机关，再把开门、过桥或护送目的地作为下一步。用 interact 或 activate_trigger 的 targetId，剧情用 position，跟随移动人物用 guideTargetId。失败补救用 retryTargetId。目标不可达时隐藏虚线，避免穿墙。主线完成后隐藏，侧线不抢导航；仅明确要求关闭时设 meta.questGuide:false。
+
+
+## 常驻任务物件与提示特效
+
+绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。
+
+例如绞盘的 states 为 [{"id":"idle","present":true,"interactable":false},{"id":"ready","present":true,"interactable":true}]。到达任务阶段用 set_object_state 切到 ready，交互后切回 idle。实测待机、可用、已用和重置四阶段，关掉特效时仍要能看见道具。移动轨迹和主线任务指引是两个独立的显示开关。

@@ -45,7 +45,7 @@
       combat: { enabled: false, playerMaxHp: 100, attackDamage: 34, attackRange: 2.9, attackArcDeg: 115, attackCooldown: 0.42, dodgeDistance: 3.4, dodgeDuration: 0.28, dodgeCooldown: 0.85, dodgeInvulnSec: 0.24 },
       story: { mode: 'continuous', activeNodeId: null, previewNodeId: null, entered: new Set(), completed: new Set() },
       cutscene: { active: false, paused: false, id: null, data: null, t: 0, duration: 0, camPose: null, subtitle: null, firedSignals: new Set(), playedOnce: new Set(), previewOnly: false, savedPositions: new Map() },
-      playerProxy: null, terrainRuntime: null, artRuntime: null, vfxRuntime: null, roofMeshes: [], trailLine: null, storyMarkers: new Map(),
+      playerProxy: null, terrainRuntime: null, artRuntime: null, vfxRuntime: null, roofMeshes: [], trailLine: null, trailVisible: true, storyMarkers: new Map(),
       animClock: 0,
       walkState: {
         footY: 0, vy: 0, grounded: true, airborne: false, coyoteTimer: 0, jumpBufferTimer: 0,
@@ -627,7 +627,34 @@
     }
 
 
+    const sceneStats = {fullBuilds:0, incrementalStateSyncs:0};
+    let stateVisuals = new Map(), visualOverrides = {}, worldDirty = false;
+    function registerVisual(id, update) {
+      if (!stateVisuals.has(id)) stateVisuals.set(id,[]);
+      stateVisuals.get(id).push(update);
+      update(visualOverrides[id]);
+    }
+    function syncVisuals() {
+      const values = ctx.overrides?.() || {};
+      worldDirty = false;
+      let changed = false;
+      for (const id of new Set([...Object.keys(visualOverrides),...Object.keys(values)])) {
+        if (visualOverrides[id] === values[id]) continue;
+        changed = true;
+        for (const update of stateVisuals.get(id)||[]) update(values[id]);
+      }
+      if (changed) {
+        visualOverrides = {...values};
+        sceneStats.incrementalStateSyncs++;
+        gl.mini.plan = null;
+        if (gl.sunShadow) gl.sunShadow.needsUpdate = true;
+      }
+    }
     function build() {
+      sceneStats.fullBuilds++;
+      stateVisuals = new Map();
+      visualOverrides = {...ctx.overrides?.()};
+      worldDirty = false;
       buildRouteReview(state.data);
       const THREE = gl.THREE;
       const data = state.data;
@@ -887,8 +914,10 @@
             pushPart(doorFrameParts, segmentBox(THREE, p, along(p, q, jamb), { y, height: clearTop, width: .26, material: doorFrameMat }));
             pushPart(doorFrameParts, segmentBox(THREE, along(q, p, jamb), q, { y, height: clearTop, width: .26, material: doorFrameMat }));
             if (opening.top <= cutH) pushPart(doorFrameParts, segmentBox(THREE, p, q, { y: y + opening.top - .08, height: .08, width: .26, material: doorFrameMat }));
-            if ((overrides[door.id] ?? door.initial ?? 'open') === 'closed') {
-              pick(segmentBox(THREE, along(p, q, jamb), along(q, p, jamb), { y, height: clearTop, width: .12, material: leafMaterial }), door.id, 'door');
+            {
+              const leaf = pick(segmentBox(THREE, along(p, q, jamb), along(q, p, jamb), { y, height: clearTop, width: .12, material: leafMaterial }), door.id, 'door');
+              leaf.userData.doorLeaf = true;
+              registerVisual(door.id,value=>{leaf.visible = (value ?? door.initial ?? 'open') === 'closed';});
             }
           }
         }
@@ -1007,8 +1036,15 @@
         gl.dyn.crates.clear();
         gl.dyn.plates.clear();
         const objectMaterials = new Map(), objectEdges = [];
+        // Keep switchable geometry out of merged static batches. Every variant retains
+        // its own art, outlines and hit volumes, so changing state only toggles visibility.
         for (const object of shown(data.objects)) {
           if (!object.points?.length || ['floor-finish', 'floor-inlay'].includes(object.kind)) continue;
+          const variants = object.states?.length && !G.normalizeMovableObject(object).enabled ? object.states : [null];
+          for (const variant of variants) {
+          const overrides = variant ? {...visualOverrides,[object.id]:variant.id} : visualOverrides;
+          const first = scene.children.length, edgeStart = objectEdges.length, staticStart = staticMeshes.length;
+          try {
           // Unified RuntimeEntity composition: active state (present/solid/height/points) + live crate pose!
           const caps = G.getObjectCapabilities
             ? G.getObjectCapabilities(data, object, { overrides, liveCrates: gl.playtest.crates })
@@ -1068,7 +1104,7 @@
                 scene.add(line);
               }
               const cx = box ? (box.minX + box.maxX) * 0.5 : 0, cz = box ? (box.minZ + box.maxZ) * 0.5 : 0;
-              if (isWalk() && object.kind === 'interaction') {
+              if (isWalk() && object.kind === 'interaction' && current.interactable !== false) {
                 const beacon = new THREE.Mesh(
                   new THREE.RingGeometry(.55, .72, 24),
                   new THREE.MeshBasicMaterial({ color: 0x36c2b4, side: THREE.DoubleSide, transparent: true, opacity: .75 }),
@@ -1077,9 +1113,9 @@
                 beacon.position.set(cx, y + .05, -cz);
                 scene.add(beacon);
               }
-              if (Array.isArray(object.states) && object.states.length) {
+              if (current.interactable !== false && Array.isArray(object.states) && object.states.length) {
                 const stId = String(current.stateId || '').toLowerCase();
-                const active = ['open', 'on', 'active', 'pressed', 'unlocked', 'true', '1'].includes(stId);
+                const active = ['open', 'on', 'ready', 'active', 'pressed', 'unlocked', 'true', '1'].includes(stId);
                 const ring = new THREE.Mesh(
                   new THREE.RingGeometry(.32, .48, 20),
                   new THREE.MeshBasicMaterial({ color: active ? 0x58d68d : 0xe0a43b, side: THREE.DoubleSide, transparent: true, opacity: .85 }),
@@ -1182,7 +1218,7 @@
             );
             marker.position.set(x, y + .25, -z);
             staticMeshes.push(pick(marker, object.id, 'object'));
-            if (isWalk() && object.kind === 'interaction') {
+            if (isWalk() && object.kind === 'interaction' && current.interactable !== false) {
               const beacon = new THREE.Mesh(
                 new THREE.RingGeometry(.55, .72, 24),
                 new THREE.MeshBasicMaterial({ color: 0x36c2b4, side: THREE.DoubleSide, transparent: true, opacity: .75 }),
@@ -1266,6 +1302,24 @@
             } else if (opacity === 1) {
               staticMeshes.push(mass);
             }
+          }
+          } finally {
+            if (variant) {
+              staticMeshes.length = staticStart;
+              const edges = objectEdges.splice(edgeStart);
+              if (edges.length) scene.add(mergedEdges(THREE,edges,new THREE.LineBasicMaterial({ color:0x5f5140, transparent:true, opacity:.4 })));
+              const parts = scene.children.slice(first);
+              const plate = gl.dyn.plates.get(object.id);
+              registerVisual(object.id,value=>{
+                const active = (value ?? object.initialState ?? object.states[0].id) === variant.id;
+                for (const part of parts) {
+                  part.userData.inactiveVariant = !active;
+                  part.visible = active && !(part.userData.isRoof && isIso() && !gl.isoWalls);
+                }
+                if (active && plate) gl.dyn.plates.set(object.id,plate);
+              });
+            }
+          }
           }
         }
         addDetailOutlines(THREE, scene, objectEdges, new THREE.LineBasicMaterial({ color: 0x5f5140, transparent: true, opacity: .4 }));
@@ -1394,7 +1448,8 @@
           const x = live ? live.x : enemy.center[0];
           const z = live ? live.z : enemy.center[1];
           const y = live ? live.y : elevationOf(enemy.floorId);
-          const color = TIER_COLORS[enemy.tier] || TIER_COLORS.normal;
+          const faction = G.resolveNpcFaction ? G.resolveNpcFaction(enemy) : (enemy.faction || 'hostile');
+          const color = faction === 'friendly' ? '#3fa796' : (faction === 'neutral' ? '#4f7fc8' : (TIER_COLORS[enemy.tier] || TIER_COLORS.normal));
           const lift = enemy.tier === 'boss' ? 1.3 : 1;
           const geometry = enemy.tier === 'elite' ? new THREE.OctahedronGeometry(.5) : new THREE.SphereGeometry(enemy.tier === 'boss' ? .62 : .36, 16, 12);
           let mat;
@@ -1423,7 +1478,7 @@
             ? G.resolveEnemySight(enemy, stealthRules)
             : { range: Number(enemy.sightRange) || 8.0, angleDeg: Number(enemy.sightAngle) || 65, yaw: ((enemy.facing ?? 0) * Math.PI) / 180, showSightRange: enemy.showSightRange === true };
           let cone = null;
-          if (sight.showSightRange) {
+          if (sight.showSightRange && faction === 'hostile' || (sight.showSightRange && faction !== 'hostile' && enemy.showSightRange === true)) {
             cone = buildSightCone(sight.range, sight.angleDeg, Boolean(live?.alerted));
             cone.position.set(x, y + .06, -z);
             cone.rotation.y = live ? live.yaw : sight.yaw;
@@ -1469,11 +1524,51 @@
               gl.patrolPickables.push(pHead);
               scene.add(pHead);
             }
+            // Behavior route polyline + waypoint markers + stay markers for NPC behavior orchestration (non-walk 3D view).
+            const beh = G.resolveNpcBehavior ? G.resolveNpcBehavior(enemy, data) : null;
+            if (beh && beh.points && beh.points.length) {
+              const isSel = state.selected === enemy.id;
+              const rCol = faction === 'friendly' ? (isSel ? 0x18e0a8 : 0x2bb593) : (faction === 'neutral' ? 0x4f7fc8 : 0xd97a26);
+              const groundYOfPt = (px, pz, fid) => {
+                if (data.terrain?.surfaces?.length && window.WorkbenchTerrain) {
+                  const th = window.WorkbenchTerrain.sampleSurfaceAt(data, px, pz, elevationOf(fid || enemy.floorId), { allowDrop: true });
+                  if (th && th.walkable) return th.y;
+                }
+                return elevationOf(fid || enemy.floorId);
+              };
+              const rawPts = [[x, y + 0.22, -z]];
+              for (const p of beh.points) {
+                const py = groundYOfPt(p.x, p.z, p.floorId);
+                rawPts.push(new THREE.Vector3(p.x, py + 0.22, -p.z));
+              }
+              if (rawPts[0] instanceof THREE.Vector3 === false) rawPts[0] = new THREE.Vector3(x, y + 0.22, -z);
+              const lineGeo = new THREE.BufferGeometry().setFromPoints(rawPts);
+              const lineMat = new THREE.LineDashedMaterial({ color: rCol, dashSize: isSel ? .7 : .45, gapSize: isSel ? .25 : .35, transparent: true, opacity: isSel ? 1 : .85 });
+              const line = new THREE.Line(lineGeo, lineMat);
+              line.computeLineDistances();
+              scene.add(line);
+              const wpMat = new THREE.MeshLambertMaterial({ color: rCol, emissive: rCol, emissiveIntensity: .3 });
+              const stayMat = new THREE.MeshLambertMaterial({ color: 0xf2c14e, emissive: 0xf2c14e, emissiveIntensity: .4 });
+              beh.points.forEach((p, pi) => {
+                const py = groundYOfPt(p.x, p.z, p.floorId);
+                const dot = new THREE.Mesh(new THREE.SphereGeometry(isSel ? .34 : .25, 12, 8), p.stay ? stayMat : wpMat);
+                dot.position.set(p.x, py + 0.3, -p.z);
+                dot.userData = { id: enemy.id, type: 'enemy' };
+                scene.add(dot);
+                const ringW = new THREE.Mesh(
+                  new THREE.RingGeometry(p.stay ? .48 : .32, p.stay ? .62 : .42, 20),
+                  new THREE.MeshBasicMaterial({ color: p.stay ? 0xf2c14e : rCol, side: THREE.DoubleSide, transparent: true, opacity: .85 })
+                );
+                ringW.rotation.x = -Math.PI / 2;
+                ringW.position.set(p.x, py + 0.08, -p.z);
+                scene.add(ringW);
+              });
+            }
           } else {
             const ring = new THREE.Mesh(
               new THREE.RingGeometry(.44, .58, 22),
               new THREE.MeshBasicMaterial({
-                color: live?.alerted ? 0xe03b2d : 0xd98a2b,
+                color: faction === 'friendly' ? 0x3fa796 : (faction === 'neutral' ? 0x4f7fc8 : (live?.alerted ? 0xe03b2d : 0xd98a2b)),
                 side: THREE.DoubleSide,
                 transparent: true,
                 opacity: live && (!live.alive || live.hidden) ? 0 : .78,
@@ -1605,10 +1700,11 @@
 
       // Real walked trajectory 3D ribbon line
       const trailGeo = new THREE.BufferGeometry();
-      trailGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, -999, 0, 0, -999, 0], 3));
+      trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(600*3), 3).setUsage(THREE.DynamicDrawUsage));
       gl.trailLine = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xffe07a, transparent: true, opacity: 0.85 }));
       gl.trailLine.frustumCulled = false;
       scene.add(gl.trailLine);
+      updateTrailMesh();
 
       scene.updateMatrixWorld(true);
       batchStaticMeshes(THREE, scene, staticMeshes);
@@ -1693,8 +1789,10 @@
     function buildStairRamps() {
       const data = state.data;
       if (!data) return { ramps: [], roomsByFloor: new Map(), elevMap: new Map(), elevationOf: () => 0 };
-      const overrides = ctx.overrides?.();
-      if (walkGeometry?.data === data && walkGeometry.revision === state.revision && walkGeometry.overrides === overrides) {
+      const overrides = ctx.overrides?.() || {};
+      const ovSig = JSON.stringify(overrides);
+      // overrides objects may be mutated in place (e.g. standalone HTML inline setOverride), so compare content signature, not reference.
+      if (walkGeometry?.data === data && walkGeometry.revision === state.revision && walkGeometry.overridesSig === ovSig) {
         return walkGeometry;
       }
       const floors = data.floors || [];
@@ -1724,7 +1822,7 @@
           if (rt?.present && rt.points?.length) staticObjects.push({ obj, rt });
         }
       }
-      walkGeometry = { data, revision: state.revision, overrides, ramps, roomsByFloor, elevMap, elevationOf, openingsByFloor, ladders, staticObjects, floorBlockers: new Map() };
+      walkGeometry = { data, revision: state.revision, overrides, overridesSig: ovSig, ramps, roomsByFloor, elevMap, elevationOf, openingsByFloor, ladders, staticObjects, floorBlockers: new Map() };
       return walkGeometry;
     }
 
@@ -2567,12 +2665,70 @@
       gl.playtest.lastNow = 0;
     }
 
+    let dialogueHud;
+    function showLine(d, index) {
+      const p = gl.playtest, l = d.lines[index];
+      const history = {dialogueId:d.id,index,speaker:l.speaker,text:l.text,startT:p.dialogueTime,endT:null};
+      p.dialogueHistory.push(history);
+      p.activeDialogue = {...history,speakerId:l.speakerId,walkAndTalk:d.walkAndTalk===true,
+        advanceMode:d.advanceMode || 'duration',durationSec:l.durationSec ?? Math.min(12,2.5+l.text.length*.08)};
+      if (!dialogueHud) {
+        dialogueHud = document.createElement('div');
+        dialogueHud.id = 'walkDialogue';
+        dialogueHud.setAttribute('aria-live','polite');
+        dialogueHud.style.cssText = 'position:absolute;bottom:16%;left:50%;transform:translateX(-50%);width:min(72%,680px);box-sizing:border-box;max-height:44%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;text-align:center;font:500 17px/1.6 system-ui;background:#10171dec;border:1px solid #c3ac7a88;color:white;border-radius:8px;padding:12px 18px;z-index:18';
+        $('gl3d').appendChild(dialogueHud);
+      }
+      dialogueHud.hidden=false;
+      dialogueHud.textContent=l.speaker+'：'+l.text+(d.advanceMode==='interact'?'   [F ▸]':'');
+      dialogueHud.scrollTop=0;
+    }
+    function playDialogue(id) {
+      const d = state.data?.dialogues?.find(x=>x.id===id);
+      if (!d?.lines?.length) return false;
+      const p=gl.playtest;
+      if (p.activeDialogue) p.dialogueQueue.push(d);
+      else showLine(d,0);
+      return true;
+    }
+    function advanceDialogue() {
+      const p=gl.playtest, a=p.activeDialogue;
+      if (!a) return false;
+      const d=state.data.dialogues.find(x=>x.id===a.dialogueId);
+      p.dialogueHistory[p.dialogueHistory.length-1].endT=p.dialogueTime;
+      if (a.index+1<d.lines.length) showLine(d,a.index+1);
+      else {
+        p.completedDialogues.add(d.id);
+        p.activated.add(d.id);
+        executeCutsceneActions(d.onCompleteActions);
+        for (const r of G.collectTriggerRules(state.data))
+          if (r.triggerType==='dialogue_complete' && r.from.includes(d.id)) checkRuleConditionAndFire(r);
+        if (d.nextDialogueId) playDialogue(d.nextDialogueId);
+        p.activeDialogue=null;
+        dialogueHud.hidden=true;
+        if (p.dialogueQueue.length) showLine(p.dialogueQueue.shift(),0);
+      }
+      return true;
+    }
+    function tickDialogue(dt) {
+      const p=gl.playtest;
+      p.dialogueTime+=dt;
+      const a=p.activeDialogue;
+      if (a && a.advanceMode!=='interact' && p.dialogueTime-a.startT+1e-8>=a.durationSec) advanceDialogue();
+    }
+
     function initPlaytest(force = false) {
       const data = state.data;
       if (!data) return;
       const sig = `${state.key}|${state.revision}`;
       if (!force && gl.playtest.mapSig === sig) return;
       gl.playtest.mapSig = sig;
+      questCache=questInfo=null;
+      Object.assign(gl.playtest,{activeDialogue:null, dialogueHistory:[], dialogueQueue:[], completedDialogues:new Set(),dialogueTime:0});
+      if (dialogueHud) dialogueHud.hidden=true;
+      gl.playtest._npcSpCache = null;
+      gl.playtest._npcSpCacheKey = '';
+      gl.playtest._npcSimTick = 0;
       gl.playtest.npcs.clear();
       gl.playtest.crates.clear();
       gl.playtest.carriedCrateId = null;
@@ -2587,6 +2743,8 @@
       gl.playtest.insideSources.clear();
       gl.playtest.progress.clear();
       gl.playtest.pendingDelays = [];
+      gl.playtest.npcArrivedInside = new Set();
+      gl.playtest.npcRangePrev = new Map();
       gl.playtest.activePrompt = null;
       gl.playtest.log = [];
       gl.playtest.telemetry = { t: 0, samples: [], acc: 0, damage: 0, killsWindow: 0, prevNearAlive: null, lastHp: gl.player.hp };
@@ -2656,10 +2814,14 @@
       gl.player.walkedDist = 0;
       gl.player.playTimeSec = 0;
       gl.player.trail = [];
+      updateTrailMesh();
       gl.player.anomalies = [];
       gl.player.clickTarget = null;
       gl.story.entered = new Set();
       gl.story.completed = new Set();
+      gl.story.unlocked = new Set();
+      gl.story.failed = new Set();
+      gl.story.failNotified = new Set();
       gl.story.activeNodeId = (data.storyNodes || [])[0]?.id || null;
       gl.cutscene.active = false;
       gl.cutscene.paused = false;
@@ -2667,6 +2829,14 @@
       gl.cutscene.subtitle = null;
       gl.cutscene.firedSignals = new Set();
       gl.cutscene.playedOnce = new Set();
+
+      // Reset VFX & Art state to map defaults so reset/reload never leaks runtime overrides.
+      if (gl.vfxRuntime?.setActive) {
+        for (const v of data.vfx || []) if (v && v.id) gl.vfxRuntime.setActive(v.id, v.active !== false);
+      }
+      if (gl.artRuntime?.setVisible) {
+        for (const a of data.art || []) if (a && a.id) gl.artRuntime.setVisible(a.id, a.visible !== false);
+      }
 
       for (const enemy of data.enemies || []) {
         if (!Array.isArray(enemy.center)) continue;
@@ -2681,8 +2851,44 @@
         const speed = G.resolveEnemySpeed ? G.resolveEnemySpeed(enemy) : (Number(enemy.speed) > 0 ? Number(enemy.speed) : 3.2);
         const maxHp = G.resolveEnemyHp ? G.resolveEnemyHp(enemy) : (Number(enemy.hp) > 0 ? Math.round(Number(enemy.hp)) : 100);
         const patrolCfg = G.resolveEnemyPatrol ? G.resolveEnemyPatrol(enemy, data) : { enabled: false, loop: true, point: null, roomId: null, floorId: enemy.floorId };
+        const faction = G.resolveNpcFaction ? G.resolveNpcFaction(enemy) : (enemy.faction || 'hostile');
+        const behavior = G.resolveNpcBehavior ? G.resolveNpcBehavior(enemy, data) : (enemy.behavior && typeof enemy.behavior === 'object' ? { mode: enemy.behavior.mode || 'idle' } : null);
         gl.playtest.npcs.set(enemy.id, {
           id: enemy.id,
+          faction,
+          behavior,
+          runtimeBehaviorRaw: enemy.behavior && typeof enemy.behavior === 'object' ? { ...enemy.behavior } : null,
+          behaviorMode: behavior ? behavior.mode : (patrolCfg.enabled ? 'patrol' : 'idle'),
+          aiState: behavior ? (behavior.mode === 'follow' ? 'following' : 'idle') : (faction !== 'hostile' ? 'idle' : 'idle'),
+          aiStateLabel: G.NPC_AI_STATE_LABELS ? G.NPC_AI_STATE_LABELS[behavior ? (behavior.mode === 'follow' ? 'following' : 'idle') : 'idle'] : '',
+          routeIndex: 0,
+          stayActive: null,
+          stayStarted: false,
+          stayElapsed: 0,
+          paused: false,
+          pausedMode: null,
+          behaviorTime: 0,
+          lagTime: 0,
+          blockedTime: 0,
+          blockReason: null,
+          _blockedFired: false,
+          repathTimer: 0,
+          navRetryCooldown: 0,
+          followActiveMove: false,
+          followGoalPos: null,
+          waitArrivedAtPoint: false,
+          failedReason: null,
+          waitReason: null,
+          movingNow: false,
+          externalMove: false,
+          _deathHandled: false,
+          arrivalLog: [],
+          completedModes: [],
+          completedEntries: [],
+          behaviorCompletedCount: 0,
+          lastCompletedMode: null,
+          escortActive: behavior?.mode === 'escort',
+          escortCompleted: false,
           name: enemy.name || enemy.id,
           roomId: enemy.roomId,
           surfaceId: enemy.surfaceId || null,
@@ -2710,7 +2916,7 @@
           patrolPoint: patrolCfg.point ? [...patrolCfg.point] : null,
           patrolFloorId: patrolCfg.floorId || enemy.floorId,
           alive: true,
-          hidden: Boolean(enemy.initialHidden || spawnTargets.has(enemy.id)),
+          hidden: Boolean(enemy.initialHidden || (spawnTargets.has(enemy.id) && !enemy.behavior && enemy.faction === undefined)),
           alerted: false,
           speed,
           movePath: null,
@@ -2725,6 +2931,7 @@
 
       // Auto-start patrol for visible enemies configured with autoPatrol + a patrol point/room
       for (const npc of gl.playtest.npcs.values()) {
+        if (npc.behavior) continue;
         if (!npc.autoPatrol || !npc.patrolPoint || npc.hidden || !npc.alive) continue;
         const res = dispatchNpcMove(npc, npc.patrolPoint[0], npc.patrolPoint[1], npc.patrolFloorId || npc.floorId, { patrol: npc.patrolLoop !== false });
         if (!res?.ok) {
@@ -2856,7 +3063,7 @@
       if (handle.ring) {
         handle.ring.visible = !npc.hidden && npc.alive;
         handle.ring.position.set(npc.x, npc.y + 0.05, -npc.z);
-        handle.ring.material.color.set(npc.alerted ? 0xe03b2d : 0xd98a2b);
+        handle.ring.material.color.set(npc.faction === 'friendly' ? 0x3fa796 : (npc.faction === 'neutral' ? 0x4f7fc8 : (npc.alerted ? 0xe03b2d : 0xd98a2b)));
       }
       if (handle.cone) {
         handle.cone.visible = Boolean(npc.showSightRange && !npc.hidden && npc.alive);
@@ -2889,6 +3096,8 @@
       if (nextFloor) npc.floorId = nextFloor;
       const nextRoom = findRoomIdAt(npc.x, npc.z, npc.floorId);
       if (nextRoom) npc.roomId = nextRoom;
+      const g = groundHeightAt(npc.x, npc.z, npc.y, null, { allowDrop: true });
+      npc.groundSurfaceId = (g && g.surfaceId && g.surfaceId !== 'floor') ? g.surfaceId : (nextRoom ? null : (npc.groundSurfaceId || null));
     }
 
     function isNpcSegmentBlocked(ax, az, bx, bz, floorY, cached = null) {
@@ -3151,6 +3360,18 @@
       return { ok: true, pathLength: path.length };
     }
 
+    // Apply door/gate/object state override and immediately rebuild 3D scene if needed (editor ctx uses setObjectState,
+    // standalone HTML ctx uses setOverride — this unifies both so collision AND 3D meshes update identically).
+    function applyWorldOverride(id, nextState) {
+      if (!id) return;
+      const values = ctx.overrides?.();
+      if (values && values[id]===nextState) return;
+      if (values) values[id] = nextState;
+      else ctx.setObjectState?.(id,nextState);
+      worldDirty = true;
+      request();
+    }
+
     function executeRuleNow(rule, { revert = false } = {}) {
       const data = state.data;
       if (!data || !rule) return;
@@ -3169,7 +3390,7 @@
             const cur = overrides[door.id] ?? door.initial ?? 'open';
             nextState = cur === 'closed' ? 'open' : 'closed';
           }
-          ctx.setObjectState?.(door.id, nextState);
+          applyWorldOverride(door.id, nextState);
           msgs.push(`${nextState === 'open' ? '🚪 打开' : '🔒 关闭'} ${door.name || door.id}`);
           continue;
         }
@@ -3183,7 +3404,7 @@
             const curIdx = obj.states.findIndex(s => s.id === cur);
             nextState = obj.states[(curIdx + 1) % obj.states.length].id;
           }
-          ctx.setObjectState?.(obj.id, nextState);
+          applyWorldOverride(obj.id, nextState);
           const stObj = obj.states.find(s => s.id === nextState);
           msgs.push(`⚡ ${obj.name || obj.id} → ${stObj?.name || nextState}`);
           settleFloatingCrates();
@@ -3200,7 +3421,14 @@
             const dest = Array.isArray(act.toPoint) ? act.toPoint : (room ? ctx.centerOf(room) : null);
             if (npc && dest) {
               npc.hidden = false;
-              const moveRes = dispatchNpcMove(npc, dest[0], dest[1], room?.floorId || npc.floorId, { patrol: Boolean(act.patrol) });
+              let moveRes;
+              if (npc.behavior && !act.patrol) {
+                moveRes = startNpcBehaviorMode(npc, 'lead', { routePoints: [[dest[0], dest[1]]], routeId: null, toRoomId: null, toPoint: [dest[0], dest[1]], nextMode: 'idle' });
+                if (moveRes?.ok) moveRes = { ok: true };
+                else moveRes = { ok: false, message: '目标暂不可达（NPC 进入受阻等待重寻路）' };
+              } else {
+                moveRes = dispatchNpcMove(npc, dest[0], dest[1], room?.floorId || npc.floorId, { patrol: Boolean(act.patrol) });
+              }
               updateDynamicNpcVisual(npc);
               if (moveRes?.ok) {
                 msgs.push(`🏃 ${npc.name} 正在前往 ${room?.name || '目标点'}${act.patrol ? '（往返巡逻）' : ''}`);
@@ -3213,10 +3441,11 @@
             isAlert = true;
             const targets = [];
             if (act.targetId && gl.playtest.npcs.has(act.targetId)) {
-              targets.push(gl.playtest.npcs.get(act.targetId));
+              const t = gl.playtest.npcs.get(act.targetId);
+              if (t.faction === 'hostile') targets.push(t);
             } else if (act.roomId) {
               for (const npc of gl.playtest.npcs.values()) {
-                if (npc.roomId === act.roomId && npc.alive && !npc.hidden) targets.push(npc);
+                if (npc.roomId === act.roomId && npc.alive && !npc.hidden && npc.faction === 'hostile') targets.push(npc);
               }
             }
             const px = gl.cam.x, pz = -gl.cam.z;
@@ -3234,16 +3463,23 @@
             const roomName = act.roomId ? ((data.rooms || []).find(r => r.id === act.roomId)?.name || act.roomId) : '';
             msgs.push(`🚨 警报！${targets.length === 1 ? targets[0].name : (roomName || `${targets.length} 名守卫`)} 已进入警戒侦查`);
           } else if (act.type === 'spawn_npc') {
-            isAlert = true;
             const npc = gl.playtest.npcs.get(act.targetId);
             if (npc) {
               npc.hidden = false;
               npc.alive = true;
-              if (npc.autoPatrol && npc.patrolPoint) {
+              npc.hp = npc.maxHp || npc.hp || 100;
+              npc._deathHandled = false;
+              npc.failedReason = null;
+              if (npc.faction === 'hostile' && npc.tier !== undefined) isAlert = true;
+              if (npc.behavior) {
+                npc._deathHandled = false;
+                if (npc.behavior.mode !== 'idle') startNpcBehaviorMode(npc, npc.behavior.mode);
+                else { npc.aiState = 'idle'; npc.movePath = null; }
+              } else if (npc.autoPatrol && npc.patrolPoint) {
                 dispatchNpcMove(npc, npc.patrolPoint[0], npc.patrolPoint[1], npc.patrolFloorId || npc.floorId, { patrol: npc.patrolLoop !== false });
               }
               updateDynamicNpcVisual(npc);
-              msgs.push(`⚔ 伏击现身：${npc.name}`);
+              msgs.push(`${npc.faction === 'hostile' ? '⚔ 伏击现身' : '✨ NPC 登场'}：${npc.name}`);
             }
           } else if (act.type === 'teleport_player') {
             const room = act.toRoomId ? (data.rooms || []).find(r => r.id === act.toRoomId) : null;
@@ -3260,6 +3496,8 @@
               gl.pivot = [dest[0], grounded.y + 1.0, -dest[1]];
               msgs.push(`🌀 已传送至 ${room?.name || '目标点'}`);
             }
+          } else if (act.type === 'play_dialogue') {
+            playDialogue(act.dialogueId);
           } else if (act.type === 'show_message') {
             msgs.push(`📢 ${act.text || rule.name}`);
           } else if (act.type === 'play_cutscene') {
@@ -3273,32 +3511,45 @@
             const nid = act.nodeId || act.targetId;
             if (nid) {
               gl.story.completed.add(nid);
+              gl.story.failed?.delete(nid);
+              gl.story.unlocked?.add(nid);
               window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
             }
           } else if (act.type === 'unlock_node') {
             const nid = act.nodeId || act.targetId;
             if (nid) {
               gl.story.activeNodeId = nid;
+              gl.story.unlocked = gl.story.unlocked || new Set();
+              gl.story.unlocked.add(nid);
               window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
             }
           } else if (act.type === 'spawn_wave') {
             isAlert = true;
+            let spawnedCount = 0;
             for (const eid of act.enemyIds || []) {
               const npc = gl.playtest.npcs.get(eid);
-              if (npc) {
+              // Enemy waves NEVER spawn or alert friendly/neutral NPCs (they use spawn_npc / set_npc_behavior).
+              if (npc && npc.faction === 'hostile') {
                 npc.hidden = false;
                 npc.alive = true;
+                npc.hp = npc.maxHp || npc.hp || 100;
+                npc._deathHandled = false;
                 npc.alerted = true;
                 updateDynamicNpcVisual(npc);
+                spawnedCount += 1;
               }
             }
-            msgs.push(`⚔ 新波次增援已刷新！`);
+            msgs.push(spawnedCount ? `⚔ 新波次增援已刷新（${spawnedCount} 名敌人）！` : '⚠ 波次列表中没有敌对敌人（友方/中立 NPC 不计入波次）');
           } else if (act.type === 'damage_area') {
             if (gl.vfxRuntime && Array.isArray(act.at)) {
               const [ax, az, ay = gl.walkState.footY] = act.at;
+              const hazR = Number(act.radius) || 3.0, hazDmg = Number(act.damage) || 18;
               gl.vfxRuntime.spawnTelegraph({
-                x: ax, z: az, y: ay, radius: Number(act.radius) || 3.0, duration: Number(act.telegraphSec) || 0.9,
-                onImpact: () => applyDamageToPlayerIfInRange(ax, az, Number(act.radius) || 3.0, Number(act.damage) || 18),
+                x: ax, z: az, y: ay, radius: hazR, duration: Number(act.telegraphSec) || 0.9,
+                onImpact: () => {
+                  applyDamageToPlayerIfInRange(ax, az, hazR, hazDmg);
+                  if (act.hurtNpc !== false) damageNonHostileNpcsInRadius(ax, az, ay, hazR, hazDmg, 'hazard');
+                },
               });
             }
           } else if (act.type === 'set_camera_mode') {
@@ -3309,13 +3560,36 @@
             if (d) {
               const cur = overrides[d.id] ?? d.initial ?? 'open';
               const nextSt = act.state === 'toggle' ? (cur === 'open' ? 'closed' : 'open') : (act.state || 'open');
-              ctx.setOverride?.(d.id, nextSt);
-              sync();
+              applyWorldOverride(d.id, nextSt);
+              if (nextSt === 'open') msgs.push(`🚪 打开 ${d.name || d.id}`);
             }
           } else if (act.type === 'set_object_state') {
             if (act.targetId && act.state) {
-              ctx.setOverride?.(act.targetId, act.state);
-              sync();
+              const obj = (data.objects || []).find(o => o.id === act.targetId);
+              let nextSt = act.state;
+              if (obj && Array.isArray(obj.states) && obj.states.length) {
+                const cur = overrides[obj.id] ?? obj.initialState ?? obj.states[0].id;
+                if (act.state === 'toggle' || act.toggle === true) {
+                  const curIdx = obj.states.findIndex(st => st.id === cur);
+                  nextSt = obj.states[(Math.max(0, curIdx) + 1) % obj.states.length].id;
+                }
+              }
+              applyWorldOverride(act.targetId, nextSt);
+              settleFloatingCrates();
+              recheckPlayerSupportAfterStateChange();
+              msgs.push(`⚡ ${obj?.name || act.targetId} → ${nextSt}`);
+            }
+          } else if (act.type === 'set_npc_behavior' || act.type === 'start_npc_behavior' || act.type === 'pause_npc_behavior' || act.type === 'resume_npc_behavior') {
+            const op = act.type === 'pause_npc_behavior' ? 'pause' : act.type === 'resume_npc_behavior' ? 'resume' : act.type === 'start_npc_behavior' ? 'start' : 'set';
+            const ctl = controlNpcBehavior(act, op);
+            if (ctl.message) msgs.push(ctl.message);
+            if (!ctl.ok) isAlert = true;
+          } else if (act.type === 'damage_npc') {
+            const npc = gl.playtest.npcs.get(act.targetId);
+            if (npc) {
+              const dmg = Number(act.damage) > 0 ? Number(act.damage) : 25;
+              damageNpcEntity(npc, dmg, 'damage_npc');
+              msgs.push(`💥 ${npc.name} 受到 ${dmg} 点伤害（HP ${Math.round(npc.hp)}/${npc.maxHp}）`);
             }
           }
         }
@@ -3375,7 +3649,7 @@
         const rt = G.resolveRuntimeObject
           ? G.resolveRuntimeObject(data, obj, { overrides: ctx.overrides?.() || {}, liveCrates: gl.playtest.crates })
           : G.resolveObject(obj, ctx.overrides?.() || {});
-        if (!rt.present) continue;
+        if (!rt.present || rt.interactable === false) continue;
         const pts = rt.points?.length ? rt.points : obj.points;
         if (!pts?.length) continue;
         const c = ctx.centerOf({ points: pts });
@@ -3396,9 +3670,30 @@
         }
       }
 
-      // 2. Alive visible enemies within melee/interact simulation range -> [F] 模拟击杀
+      // 2a. NPCs bound to interact rules -> [F] 对话/交互 (works for friendly guides, villagers, neutral NPCs & enemies)
+      const interactNpcIds = new Set();
+      for (const r of rules) if (r.triggerType === 'interact') r.from.forEach(fid => interactNpcIds.add(fid));
       for (const npc of gl.playtest.npcs.values()) {
-        if (!npc.alive || npc.hidden) continue;
+        if (!npc.alive || npc.hidden || Math.abs(py - npc.y) > 2.2) continue;
+        if (!interactNpcIds.has(npc.id)) continue;
+        const d = Math.hypot(px - npc.x, pz - npc.z);
+        if (d > interactR) continue;
+        const linked = rules.filter(r => r.triggerType === 'interact' && r.from.includes(npc.id));
+        const alreadyDone = linked.length > 0 && linked.every(r => !r.triggerConfig?.repeatable && gl.playtest.firedRules.has(r.id));
+        if (!alreadyDone) {
+          consider({
+            kind: 'interact_npc',
+            entityId: npc.id,
+            dist: Math.max(0.05, d - 0.25),
+            keycap: 'F',
+            label: `对话/交互 · ${npc.name}`,
+          });
+        }
+      }
+
+      // 2b. Only hostile enemies offer [F] 模拟击杀 (friendly/neutral NPCs are never accidental kill targets)
+      for (const npc of gl.playtest.npcs.values()) {
+        if (!npc.alive || npc.hidden || npc.faction !== 'hostile' || interactNpcIds.has(npc.id)) continue;
         if (Math.abs(py - npc.y) > 2.2) continue;
         const d = Math.hypot(px - npc.x, pz - npc.z);
         if (d <= killR) {
@@ -3417,7 +3712,7 @@
     function fireAreaClear(npc, rules) {
       let fired = false;
       for (const area of new Set([npc.roomId, npc.surfaceId].filter(Boolean))) {
-        if ([...gl.playtest.npcs.values()].some(n => n.alive && !n.hidden && (n.roomId === area || n.surfaceId === area))) continue;
+        if ([...gl.playtest.npcs.values()].some(n => n.faction !== 'neutral' && n.faction !== 'friendly' && n.alive && !n.hidden && (n.roomId === area || n.surfaceId === area))) continue;
         gl.playtest.activated.add(area);
         for (const rule of rules) {
           if (rule.triggerType === 'clear_room' && rule.from.includes(area)) {
@@ -3431,6 +3726,7 @@
     function tryWalkInteract() {
       if (!state.data || !isWalk()) return false;
       initPlaytest(false);
+      if (gl.playtest.activeDialogue?.advanceMode==='interact') return advanceDialogue();
       const cand = findBestWalkInteraction();
       if (!cand) {
         if (gl.walkState.ladder || findBestLadderCandidate()) {
@@ -3442,6 +3738,28 @@
       }
       const data = state.data;
       const rules = G.collectTriggerRules ? G.collectTriggerRules(data) : [];
+
+      if (cand.kind === 'interact_npc') {
+        const npc = gl.playtest.npcs.get(cand.entityId);
+        const linked = rules.filter(r => r.triggerType === 'interact' && r.from.includes(cand.entityId));
+        if (npc && linked.length) {
+          gl.playtest.activated.add(cand.entityId);
+          let fired = 0;
+          for (const rule of linked) {
+            if (rule.triggerConfig?.repeatable) {
+              gl.playtest.firedRules.delete(rule.id);
+              gl.playtest.firedRules.add(rule.id);
+              scheduleOrFireRule(rule);
+              fired += 1;
+            } else if (checkRuleConditionAndFire(rule)) {
+              fired += 1;
+            }
+          }
+          showPlaytestBanner(fired ? `💬 与 ${npc.name} 交互` : `💬 ${npc.name}（等待其他联动条件）`, false);
+        }
+        stepPlaytest(0);
+        return true;
+      }
 
       if (cand.kind === 'interact') {
         const obj = (data.objects || []).find(o => o.id === cand.entityId);
@@ -3465,7 +3783,7 @@
           const cur = (ctx.overrides?.() || {})[obj.id] ?? obj.initialState ?? obj.states[0].id;
           const idx = obj.states.findIndex(s => s.id === cur);
           const next = obj.states[(idx + 1) % obj.states.length];
-          ctx.setObjectState?.(obj.id, next.id);
+          applyWorldOverride(obj.id, next.id);
           settleFloatingCrates();
           recheckPlayerSupportAfterStateChange();
           showPlaytestBanner(`⚡ 推动/切换 ${obj.name || obj.id} → ${next.name || next.id}`, false);
@@ -4236,7 +4554,7 @@
           const nextState = desiredState || (door.initial || 'open');
           const curState = overrides[door.id] ?? (door.initial || 'open');
           if (nextState !== curState) {
-            ctx.setObjectState?.(door.id, nextState);
+            applyWorldOverride(door.id, nextState);
             showPlaytestBanner(`${nextState === 'open' ? '🚪 打开' : '🔒 关闭'} ${door.name || door.id}`, false);
           }
           continue;
@@ -4247,7 +4565,7 @@
           const nextState = desiredState || initSt;
           const curState = overrides[obj.id] ?? initSt;
           if (nextState !== curState) {
-            ctx.setObjectState?.(obj.id, nextState);
+            applyWorldOverride(obj.id, nextState);
             const stObj = obj.states.find(s => s.id === nextState);
             showPlaytestBanner(`⚡ ${obj.name || obj.id} → ${stObj?.name || nextState}`, false);
             settleFloatingCrates();
@@ -4257,10 +4575,1043 @@
       }
     }
 
+
+    // =========================================================================
+    // Generic NPC Behavior Orchestration Engine (shared across FPS, Isometric ARPG & Standalone HTML)
+    // Uses G.findNavPath (multi-layer A* over unified spatial graph), unified blockers & groundHeightAt.
+    // Never teleports, never crosses walls, never floats above ground.
+    // =========================================================================
+    function npcOrchestrationRules() {
+      return G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
+    }
+
+    function setNpcAiState(npc, nextState, reason) {
+      if (!npc) return;
+      npc.aiState = nextState;
+      if (G.NPC_AI_STATE_LABELS && G.NPC_AI_STATE_LABELS[nextState]) npc.aiStateLabel = G.NPC_AI_STATE_LABELS[nextState];
+      if (nextState === 'waiting') {
+        if (reason) npc.waitReason = reason;
+      } else if (nextState !== 'blocked') {
+        npc.waitReason = null;
+      }
+    }
+
+    function npcBehaviorLikeEntity(npc) {
+      const rawDef = (state.data?.enemies || []).find(e => e.id === npc.id) || {};
+      return { ...rawDef, faction: npc.faction || rawDef.faction, speed: npc.speed || rawDef.speed, behavior: npc.runtimeBehaviorRaw || rawDef.behavior || {} };
+    }
+
+    function npcDistanceToPlayer(npc) {
+      const px = gl.cam.x, pz = -gl.cam.z, py = gl.walkState.footY;
+      const dx = px - npc.x, dz = pz - npc.z, dy = py - npc.y;
+      return { d2: Math.hypot(dx, dz), d3: Math.hypot(dx, dz, dy), dy: Math.abs(dy), px, pz, py };
+    }
+
+    // Per-tick cached compiled terrain / stair ramps / blockers / overrides to keep 60Hz multi-NPC nav cheap.
+    function npcTickSpatialCache() {
+      const key = (state.revision || 0) + '@' + (gl.playtest._npcSimTick || 0) + '|' + JSON.stringify(ctx.overrides?.() || {});
+      if (gl.playtest._npcSpCacheKey === key && gl.playtest._npcSpCache && gl.playtest._npcSpCache.data === state.data) return gl.playtest._npcSpCache;
+      const overrides = ctx.overrides?.() || {};
+      const data = state.data;
+      const hasT = Boolean(data?.terrain?.surfaces?.length && window.WorkbenchTerrain);
+      const compiled = hasT ? window.WorkbenchTerrain.compileTerrain(data) : undefined;
+      const cachedStairs = buildStairRamps();
+      const blkByBucket = new Map();
+      const blockersAtY = y => {
+        const b = Math.round(y / 0.5) * 0.5;
+        if (!blkByBucket.has(b)) {
+          blkByBucket.set(b, window.WorkbenchSpatial.collectUnifiedBlockers(data, b, {
+            overrides, compiled, stepHeight: Math.max(0.4, activePlayerMetrics().stepHeight || 0.45), playerHeight: activePlayerMetrics().height || 1.8,
+            liveCrates: gl.playtest.crates,
+          }));
+        }
+        return blkByBucket.get(b);
+      };
+      const val = { key, data, overrides, compiled, cachedStairs, blockersAtY };
+      gl.playtest._npcSpCacheKey = key;
+      gl.playtest._npcSpCache = val;
+      return val;
+    }
+
+    // Exact ground height for an NPC at (x, z) from current footY: stairs ramp -> unified terrain/room/platform ground.
+    function npcGroundHeightAt(x, z, footY, spc) {
+      const { cachedStairs, compiled, overrides } = spc || npcTickSpatialCache();
+      const ramp = findActiveStair(x, z, footY, cachedStairs.ramps);
+      if (ramp) {
+        const sy = ramp.surfaceY(x, z);
+        // Only snap onto ramp within physical step-up / safe-drop reach; walking beside a ramp must not yank NPC onto mid-slope.
+        if (sy - footY <= 0.52 && sy - footY >= -1.25) return { y: sy, stairId: ramp.id, surfaceId: ramp.id };
+      }
+      const S = window.WorkbenchSpatial;
+      const g = S.sampleUnifiedGround(state.data, x, z, footY, {
+        compiled, overrides, openingsByFloor: cachedStairs.openingsByFloor,
+        stepHeight: Math.max(0.45, activePlayerMetrics().stepHeight || 0.45), allowDrop: true,
+      });
+      if (g && g.walkable) return { y: g.y, surfaceId: g.surfaceId || (g.kind === 'room' ? null : null), floorId: g.floorId };
+      return null;
+    }
+
+    // Sub-step ground + wall collision push-out (identical blocker source as player capsule walk).
+    function tryNpcSubStep(npc, candX, candZ, spc) {
+      const segs = spc.blockersAtY(npc.y);
+      const r = 0.28;
+      let px = candX, pz = candZ;
+      // Segment-cross guard against walls from current position to candidate (no thin-wall tunnelling).
+      if (window.WorkbenchSpatial.segmentBlocked(npc.x, npc.z, px, pz, segs, 0.05)) {
+        npc._lastSubFail = "seg-cross@" + px.toFixed(2) + "," + pz.toFixed(2);
+        return { moved: false };
+      }
+      for (let iter = 0; iter < 3; iter++) {
+        for (let i = 0; i < segs.length; i++) {
+          const [a, b] = segs[i];
+          const abx = b[0] - a[0], abz = b[1] - a[1];
+          const lenSq = abx * abx + abz * abz;
+          if (lenSq < 1e-6) continue;
+          const t = Math.max(0, Math.min(1, ((px - a[0]) * abx + (pz - a[1]) * abz) / lenSq));
+          const cx = a[0] + abx * t, cz = a[1] + abz * t;
+          const vx = px - cx, vz = pz - cz;
+          const distSq = vx * vx + vz * vz;
+          if (distSq < r * r) {
+            const dist = Math.sqrt(distSq);
+            if (dist > 1e-5) { px += (vx / dist) * (r - dist); pz += (vz / dist) * (r - dist); }
+            else return { moved: false };
+          }
+        }
+      }
+      const movedD = Math.hypot(px - npc.x, pz - npc.z);
+      if (movedD < 1e-4) { npc._lastSubFail = "pushout-still@" + px.toFixed(2) + "," + pz.toFixed(2); return { moved: false }; }
+      const g = npcGroundHeightAt(px, pz, npc.y, spc);
+      if (!g) { npc._lastSubFail = "no-ground@" + px.toFixed(2) + "," + pz.toFixed(2); return { moved: false }; }
+      const dy = g.y - npc.y;
+      if (dy > 0.55 || dy < -1.25) { npc._lastSubFail = "dy=" + dy.toFixed(2) + "->" + g.y.toFixed(2) + (g.stairId ? "(ramp)" : "(gnd)") + "@" + px.toFixed(2) + "," + pz.toFixed(2); return { moved: false }; }
+      npc._lastSubFail = null;
+      return { moved: true, x: px, z: pz, y: g.y };
+    }
+
+    // Advance NPC along npc.movePath with sub-steps (<= 0.28m) and exact ground snapping.
+    // Returns 'moved' | 'done' | 'blocked' | 'no_path'.
+    function npcFollowPathStep(npc, dt) {
+      if (!npc.movePath || npc.moveIdx >= npc.movePath.length) { npc.movingNow = false; return 'no_path'; }
+      const spc = npcTickSpatialCache();
+      let budget = Math.max(0, npc.speed || 3) * dt;
+      if (budget <= 0) return 'no_path';
+      let totalMoved = 0;
+      let guard = 0;
+      while (budget > 1e-4 && guard++ < 64) {
+        if (npc.moveIdx >= npc.movePath.length) break;
+        const wp = npc.movePath[npc.moveIdx];
+        const dx = wp.x - npc.x, dz = wp.z - npc.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 0.14) {
+          npc.moveIdx += 1;
+          continue;
+        }
+        const stepLen = Math.min(dist, budget, 0.28);
+        const tx = npc.x + (dx / dist) * stepLen;
+        const tz = npc.z + (dz / dist) * stepLen;
+        const res = tryNpcSubStep(npc, tx, tz, spc);
+        if (!res.moved) {
+          npc.movingNow = totalMoved > 0.001;
+          return totalMoved > 0.001 ? 'moved' : 'blocked';
+        }
+        if (stepLen > 0.01) npc.yaw = Math.atan2(dz, dx);
+        npc.x = res.x; npc.z = res.z; npc.y = res.y;
+        totalMoved += Math.hypot(res.x - (npc._prevSubX ?? npc.x), res.z - (npc._prevSubZ ?? npc.z));
+        budget -= stepLen;
+        if (stepLen >= dist - 1e-4) npc.moveIdx += 1;
+        npc._prevSubX = res.x; npc._prevSubZ = res.z;
+      }
+      npc._prevSubX = npc.x; npc._prevSubZ = npc.z;
+      syncNpcLocation(npc);
+      updateDynamicNpcVisual(npc);
+      npc.movingNow = totalMoved > 0.001;
+      if (npc.moveIdx >= npc.movePath.length) return totalMoved > 0.001 ? 'moved' : 'done';
+      return totalMoved > 0.001 ? 'moved' : 'blocked';
+    }
+
+    // Multi-layer A* pathfinder shared with move_npc & player click-to-move.
+    function computeNpcPathTo(npc, destX, destZ, destY, destFloorId, opts = {}) {
+      const targetFloorId = destFloorId || npc.floorId;
+      const goal = { x: destX, z: destZ, ...(Number.isFinite(destY) ? { y: destY } : {}), ...(targetFloorId ? { floorId: targetFloorId } : {}) };
+      const overrides = ctx.overrides?.() || {};
+      let rawPath = G.findNavPath
+        ? G.findNavPath(state.data, { x: npc.x, z: npc.z, y: npc.y, floorId: npc.floorId }, goal, { overrides, forNpc: true })
+        : null;
+      let pathSource = rawPath && rawPath.length >= 2 ? rawPath : null;
+      // Anti-stuck start anchor: NPC collision push-out keeps ~0.28m from walls while nav graph uses ~0.41m agent clearance.
+      // When standing in a doorway or hugging a corner, exact start position can have 0 nav graph edges — try nearby clear anchors
+      // (never moving the NPC there; the NPC walks physically to the returned waypoints).
+      if (!pathSource && destX !== undefined) {
+        const offsets = [[0.45, 0], [-0.45, 0], [0, 0.45], [0, -0.45], [0.35, 0.35], [-0.35, 0.35], [0.35, -0.35], [-0.35, -0.35], [0.75, 0], [-0.75, 0], [0, 0.75], [0, -0.75]];
+        for (const [ox, oz] of offsets) {
+          const sx = npc.x + ox, sz = npc.z + oz;
+          const cand = G.findNavPath ? G.findNavPath(state.data, { x: sx, z: sz, y: npc.y, floorId: npc.floorId }, goal, { overrides, forNpc: true }) : null;
+          if (cand && cand.length >= 2) {
+            // Verify first segment from NPC to path[1] is physically clear so NPC can actually reach it.
+            const firstWp = cand.length > 1 ? cand[1] : cand[0];
+            if (!isNpcSegmentBlocked(npc.x, npc.z, firstWp.x, firstWp.z, npc.y, null)) {
+              pathSource = [{ x: npc.x, z: npc.z, y: npc.y, via: 'start' }, ...cand.slice(1)];
+              break;
+            }
+          }
+        }
+      }
+      if (!pathSource || pathSource.length < 2) return { ok: false, reason: 'nav-unreachable' };
+      rawPath = pathSource;
+      let path = rawPath;
+      if (!state.data?.terrain?.surfaces?.length) {
+        // Room-only maps keep the proven local pillar/cover bypass around interior obstacles.
+        const cached = buildStairRamps();
+        const resolved = resolveAndValidateNpcPath(rawPath, cached);
+        if (!resolved.ok || !resolved.path || resolved.path.length < 2) return { ok: false, reason: resolved.reason || 'path-blocked' };
+        path = resolved.path;
+      }
+      return { ok: true, path };
+    }
+
+    function recordNpcArrival(npc, extra = {}) {
+      syncNpcLocation(npc);
+      const rec = {
+        x: Number(npc.x.toFixed(2)), z: Number(npc.z.toFixed(2)), y: Number(npc.y.toFixed(2)),
+        roomId: npc.roomId || null, surfaceId: npc.groundSurfaceId || null,
+        mode: npc.behaviorMode || npc.behavior?.mode || null, t: Number((gl.player.playTimeSec || 0).toFixed(2)),
+        ...extra,
+      };
+      npc.arrivalLog = npc.arrivalLog || [];
+      npc.arrivalLog.push(rec);
+      if (npc.arrivalLog.length > 64) npc.arrivalLog.shift();
+      npc.lastArrivedAt = rec;
+    }
+
+    // Fire discrete trigger rules (uses canonical checkRuleConditionAndFire -> scheduleOrFireRule pipeline).
+    function fireNpcEventRules(npc, triggerTypes, filterFn = null) {
+      const rules = npcOrchestrationRules();
+      const fired = [];
+      for (const rule of rules) {
+        if (!triggerTypes.includes(rule.triggerType)) continue;
+        if (!(rule.from || []).includes(npc.id)) continue;
+        const cfg = rule.triggerConfig || {};
+        if (filterFn && !filterFn(rule, cfg)) continue;
+        gl.playtest.activated.add(npc.id);
+        if (checkRuleConditionAndFire(rule)) fired.push(rule.id);
+      }
+      return fired;
+    }
+
+    function clearNpcRelatedStoryFailures(npcId) {
+      if (!gl.story.failed || !gl.story.failed.size || !state.data?.storyNodes) return;
+      for (const node of state.data.storyNodes) {
+        if (!gl.story.failed.has(node.id)) continue;
+        const failIds = node.failOnNpcFail ? (Array.isArray(node.failOnNpcFail) ? node.failOnNpcFail : [node.failOnNpcFail]) : [];
+        if (failIds.includes(npcId)) {
+          gl.story.failed.delete(node.id);
+          gl.story.failNotified?.delete(node.id);
+        }
+      }
+    }
+
+    function failNpcBehavior(npc, reason) {
+      if (!npc) return;
+      if (npc.aiState === 'failed') return;
+      npc.failedReason = reason || 'failed';
+      npc.movePath = null;
+      npc.moveIdx = 0;
+      npc.movingNow = false;
+      npc.patrol = false;
+      npc.alerted = false;
+      npc.stayActive = null;
+      const isEscortFail = npc.behaviorMode === 'escort' || npc.escortActive === true || npc.behavior?.mode === 'escort';
+      npc.escortActive = false;
+      setNpcAiState(npc, 'failed');
+      const reasonLabels = { npc_dead: '目标死亡', injured: '目标重伤（生命低于阈值）', lag_timeout: '掉队超时未跟上', timeout: '行动超时', unreachable: '目标长时间不可达' };
+      const rl = reasonLabels[reason] || reason;
+      showPlaytestBanner(isEscortFail ? `✖ 护送失败（${npc.name}：${rl}）` : `⚠ ${npc.name} 行动失败（${rl}）`, true);
+      if (isEscortFail) {
+        fireNpcEventRules(npc, ['npc_escort_failed'], (rule, cfg) => !cfg.reason || cfg.reason === reason);
+      }
+      fireNpcEventRules(npc, ['npc_behavior_failed'], (rule, cfg) => !cfg.reason || cfg.reason === reason);
+    }
+
+    function onHostileNpcKilledByScript(npc, rules) {
+      npc.hp = 0;
+      npc.alive = false;
+      npc.alerted = false;
+      npc.movePath = null;
+      npc.patrol = false;
+      npc.patrolLeg = null;
+      gl.playtest.activated.add(npc.id);
+      for (const r of rules) {
+        if (r.triggerType === 'kill' && r.from.includes(npc.id)) checkRuleConditionAndFire(r);
+        if (r.triggerType === 'kill_all' && r.from.includes(npc.id)) {
+          const hostileIds = r.from.filter(id => gl.playtest.npcs.get(id)?.faction !== 'neutral' && gl.playtest.npcs.get(id)?.faction !== 'friendly');
+          if (hostileIds.every(id => { const n = gl.playtest.npcs.get(id); return !n || !n.alive; })) {
+            if (!r.triggerConfig?.repeatable && gl.playtest.firedRules.has(r.id)) continue;
+            gl.playtest.firedRules.add(r.id);
+            scheduleOrFireRule(r);
+          }
+        }
+      }
+      fireAreaClear(npc, rules);
+    }
+
+    function handleNpcDeathOrchestration(npc) {
+      if (npc._deathHandled) return;
+      npc._deathHandled = true;
+      npc.movePath = null;
+      npc.movingNow = false;
+      npc.patrol = false;
+      npc.alerted = false;
+      if (npc.faction === 'hostile') {
+        onHostileNpcKilledByScript(npc, npcOrchestrationRules());
+        return;
+      }
+      const beh = npc.behavior || G.resolveNpcBehavior(npcBehaviorLikeEntity(npc), state.data);
+      const shouldFail = beh ? (beh.failOnDeath || beh.mode === 'escort' || npc.escortActive) : false;
+      if (shouldFail) failNpcBehavior(npc, 'npc_dead');
+      else {
+        setNpcAiState(npc, 'idle');
+        npc.movingNow = false;
+      }
+      updateDynamicNpcVisual(npc);
+    }
+
+    function damageNpcEntity(npc, amount, source = 'script') {
+      if (!npc || !npc.alive || npc.hidden) return false;
+      const dmg = Math.max(0, Number(amount) || 0);
+      npc.hp = Math.max(0, npc.hp - dmg);
+      gl.vfxRuntime?.spawnHitBurst?.(npc.x, npc.z, npc.y + 1.1, 0xffb46b);
+      if (npc.hp <= 0) {
+        handleNpcDeathOrchestration(npc);
+        if (npc.faction !== 'hostile') showPlaytestBanner(`💀 ${npc.name} 倒下`, npc.behavior?.failOnDeath !== false);
+      } else {
+        const beh = npc.behavior || G.resolveNpcBehavior(npcBehaviorLikeEntity(npc), state.data);
+        if (npc.faction !== 'hostile' && beh && beh.failOnHpPercent > 0 && (npc.hp / Math.max(1, npc.maxHp)) * 100 <= beh.failOnHpPercent) {
+          failNpcBehavior(npc, 'injured');
+        }
+      }
+      updateDynamicNpcVisual(npc);
+      return true;
+    }
+
+    function damageNonHostileNpcsInRadius(cx, cz, footY, rad, dmg, source) {
+      for (const npc of gl.playtest.npcs.values()) {
+        if (npc.faction === 'hostile' || !npc.alive || npc.hidden) continue;
+        const beh = npc.behavior || G.resolveNpcBehavior(npcBehaviorLikeEntity(npc), state.data);
+        if (!beh || !beh.damageable) continue;
+        if (Math.hypot(npc.x - cx, npc.z - cz) <= rad + 0.3 && Math.abs(npc.y - footY) <= 2.2) {
+          damageNpcEntity(npc, dmg, source);
+        }
+      }
+    }
+
+    function isNpcWaitConditionMet(npc, wf) {
+      if (!wf || typeof wf !== 'object') return true;
+      const ov = ctx.overrides?.() || {};
+      const ruleFiredDone = id => {
+        if (!gl.playtest.firedRules.has(id)) return false;
+        return !(gl.playtest.pendingDelays || []).some(d => d.rule?.id === id);
+      };
+      const checks = [];
+      if (wf.ruleId) checks.push(ruleFiredDone(wf.ruleId));
+      if (wf.triggerId) checks.push(ruleFiredDone(wf.triggerId));
+      if (wf.activatedId) checks.push(gl.playtest.activated.has(wf.activatedId));
+      const oid = wf.objectId || wf.objectState?.id || null;
+      const wantState = wf.state || wf.objectState?.state || null;
+      if (oid) {
+        const d = (state.data.doors || []).find(x => x.id === oid);
+        if (d) {
+          const cur = ov[d.id] ?? d.initial ?? 'open';
+          checks.push(wantState ? cur === wantState : cur === 'open');
+        } else {
+          const o = (state.data.objects || []).find(x => x.id === oid);
+          if (o) {
+            const cur = ov[o.id] ?? o.initialState ?? o.states?.[0]?.id ?? null;
+            if (wantState) checks.push(cur === wantState);
+            else {
+              const rt = G.resolveRuntimeObject ? G.resolveRuntimeObject(state.data, o, { overrides: ov }) : null;
+              checks.push(rt ? (rt.present === false || rt.solid === false) : false);
+            }
+          } else checks.push(false);
+        }
+      }
+      if (wf.nodeId) checks.push(gl.story.completed.has(wf.nodeId));
+      return checks.length > 0 ? checks.every(Boolean) : false;
+    }
+
+    function markNpcCompleted(npc, mode) {
+      const m = mode || npc.behaviorMode || 'unknown';
+      npc.behaviorCompletedCount = (npc.behaviorCompletedCount || 0) + 1;
+      npc.lastCompletedMode = m;
+      npc.completedModes = npc.completedModes || [];
+      if (!npc.completedModes.includes(m)) npc.completedModes.push(m);
+      npc.completedEntries = npc.completedEntries || [];
+      npc.completedEntries.push({ mode: m, t: Number((gl.player.playTimeSec || 0).toFixed(2)) });
+      if (npc.completedEntries.length > 32) npc.completedEntries.shift();
+    }
+
+    // Returns 'staying' | 'done' | 'switched'. Pure progress tracking; callers decide waypoint advance / nextMode.
+    function tickNpcStay(npc, dt) {
+      const stObj = npc.stayActive;
+      if (!stObj) return 'done';
+      const stay = stObj.stay || {};
+      if (!npc.stayStarted) {
+        npc.stayStarted = true;
+        npc.stayElapsed = 0;
+        setNpcAiState(npc, 'waiting', 'stay');
+        recordNpcArrival(npc);
+        evalNpcSpatialArrivalRulesNow();
+        if (Array.isArray(stay.onArriveActions) && stay.onArriveActions.length) {
+          executeRuleNow({
+            id: 'npc_stay_act_' + npc.id + '_' + (npc.routeIndex || 0) + '_' + Math.round((gl.player.playTimeSec || 0) * 1000),
+            name: npc.name + ' 路点动作',
+            triggerType: 'npc_stay',
+            from: [npc.id],
+            to: [],
+            actions: stay.onArriveActions,
+            triggerConfig: {},
+          }, { revert: false });
+          if (npc.stayActive !== stObj) return 'switched';
+        }
+        if (stay.message) {
+          showPlaytestBanner(`💬 ${stay.speaker || npc.name}：${stay.message}`, false);
+          try { window.dispatchEvent(new CustomEvent('workbench:npc-dialogue', { detail: { npcId: npc.id, speaker: stay.speaker || npc.name, text: stay.message, durationSec: stay.durationSec || 4 } })); } catch (_) {}
+        }
+        if (stay.cutsceneId && (state.data.cutscenes || []).some(c => c.id === stay.cutsceneId)) {
+          playCutscene(stay.cutsceneId, { previewOnly: false, force: false });
+          npc.stayCutsceneId = stay.cutsceneId;
+        }
+      }
+      npc.stayElapsed += dt;
+      const csActive = Boolean(npc.stayCutsceneId && gl.cutscene.active && gl.cutscene.id === npc.stayCutsceneId);
+      if (csActive && !stay.durationSec && !stay.waitFor) {
+        setNpcAiState(npc, 'waiting', 'stay');
+        updateDynamicNpcVisual(npc);
+        return 'staying';
+      }
+      const durOk = stay.durationSec > 0 ? npc.stayElapsed >= stay.durationSec - 1e-6 : true;
+      const wfOk = stay.waitFor ? isNpcWaitConditionMet(npc, stay.waitFor) : true;
+      if (durOk && wfOk && !csActive) {
+        npc._lastStayNextMode = stay.nextMode || null;
+        npc.stayActive = null;
+        npc.stayStarted = false;
+        npc.stayCutsceneId = null;
+        return 'done';
+      }
+      setNpcAiState(npc, 'waiting', 'stay');
+      updateDynamicNpcVisual(npc);
+      return 'staying';
+    }
+
+    function finishRouteNpcBehavior(npc) {
+      const beh = npc.behavior;
+      const mode = npc.behaviorMode || beh?.mode || 'lead';
+      npc.movePath = null;
+      npc.moveIdx = 0;
+      npc.movingNow = false;
+      npc.stayActive = null;
+      npc.stayStarted = false;
+      setNpcAiState(npc, 'arrived');
+      recordNpcArrival(npc);
+      if (mode === 'escort') {
+        npc.escortCompleted = true;
+        npc.escortActive = false;
+      }
+      markNpcCompleted(npc, mode);
+      // npc_arrived without spatial filter fires on actual behavior arrival (spatial-filtered ones evaluated below as well).
+      fireNpcEventRules(npc, ['npc_arrived'], (rule, cfg) => {
+        const hasSpatial = Boolean(cfg.toPoint || cfg.roomId || cfg.surfaceId);
+        if (hasSpatial) return false;
+        if (cfg.mode && G.normalizeNpcBehaviorMode(cfg.mode) !== mode) return false;
+        return true;
+      });
+      evalNpcSpatialArrivalRulesNow();
+      fireNpcEventRules(npc, ['npc_behavior_complete'], (rule, cfg) => !cfg.mode || G.normalizeNpcBehaviorMode(cfg.mode) === mode);
+      showPlaytestBanner(`🏁 ${npc.name} 已到达目标位置`, false);
+      updateDynamicNpcVisual(npc);
+      if (beh?.nextMode) {
+        startNpcBehaviorMode(npc, beh.nextMode);
+      }
+    }
+
+    function enterNpcBlockedState(npc, reason, dt) {
+      npc.movingNow = false;
+      npc.blockedTime = (npc.blockedTime || 0) + dt;
+      npc.blockReason = reason || 'nav-unreachable';
+      setNpcAiState(npc, 'blocked');
+      const bt = npc.behavior?.blockTimeoutSec ?? 3.0;
+      if (!npc._blockedFired && npc.blockedTime >= bt) {
+        npc._blockedFired = true;
+        fireNpcEventRules(npc, ['npc_blocked'], (rule, cfg) => !cfg.reason || cfg.reason === npc.blockReason);
+      }
+      if (npc.behavior?.onUnreachable === 'fail' && npc.blockedTime >= Math.max(0.5, bt)) {
+        failNpcBehavior(npc, 'unreachable');
+        return;
+      }
+      updateDynamicNpcVisual(npc);
+    }
+
+    function moveNpcTowardWayPoint(npc, wp, dt, activeState = 'moving') {
+      const beh = npc.behavior;
+      // Recompute path when missing or retry timer elapsed.
+      if (!npc.movePath || npc.moveIdx >= npc.movePath.length) {
+        if ((npc.navRetryCooldown || 0) <= 0) {
+          const pr = computeNpcPathTo(npc, wp.x, wp.z, wp.y, wp.floorId);
+          npc.navRetryCooldown = Math.max(0.35, beh?.repathIntervalSec || 0.65);
+          if (pr.ok) {
+            npc.movePath = pr.path;
+            npc.moveIdx = pr.path.length > 1 ? 1 : 0;
+            npc.lastMoveError = null;
+          } else {
+            npc.movePath = null;
+            npc.lastMoveError = pr.reason || 'nav-unreachable';
+            enterNpcBlockedState(npc, pr.reason || 'nav-unreachable', dt);
+            return false;
+          }
+        } else {
+          enterNpcBlockedState(npc, npc.lastMoveError || 'nav-unreachable', dt);
+          return false;
+        }
+      }
+      const r = npcFollowPathStep(npc, dt);
+      if (r === 'moved' || r === 'done') {
+        npc.blockedTime = 0;
+        npc._blockedFired = false;
+        npc.lastMoveError = null;
+        setNpcAiState(npc, activeState);
+        return true;
+      }
+      if (r === 'no_path') return true;
+      // 'blocked': door closed mid-walk or dynamic obstacle -> repath soon & enter blocked waiting (no wall clipping).
+      enterNpcBlockedState(npc, 'path_blocked', dt);
+      npc.movePath = null;
+      npc.navRetryCooldown = Math.min(npc.navRetryCooldown || 0, 0.35);
+      return false;
+    }
+
+    function completeWaitModeNpc(npc) {
+      const beh = npc.behavior;
+      const nextMode = npc._lastStayNextMode || npc.stayNextMode || beh?.nextMode || null;
+      npc._lastStayNextMode = null;
+      npc.stayNextMode = null;
+      npc.stayActive = null;
+      npc.stayStarted = false;
+      npc.movePath = null;
+      npc.movingNow = false;
+      markNpcCompleted(npc, 'wait');
+      fireNpcEventRules(npc, ['npc_behavior_complete'], (rule, cfg) => !cfg.mode || G.normalizeNpcBehaviorMode(cfg.mode) === 'wait');
+      if (nextMode) { startNpcBehaviorMode(npc, nextMode); return; }
+      setNpcAiState(npc, 'arrived');
+      recordNpcArrival(npc);
+      fireNpcEventRules(npc, ['npc_arrived'], (rule, cfg) => !cfg.toPoint && !cfg.roomId && !cfg.surfaceId && (!cfg.mode || G.normalizeNpcBehaviorMode(cfg.mode) === 'wait'));
+      updateDynamicNpcVisual(npc);
+    }
+
+    function stepRouteBehaviorNpc(npc, dt) {
+      const beh = npc.behavior;
+      const pts = beh.points || [];
+      if (!pts.length) {
+        npc.movingNow = false;
+        setNpcAiState(npc, 'waiting', 'point_wait');
+        updateDynamicNpcVisual(npc);
+        return;
+      }
+      // Active stay first.
+      if (npc.stayActive) {
+        const stStatus = tickNpcStay(npc, dt);
+        if (stStatus === 'switched') return;
+        if (stStatus === 'staying') return;
+        // stay finished:
+        const stayNext = npc._lastStayNextMode || null;
+        npc._lastStayNextMode = null;
+        npc.routeIndex = (npc.routeIndex || 0) + 1;
+        npc.movePath = null;
+        if (stayNext) { startNpcBehaviorMode(npc, stayNext); return; }
+        if (npc.routeIndex >= pts.length) { finishRouteNpcBehavior(npc); return; }
+      }
+      if (npc.routeIndex >= pts.length) { finishRouteNpcBehavior(npc); return; }
+
+      // Advance through any already-reached non-stay waypoints (max pts.length hops per tick to avoid loops).
+      let hops = 0;
+      while (hops++ <= pts.length) {
+        const wp = pts[npc.routeIndex];
+        if (!wp) { finishRouteNpcBehavior(npc); return; }
+        const distWp = Math.hypot(wp.x - npc.x, wp.z - npc.z);
+        const dyWp = Math.abs((wp.y ?? npc.y) - npc.y);
+        const isLast = npc.routeIndex >= pts.length - 1;
+        const wpTol = isLast ? beh.arriveRadius : Math.min(Math.max(0.65, beh.arriveRadius * 0.75), 1.0);
+        if (!(distWp <= wpTol && dyWp <= 2.2)) break;
+
+        if (isLast) {
+          finishRouteNpcBehavior(npc);
+          return;
+        }
+        if (wp.stay) {
+          npc.stayActive = { stay: wp.stay, wpIndex: npc.routeIndex };
+          npc.stayStarted = false;
+          const stStatus = tickNpcStay(npc, dt);
+          if (stStatus === 'switched') return;
+          if (stStatus === 'staying') return;
+          const stayNext = npc._lastStayNextMode || null;
+          npc._lastStayNextMode = null;
+          npc.routeIndex += 1;
+          npc.movePath = null;
+          if (stayNext) { startNpcBehaviorMode(npc, stayNext); return; }
+          if (npc.routeIndex >= pts.length) { finishRouteNpcBehavior(npc); return; }
+          continue; // check next waypoint position next tick/loop
+        }
+        recordNpcArrival(npc);
+        npc.routeIndex += 1;
+        npc.movePath = null;
+        if (npc.routeIndex >= pts.length) { finishRouteNpcBehavior(npc); return; }
+      }
+
+      const curWp = pts[npc.routeIndex];
+      if (!curWp) { finishRouteNpcBehavior(npc); return; }
+
+      // Player lag check for lead & escort.
+      if (beh.mode === 'lead' || beh.mode === 'escort') {
+        const pd = npcDistanceToPlayer(npc);
+        if (beh.onPlayerLag === 'wait' && pd.d2 > beh.waitDistance) {
+          npc.lagTime = (npc.lagTime || 0) + dt;
+          npc.movePath = null;
+          npc.movingNow = false;
+          setNpcAiState(npc, 'waiting', 'player_lag');
+          if (beh.lagTimeoutSec > 0 && npc.lagTime >= beh.lagTimeoutSec) { failNpcBehavior(npc, 'lag_timeout'); return; }
+          updateDynamicNpcVisual(npc);
+          return;
+        }
+        if (npc.waitReason === 'player_lag' && npc.lagTime > 0) {
+          if (pd.d2 <= beh.resumeDistance || beh.onPlayerLag === 'continue') {
+            npc.lagTime = 0;
+            npc.movePath = null;
+            setNpcAiState(npc, 'moving');
+          } else {
+            npc.lagTime += dt;
+            if (beh.lagTimeoutSec > 0 && npc.lagTime >= beh.lagTimeoutSec) { failNpcBehavior(npc, 'lag_timeout'); return; }
+            setNpcAiState(npc, 'waiting', 'player_lag');
+            updateDynamicNpcVisual(npc);
+            return;
+          }
+        }
+      }
+
+      moveNpcTowardWayPoint(npc, curWp, dt, 'moving');
+    }
+
+    function stepFollowBehaviorNpc(npc, dt) {
+      const beh = npc.behavior;
+      const pd = npcDistanceToPlayer(npc);
+      if (npc.followActiveMove) {
+        if (pd.d2 <= beh.followDistance && pd.dy < 1.8) {
+          npc.followActiveMove = false;
+          npc.movePath = null;
+          npc.movingNow = false;
+        }
+      } else if (pd.d2 > beh.followDistance + 0.55 || pd.dy > 2.2) {
+        npc.followActiveMove = true;
+        npc.movePath = null;
+        npc.repathTimer = 0;
+      }
+      if (!npc.followActiveMove) {
+        setNpcAiState(npc, 'following');
+        npc.blockedTime = 0;
+        npc._blockedFired = false;
+        if (pd.d2 > 0.2) npc.yaw = Math.atan2(pd.pz - npc.z, pd.px - npc.x);
+        updateDynamicNpcVisual(npc);
+        return;
+      }
+
+      // Follow movement (aiState stays 'following' unless pathing is blocked beyond threshold).
+      if (!npc.movePath || npc.moveIdx >= npc.movePath.length) {
+        if ((npc.navRetryCooldown || 0) <= 0) {
+          const pr = computeNpcPathTo(npc, pd.px, pd.pz, pd.py, nearestFloorId(pd.py));
+          if (pr.ok) {
+            npc.movePath = pr.path;
+            npc.moveIdx = pr.path.length > 1 ? 1 : 0;
+            npc.followGoalPos = [pd.px, pd.pz];
+            npc.lastMoveError = null;
+          } else {
+            npc.movePath = null;
+            npc.lastMoveError = pr.reason || 'nav-unreachable';
+            npc.navRetryCooldown = beh.repathIntervalSec;
+          }
+        }
+      } else {
+        // Periodic re-path while chasing moving player.
+        npc.repathTimer = (npc.repathTimer || 0) - dt;
+        const goalMoved = !npc.followGoalPos || Math.hypot(pd.px - npc.followGoalPos[0], pd.pz - npc.followGoalPos[1]) > 1.5;
+        if (npc.repathTimer <= 0 && (goalMoved || pd.d2 > beh.followDistance * 2)) {
+          const pr = computeNpcPathTo(npc, pd.px, pd.pz, pd.py, nearestFloorId(pd.py));
+          npc.repathTimer = beh.repathIntervalSec;
+          if (pr.ok) {
+            npc.movePath = pr.path;
+            npc.moveIdx = pr.path.length > 1 ? 1 : 0;
+            npc.followGoalPos = [pd.px, pd.pz];
+          }
+        }
+      }
+
+      if (npc.movePath && npc.moveIdx < npc.movePath.length) {
+        if (pd.d2 <= beh.followDistance && pd.dy < 1.8) {
+          npc.followActiveMove = false;
+          npc.movePath = null;
+          npc.movingNow = false;
+          setNpcAiState(npc, 'following');
+          updateDynamicNpcVisual(npc);
+          return;
+        }
+        const r = npcFollowPathStep(npc, dt);
+        if (r === 'moved' || r === 'done') {
+          npc.blockedTime = 0;
+          npc._blockedFired = false;
+          setNpcAiState(npc, 'following');
+        } else if (r === 'blocked') {
+          npc.movePath = null;
+          npc.navRetryCooldown = 0.25;
+          npc.blockedTime += dt;
+          if (npc.blockedTime >= Math.max(0.8, beh.blockTimeoutSec * 0.6)) {
+            enterNpcBlockedState(npc, npc.lastMoveError || 'follow_blocked', 0);
+            if (!npc._blockedFired && npc.blockedTime >= beh.blockTimeoutSec) {
+              npc._blockedFired = true;
+              fireNpcEventRules(npc, ['npc_blocked'], (rule, cfg) => !cfg.reason || cfg.reason === npc.blockReason);
+            }
+          } else {
+            setNpcAiState(npc, 'following');
+          }
+        }
+      } else {
+        npc.movingNow = false;
+        if (pd.d2 > beh.followDistance + 0.8) {
+          enterNpcBlockedState(npc, npc.lastMoveError || 'nav-unreachable', dt);
+        } else {
+          setNpcAiState(npc, 'following');
+        }
+      }
+      updateDynamicNpcVisual(npc);
+    }
+
+    function stepWaitBehaviorNpc(npc, dt) {
+      const beh = npc.behavior;
+      const rawDef = (state.data?.enemies || []).find(e => e.id === npc.id) || {};
+      const rawB = npc.runtimeBehaviorRaw || rawDef.behavior || {};
+      const pts = beh.points || [];
+      const target = pts.length ? pts[pts.length - 1] : { x: npc.x, z: npc.z, y: npc.y, floorId: npc.floorId };
+      const approachDist = Number(rawB.approachDistance || rawB.playerApproachDistance || target.stay?.approachDistance || 0);
+      if (approachDist > 0) {
+        const pd = npcDistanceToPlayer(npc);
+        if (pd.d2 <= approachDist) { completeWaitModeNpc(npc); return; }
+      }
+
+      if (!npc.waitArrivedAtPoint) {
+        const distT = Math.hypot(target.x - npc.x, target.z - npc.z);
+        const dyT = Math.abs((target.y ?? npc.y) - npc.y);
+        if (distT <= beh.arriveRadius && dyT <= 2.2) {
+          npc.waitArrivedAtPoint = true;
+          npc.movePath = null;
+          npc.movingNow = false;
+          recordNpcArrival(npc);
+          evalNpcSpatialArrivalRulesNow();
+          const stayRaw = target.stay || rawB.stay || rawDef.behavior?.stay || null;
+          const stayResolved = stayRaw ? G.resolveBehaviorStay(stayRaw) : null;
+          if (stayResolved && (stayResolved.durationSec > 0 || stayResolved.waitFor || stayResolved.cutsceneId || stayResolved.nextMode)) {
+            npc.stayNextMode = stayResolved.nextMode || null;
+            npc.stayActive = { stay: stayResolved, isPointWait: true };
+            npc.stayStarted = false;
+            const stStatus = tickNpcStay(npc, dt);
+            if (stStatus === 'switched') return;
+            if (stStatus === 'done') completeWaitModeNpc(npc);
+            return;
+          }
+          setNpcAiState(npc, 'waiting', 'point_wait');
+          updateDynamicNpcVisual(npc);
+          return;
+        }
+        moveNpcTowardWayPoint(npc, target, dt, 'moving');
+        return;
+      }
+
+      if (npc.stayActive) {
+        const stStatus = tickNpcStay(npc, dt);
+        if (stStatus === 'switched') return;
+        if (stStatus === 'staying') return;
+        completeWaitModeNpc(npc);
+        return;
+      }
+      setNpcAiState(npc, 'waiting', 'point_wait');
+      updateDynamicNpcVisual(npc);
+    }
+
+    function startNpcBehaviorMode(npc, rawMode, extraParams = {}) {
+      if (!npc || npc.hidden || !npc.alive) return { ok: false, message: 'NPC 当前不可用（未刷出或已死亡）' };
+      const entLike = npcBehaviorLikeEntity(npc);
+      const mergedRaw = { ...(npc.runtimeBehaviorRaw || entLike.behavior || {}) };
+      const cleanExtra = {};
+      for (const [k, v] of Object.entries(extraParams || {})) {
+        if (k === 'type' || k === 'targetId' || k === 'behaviorPatch' || k === 'behavior') continue;
+        if (v === undefined) continue;
+        cleanExtra[k] = v;
+      }
+      Object.assign(mergedRaw, cleanExtra);
+      if (extraParams?.behavior && typeof extraParams.behavior === 'object') Object.assign(mergedRaw, extraParams.behavior);
+      if (extraParams?.behaviorPatch && typeof extraParams.behaviorPatch === 'object') Object.assign(mergedRaw, extraParams.behaviorPatch);
+      const modeArg = rawMode || cleanExtra.mode || mergedRaw.mode || 'idle';
+      mergedRaw.mode = modeArg;
+      if (extraParams?.routePoints === null || extraParams?.clearRoute === true) mergedRaw.routePoints = [];
+      if (extraParams?.routeId === null) { delete mergedRaw.routeId; }
+
+      const resolved = G.resolveNpcBehavior ? G.resolveNpcBehavior({ ...entLike, behavior: mergedRaw }, state.data, null) : null;
+      npc.runtimeBehaviorRaw = mergedRaw;
+      npc.behavior = resolved || { mode: G.normalizeNpcBehaviorMode(modeArg) || 'idle', points: [], speed: npc.speed };
+      npc.behaviorMode = npc.behavior.mode;
+      npc.speed = npc.behavior.speed || npc.speed || 3.2;
+      npc.faction = extraParams.faction && G.NPC_FACTIONS?.includes(extraParams.faction) ? extraParams.faction : npc.faction;
+      npc.paused = false;
+      npc.pausedMode = null;
+      npc.failedReason = null;
+      npc.behaviorTime = 0;
+      npc.lagTime = 0;
+      npc.blockedTime = 0;
+      npc._blockedFired = false;
+      npc.repathTimer = 0;
+      npc.navRetryCooldown = 0;
+      npc.stayActive = null;
+      npc.stayStarted = false;
+      npc.stayNextMode = null;
+      npc.movePath = null;
+      npc.moveIdx = 0;
+      npc.movingNow = false;
+      npc.routeIndex = 0;
+      npc.followActiveMove = false;
+      npc.followGoalPos = null;
+      npc.waitArrivedAtPoint = false;
+      npc.externalMove = false;
+      if (npc.behaviorMode === 'escort') {
+        npc.escortActive = true;
+        npc.escortCompleted = false;
+      }
+      clearNpcRelatedStoryFailures(npc.id);
+
+      // Align routeIndex past any initial waypoints we already stand on (but not final point if multiple remain? step handles).
+      if (npc.behaviorMode === 'idle') {
+        setNpcAiState(npc, 'idle');
+      } else if (npc.behaviorMode === 'follow') {
+        setNpcAiState(npc, 'following');
+      } else if (npc.behaviorMode === 'wait') {
+        setNpcAiState(npc, 'moving');
+      } else {
+        setNpcAiState(npc, 'moving');
+      }
+      updateDynamicNpcVisual(npc);
+      return { ok: true, message: `🎬 ${npc.name} → ${npcAiModeLabel(npc.behaviorMode)}（${npc.aiStateLabel || npc.aiState}）` };
+    }
+
+    function npcAiModeLabel(m) {
+      return ({ idle: '待命', lead: '带路', follow: '跟随玩家', wait: '定点等待', escort: '护送', patrol: '巡逻' })[m] || m || '默认';
+    }
+
+    function controlNpcBehavior(act, op) {
+      const npc = gl.playtest.npcs.get(act.targetId);
+      if (!npc) return { ok: false, message: `⚠ NPC 行为指令目标不存在：${act.targetId}` };
+      if (op === 'pause') {
+        if (npc.paused) return { ok: true, message: `⏸ ${npc.name} 已处于暂停` };
+        npc.paused = true;
+        npc.pausedMode = npc.behaviorMode;
+        npc.movePath = null;
+        npc.movingNow = false;
+        npc.alerted = false;
+        setNpcAiState(npc, 'idle');
+        updateDynamicNpcVisual(npc);
+        return { ok: true, message: `⏸ 暂停 ${npc.name} 的行动` };
+      }
+      if (op === 'resume') {
+        const wasPaused = npc.paused;
+        npc.paused = false;
+        npc.pausedMode = null;
+        if (npc.behavior) {
+          if (npc.aiState === 'failed' && npc.alive) {
+            const cfgMode = npc.behaviorMode || 'lead';
+            return startNpcBehaviorMode(npc, cfgMode, {});
+          }
+          if (npc.aiState === 'arrived') {
+            const nextMode = npc.behavior.nextMode || npc.behaviorMode || 'lead';
+            return startNpcBehaviorMode(npc, nextMode, {});
+          }
+          npc.movePath = null;
+          npc.navRetryCooldown = 0;
+          setNpcAiState(npc, npc.behaviorMode === 'follow' ? 'following' : (npc.behaviorMode === 'idle' ? 'idle' : 'moving'));
+          updateDynamicNpcVisual(npc);
+          return { ok: true, message: `▶ 恢复 ${npc.name} 的${npcAiModeLabel(npc.behaviorMode)}行为` };
+        }
+        // Legacy NPC resume: resume patrol if configured.
+        if (npc.autoPatrol && npc.patrolPoint) {
+          dispatchNpcMove(npc, npc.patrolPoint[0], npc.patrolPoint[1], npc.patrolFloorId || npc.floorId, { patrol: npc.patrolLoop !== false });
+        }
+        return { ok: true, message: `▶ 恢复 ${npc.name} 行动` };
+      }
+      // 'set' or 'start'
+      const explicitMode = act.mode || act.behaviorMode || act.behaviorPatch?.mode || act.behavior?.mode || null;
+      if (op === 'start' && !explicitMode && !Object.keys(act).some(k => !['type', 'targetId', 'session_context'].includes(k))) {
+        // start_npc_behavior with only targetId: start NPC's own configured behavior from start.
+        return startNpcBehaviorMode(npc, npc.behavior?.mode || 'idle', {});
+      }
+      const mode = explicitMode || npc.behaviorMode || npc.behavior?.mode || 'lead';
+      return startNpcBehaviorMode(npc, mode, act);
+    }
+
+    // Spatial-filtered npc_arrived triggers (evaluate for any NPC even outside behavior mode, once per tick).
+    function evalNpcSpatialArrivalRulesNow() {
+      const rules = npcOrchestrationRules().filter(r => r.triggerType === 'npc_arrived');
+      if (!rules.length) return;
+      if (!gl.playtest.npcArrivedInside) gl.playtest.npcArrivedInside = new Set();
+      for (const rule of rules) {
+        const cfg = rule.triggerConfig || {};
+        const hasSpatial = Boolean(cfg.toPoint || cfg.roomId || cfg.surfaceId);
+        if (!hasSpatial) continue;
+        for (const fid of rule.from || []) {
+          const npc = gl.playtest.npcs.get(fid);
+          if (!npc) continue;
+          const key = rule.id + ':' + fid;
+          let nowIn = false;
+          if (npc.alive && !npc.hidden && (!cfg.mode || G.normalizeNpcBehaviorMode(cfg.mode) === npc.behaviorMode)) {
+            nowIn = true;
+            if (cfg.toPoint) {
+              const rad = Number(cfg.radius) > 0 ? Number(cfg.radius) : (npc.behavior?.arriveRadius || 2.0);
+              nowIn = nowIn && Math.hypot(npc.x - Number(cfg.toPoint[0]), npc.z - Number(cfg.toPoint[1])) <= rad;
+              if (cfg.toPoint.length >= 3 && Number.isFinite(Number(cfg.toPoint[2]))) nowIn = nowIn && Math.abs(npc.y - Number(cfg.toPoint[2])) <= 2.2;
+            }
+            if (cfg.roomId) {
+              const hitRm = findRoomIdAt(npc.x, npc.z, npc.floorId) || npc.roomId;
+              nowIn = nowIn && hitRm === cfg.roomId;
+            }
+            if (cfg.surfaceId) {
+              const g = npcGroundHeightAt(npc.x, npc.z, npc.y);
+              const sid = g?.surfaceId || npc.groundSurfaceId;
+              nowIn = nowIn && sid === cfg.surfaceId;
+            }
+          }
+          const wasIn = gl.playtest.npcArrivedInside.has(key);
+          if (nowIn && !wasIn) {
+            gl.playtest.npcArrivedInside.add(key);
+            recordNpcArrival(npc);
+            gl.playtest.activated.add(fid);
+            checkRuleConditionAndFire(rule);
+          } else if (!nowIn && wasIn) {
+            gl.playtest.npcArrivedInside.delete(key);
+            if (rule.triggerConfig?.repeatable) {
+              gl.playtest.firedRules.delete(rule.id);
+              gl.playtest.activated.delete(fid);
+            }
+          }
+        }
+      }
+    }
+
+    function tickNpcRangeTriggers() {
+      const rules = npcOrchestrationRules().filter(r => r.triggerType === 'npc_follow_range_enter' || r.triggerType === 'npc_follow_range_leave');
+      if (!rules.length) return;
+      if (!gl.playtest.npcRangePrev) gl.playtest.npcRangePrev = new Map();
+      const py = gl.walkState.footY, px = gl.cam.x, pz = -gl.cam.z;
+      for (const rule of rules) {
+        const cfg = rule.triggerConfig || {};
+        for (const fid of rule.from || []) {
+          const npc = gl.playtest.npcs.get(fid);
+          if (!npc) continue;
+          const defDist = npc.behavior?.followRange || (npc.behavior?.mode === 'wait' ? (npc.behavior?.waitDistance || 10) : 12);
+          const range = Number(cfg.distance) > 0 ? Number(cfg.distance) : (Number(cfg.radius) > 0 ? Number(cfg.radius) : defDist);
+          const dist = Math.hypot(px - npc.x, pz - npc.z);
+          const inRange = npc.alive && !npc.hidden && dist <= range && Math.abs(py - npc.y) <= 4.5;
+          const cond = rule.triggerType === 'npc_follow_range_enter' ? inRange : (npc.alive && !npc.hidden && !inRange);
+          const key = rule.id + ':' + fid;
+          if (!gl.playtest.npcRangePrev.has(key)) {
+            // Initialize baseline without firing a spurious trigger at t=0.
+            gl.playtest.npcRangePrev.set(key, cond);
+            if (cond) gl.playtest.activated.add(fid);
+            continue;
+          }
+          const was = gl.playtest.npcRangePrev.get(key);
+          if (cond !== was) {
+            gl.playtest.npcRangePrev.set(key, cond);
+            if (cond) {
+              gl.playtest.activated.add(fid);
+              checkRuleConditionAndFire(rule);
+            } else {
+              gl.playtest.activated.delete(fid);
+              if (rule.triggerConfig?.repeatable) gl.playtest.firedRules.delete(rule.id);
+            }
+          }
+        }
+      }
+    }
+
+    function stepNpcOrchestrated(npc, dt) {
+      const data = state.data;
+      if (!npc.behavior) return;
+      if (!npc.alive) {
+        handleNpcDeathOrchestration(npc);
+        updateDynamicNpcVisual(npc);
+        return;
+      }
+      if (npc.paused) {
+        npc.movingNow = false;
+        setNpcAiState(npc, 'idle');
+        updateDynamicNpcVisual(npc);
+        return;
+      }
+      // During non-preview real-time cutscenes, NPC behavior movement pauses (cutscene tracks control transforms cleanly).
+      if (gl.cutscene.active && !npc.stayActive) {
+        npc.movingNow = false;
+        updateDynamicNpcVisual(npc);
+        return;
+      }
+      npc.navRetryCooldown = Math.max(0, (npc.navRetryCooldown || 0) - dt);
+      npc.repathTimer = Math.max(0, (npc.repathTimer || 0) - dt);
+
+      if (npc.aiState === 'failed') { npc.movingNow = false; updateDynamicNpcVisual(npc); return; }
+      if (npc.aiState === 'arrived') { npc.movingNow = false; updateDynamicNpcVisual(npc); return; }
+
+      npc.behaviorTime = (npc.behaviorTime || 0) + dt;
+      const beh = npc.behavior;
+      if (beh.timeoutSec > 0 && npc.behaviorTime > beh.timeoutSec) {
+        if (beh.onTimeout === 'wait') {
+          npc.movePath = null; npc.movingNow = false;
+          setNpcAiState(npc, 'waiting', 'timeout_wait');
+          updateDynamicNpcVisual(npc);
+          return;
+        }
+        failNpcBehavior(npc, 'timeout');
+        return;
+      }
+
+      if (npc.behaviorMode === 'idle') {
+        npc.movePath = null; npc.movingNow = false;
+        setNpcAiState(npc, 'idle');
+        updateDynamicNpcVisual(npc);
+        return;
+      }
+      if (npc.behaviorMode === 'patrol') {
+        const loopPts = (beh.points && beh.points.length) ? beh.points : (npc.homePt ? [{ x: npc.homePt[0], z: npc.homePt[1], y: npc.homePt[2], floorId: npc.homePt[3] }] : []);
+        if (!loopPts.length) { setNpcAiState(npc, 'idle'); updateDynamicNpcVisual(npc); return; }
+        const idx = ((npc.routeIndex || 0) % loopPts.length);
+        const wp = loopPts[idx];
+        if (Math.hypot(wp.x - npc.x, wp.z - npc.z) <= Math.max(0.5, beh.arriveRadius) && Math.abs((wp.y ?? npc.y) - npc.y) <= 2.0) {
+          npc.routeIndex = (idx + 1) % loopPts.length;
+          npc.movePath = null;
+        }
+        moveNpcTowardWayPoint(npc, loopPts[npc.routeIndex % loopPts.length], dt, 'moving');
+        return;
+      }
+      if (npc.behaviorMode === 'follow') stepFollowBehaviorNpc(npc, dt);
+      else if (npc.behaviorMode === 'wait') stepWaitBehaviorNpc(npc, dt);
+      else stepRouteBehaviorNpc(npc, dt); // lead & escort
+    }
+
+
     function stepPlaytest(dt = 1 / 60, moveDirWorld = null) {
       if (!state.data || !isWalk()) return;
       initPlaytest(false);
       gl.playtest.blockerMemo = new Map();
+      gl.playtest._npcSimTick = (gl.playtest._npcSimTick || 0) + 1;
+      tickDialogue(dt);
       gl.playtest.navBudget = 2;
       const data = state.data;
       const pm = activePlayerMetrics();
@@ -4421,7 +5772,7 @@
             let ox, oz, oy, floorId, yaw;
             if (src._type === 'enemy') {
               const npc = gl.playtest.npcs.get(fid);
-              if (!npc || !npc.alive || npc.hidden) continue;
+              if (!npc || !npc.alive || npc.hidden || npc.faction !== 'hostile') continue;
               ox = npc.x; oz = npc.z; oy = npc.y; floorId = npc.floorId; yaw = npc.yaw;
               spotterName = npc.name;
             } else {
@@ -4486,7 +5837,14 @@
       if (dt > 0) {
         let npcNavCache = null;
         for (const npc of gl.playtest.npcs.values()) {
-          if (!npc.alive || npc.hidden || !npc.movePath || npc.moveIdx >= npc.movePath.length) continue;
+          if (!npc.alive || npc.hidden) continue;
+          if (npc.behavior) {
+            const talking = gl.playtest.activeDialogue;
+            if (!talking || talking.walkAndTalk || talking.speakerId!==npc.id) stepNpcOrchestrated(npc, dt);
+            needsDraw = true;
+            continue;
+          }
+          if (!npc.movePath || npc.moveIdx >= npc.movePath.length) continue;
           const wp = npc.movePath[npc.moveIdx];
           const prevWp = npc.movePath[Math.max(0, npc.moveIdx - 1)];
           const dx = wp.x - npc.x, dz = wp.z - npc.z;
@@ -4568,6 +5926,9 @@
           needsDraw = true;
         }
       }
+      // Passive NPC-driven triggers (spatial npc_arrived & follow-range enter/leave) evaluated for all NPCs.
+      evalNpcSpatialArrivalRulesNow();
+      tickNpcRangeTriggers();
 
       // 1b. Declarative multi-source AND/OR target recomputation for pressure plates
       if (anyPlateChanged) {
@@ -4770,16 +6131,19 @@
     }
 
     function updateTrailMesh() {
-      if (!gl.trailLine || gl.player.trail.length < 2) return;
-      const arr = new Float32Array(gl.player.trail.length * 3);
+      if (!gl.trailLine) return;
+      gl.trailLine.visible = gl.trailVisible && isWalk();
+      const geo = gl.trailLine.geometry;
+      geo.setDrawRange(0, gl.player.trail.length);
+      if (!gl.trailLine.visible || gl.player.trail.length < 2) return;
+      const arr = geo.attributes.position.array;
       for (let i = 0; i < gl.player.trail.length; i++) {
         const pt = gl.player.trail[i];
         arr[i * 3] = pt.x;
         arr[i * 3 + 1] = pt.y + 0.12;
         arr[i * 3 + 2] = -pt.z;
       }
-      gl.trailLine.geometry.setAttribute('position', new gl.THREE.Float32BufferAttribute(arr, 3));
-      gl.trailLine.geometry.computeBoundingSphere();
+      geo.attributes.position.needsUpdate = true;
     }
 
     function setPlayCamMode(mode) {
@@ -4824,7 +6188,7 @@
       const cutRoofs = isWalk() && gl.playCamMode === 'isometric_arpg' && gl.isoPlay.roofCutaway && !gl.cutscene.active;
       for (const m of gl.roofMeshes || []) {
         if (m.userData?.isRoof || m.userData?.isOverhang) {
-          m.visible = !cutRoofs;
+          m.visible = !cutRoofs && !m.userData.inactiveVariant;
         } else if (m.userData?.isBorderWall) {
           if (m.material) {
             m.material.transparent = cutRoofs;
@@ -4897,7 +6261,7 @@
       if (gl.playCamMode === 'isometric_arpg') {
         let bestNpc = null, bestDist = range + 0.55;
         for (const npc of gl.playtest.npcs.values()) {
-          if (!npc.alive || npc.hidden) continue;
+          if (!npc.alive || npc.hidden || npc.faction !== 'hostile') continue;
           const d = Math.hypot(npc.x - gl.player.x, npc.z - gl.player.z);
           if (d <= bestDist && Math.abs(npc.y - gl.player.footY) <= 2.2) { bestDist = d; bestNpc = npc; }
         }
@@ -4913,6 +6277,8 @@
       const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
       for (const npc of gl.playtest.npcs.values()) {
         if (!npc.alive || npc.hidden) continue;
+        const rawDef = (state.data?.enemies || []).find(e => e.id === npc.id);
+        if (npc.faction !== 'hostile' && rawDef?.friendlyFire !== true) continue;
         const dx = npc.x - gl.player.x, dz = npc.z - gl.player.z;
         const dist = Math.hypot(dx, dz);
         if (dist > range + 0.55 || Math.abs(npc.y - gl.player.footY) > 1.6) continue;
@@ -4984,7 +6350,8 @@
       const overrides = ctx.overrides?.() || {};
       const nowMs = performance.now ? performance.now() : Date.now();
       for (const npc of gl.playtest.npcs.values()) {
-        if (!npc.alive || npc.hidden) continue;
+        // Friendly & neutral NPCs never chase, alert or attack the player in ARPG combat.
+        if (!npc.alive || npc.hidden || npc.faction !== 'hostile') continue;
         if (npc.attackCd > 0) npc.attackCd = Math.max(0, npc.attackCd - dt);
         const dx = px - npc.x, dz = pz - npc.z;
         const dist = Math.hypot(dx, dz);
@@ -5062,10 +6429,12 @@
               color: npc.tier === 'boss' ? 0xff2d55 : 0xff5e3a,
               onImpact: () => {
                 if (npc.alive) applyDamageToPlayerIfInRange(tx, tz, rad, dmg);
+                damageNonHostileNpcsInRadius(tx, tz, py, rad, dmg * 0.8, 'enemy_attack');
               },
             });
           } else {
             applyDamageToPlayerIfInRange(tx, tz, rad, dmg);
+            damageNonHostileNpcsInRadius(tx, tz, py, rad, dmg * 0.8, 'enemy_attack');
           }
         }
       }
@@ -5086,12 +6455,12 @@
       const art = new Map();
       if (gl.artRuntime?.itemsById) {
         for (const [id, obj] of gl.artRuntime.itemsById.entries()) {
-          art.set(id, { pos: obj.position.clone(), rotY: obj.rotation.y, scale: obj.scale.clone() });
+          art.set(id, { pos: obj.position.clone(), rotY: obj.rotation.y, scale: obj.scale.clone(), vis: obj.visible });
         }
       }
       const vfx = new Map();
-      if (gl.vfxRuntime?.entries) {
-        for (const e of gl.vfxRuntime.entries) vfx.set(e.id, Boolean(e.active));
+      if (gl.vfxRuntime?.emitters) {
+        for (const e of gl.vfxRuntime.emitters.values()) vfx.set(e.id, Boolean(e.active));
       }
       const lights = new Map();
       if (gl.artRuntime?.lights) {
@@ -5121,7 +6490,7 @@
       if (gl.artRuntime?.itemsById) {
         for (const [id, st] of snap.art.entries()) {
           const obj = gl.artRuntime.itemsById.get(id);
-          if (obj) { obj.position.copy(st.pos); obj.rotation.y = st.rotY; obj.scale.copy(st.scale); }
+          if (obj) { obj.position.copy(st.pos); obj.rotation.y = st.rotY; obj.scale.copy(st.scale); if (st.vis !== undefined) obj.visible = st.vis; }
         }
       }
       if (gl.vfxRuntime?.setActive) {
@@ -5298,6 +6667,14 @@
         previewNodeId: gl.story.previewNodeId,
         entered: [...gl.story.entered],
         completed: [...gl.story.completed],
+        failed: [...(gl.story.failed || new Set())],
+        unlocked: [...(gl.story.unlocked || new Set())],
+        npcs: [...gl.playtest.npcs.values()].filter(n => n.behavior || n.faction !== 'hostile').map(n => ({
+          id: n.id, name: n.name, faction: n.faction || 'hostile', mode: n.behaviorMode || null,
+          aiState: n.aiState || null, aiStateLabel: n.aiStateLabel || '', alive: n.alive, hp: n.hp, maxHp: n.maxHp,
+          x: Number(n.x.toFixed(2)), z: Number(n.z.toFixed(2)), y: Number(n.y.toFixed(2)),
+          waitReason: n.waitReason || null, failedReason: n.failedReason || null, escortCompleted: Boolean(n.escortCompleted),
+        })),
         walkedDist: Number(gl.player.walkedDist.toFixed(1)),
         playTimeSec: Number(gl.player.playTimeSec.toFixed(1)),
         hp: gl.player.hp,
@@ -5347,36 +6724,110 @@
     function startStoryFromNode(nodeId) { return teleportToStoryNode(nodeId, 'continuous'); }
     function previewStoryNode(nodeId) { return teleportToStoryNode(nodeId, 'single'); }
 
+    function evaluateStoryObjectiveRuntime(o, node) {
+      const type = o?.type || 'enter_zone';
+      if (type === 'enter_zone') return gl.story.entered.has(node.id);
+      if (type === 'kill_enemies') return (o.targetIds || (o.targetId ? [o.targetId] : [])).every(eid => { const n = gl.playtest.npcs.get(eid); return !n || !n.alive; });
+      if (type === 'activate_trigger' || type === 'interact') {
+        const ids = o.targetIds || (o.targetId ? [o.targetId] : (node.id ? [] : []));
+        return ids.length > 0 && ids.every(id => gl.playtest.activated.has(id));
+      }
+      if (type === 'complete_dialogue') return gl.playtest.completedDialogues.has(o.dialogueId);
+      if (type === 'complete_cutscene') return gl.cutscene.playedOnce.has(o.cutsceneId || node.cutsceneId) && !gl.cutscene.active;
+      if (type === 'npc_arrived') {
+        const n = gl.playtest.npcs.get(o.npcId);
+        return G.checkNpcArrivalLog ? G.checkNpcArrivalLog(n, o) : false;
+      }
+      if (type === 'npc_behavior_complete') {
+        const n = gl.playtest.npcs.get(o.npcId);
+        if (!n || !n.alive) return false;
+        if (o.mode) {
+          const want = G.normalizeNpcBehaviorMode ? (G.normalizeNpcBehaviorMode(o.mode) || o.mode) : o.mode;
+          return Boolean((n.completedModes || []).includes(want) || (n.completedEntries || []).some(e => e.mode === want));
+        }
+        return (n.behaviorCompletedCount || 0) > 0 || Boolean(n.lastCompletedMode);
+      }
+      if (type === 'npc_alive') {
+        const n = gl.playtest.npcs.get(o.npcId);
+        return Boolean(n && n.alive && n.aiState !== 'failed');
+      }
+      if (type === 'escort_complete') {
+        const n = gl.playtest.npcs.get(o.npcId);
+        return Boolean(n && n.alive && n.aiState !== 'failed' && (n.escortCompleted === true || (n.behaviorMode === 'escort' && n.aiState === 'arrived')));
+      }
+      return false;
+    }
+
     function stepStoryNodes(dt) {
       const nodes = state.data?.storyNodes || [];
       if (!nodes.length) return;
       let changed = false;
+      if (!gl.story.failed) gl.story.failed = new Set();
+      if (!gl.story.failNotified) gl.story.failNotified = new Set();
+      if (!gl.story.unlocked) gl.story.unlocked = new Set();
       for (const node of nodes) {
-        if (!Array.isArray(node.position)) continue;
         if (gl.story.mode === 'single' && node.id !== gl.story.previewNodeId) continue;
         const prereqsOk = (node.prereqs || []).every(p => gl.story.completed.has(p));
         if (!prereqsOk && node.linearLock) continue;
-        if (Number.isFinite(node.position[2]) && Math.abs(gl.player.footY - node.position[2]) > 1.5) continue;
-        const dist = Math.hypot(gl.player.x - node.position[0], gl.player.z - node.position[1]);
-        const rad = Number(node.triggerRadius) || 4.5;
-        if (!gl.story.entered.has(node.id) && dist <= rad) {
-          gl.story.entered.add(node.id);
-          gl.story.activeNodeId = node.id;
-          changed = true;
-          showPlaytestBanner(`📍 任务节点 ${node.step || ''}: ${node.title || node.id}`, false);
-          if (Array.isArray(node.onEnterActions) && node.onEnterActions.length) executeCutsceneActions(node.onEnterActions);
-          const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
-          for (const r of rules) if (r.triggerType === 'node_enter' && (r.from || []).includes(node.id)) executeRuleNow(r);
+        const objs = Array.isArray(node.objectives) && node.objectives.length ? node.objectives : [{ type: 'enter_zone' }];
+        const hasNpcObj = objs.some(o => o && ['npc_arrived', 'npc_behavior_complete', 'npc_alive', 'escort_complete'].includes(o.type));
+
+        // 1) Failure conditions (checked regardless of where the player is standing).
+        if (!gl.story.failed.has(node.id)) {
+          const failNpcIds = node.failOnNpcFail ? (Array.isArray(node.failOnNpcFail) ? node.failOnNpcFail : [node.failOnNpcFail]).slice() : [];
+          for (const o of objs) {
+            if (!o?.npcId) continue;
+            if (o.type === 'escort_complete' && o.failIfDead !== false) failNpcIds.push(o.npcId);
+            if ((o.type === 'npc_arrived' || o.type === 'npc_behavior_complete') && o.failIfDead === true) failNpcIds.push(o.npcId);
+          }
+          if (node.failOnEscortFail !== false && node.kind === 'escort' && hasNpcObj) {
+            for (const o of objs) if (o.npcId) failNpcIds.push(o.npcId);
+          }
+          let failedByNpc = null;
+          for (const fid of [...new Set(failNpcIds)]) {
+            const n = gl.playtest.npcs.get(fid);
+            if (n && (n.aiState === 'failed' || !n.alive)) { failedByNpc = n; break; }
+          }
+          if (failedByNpc) {
+            gl.story.failed.add(node.id);
+            gl.story.completed.delete(node.id);
+            if (!gl.story.failNotified.has(node.id)) {
+              gl.story.failNotified.add(node.id);
+              showPlaytestBanner(`✖ 任务失败：${node.title || node.id}${failedByNpc.failedReason ? '（' + failedByNpc.failedReason + '）' : ''}`, true);
+            }
+            if (Array.isArray(node.onFailActions) && node.onFailActions.length) executeCutsceneActions(node.onFailActions);
+            changed = true;
+          }
         }
-        if (gl.story.entered.has(node.id) && !gl.story.completed.has(node.id)) {
-          const objs = Array.isArray(node.objectives) && node.objectives.length ? node.objectives : [{ type: 'enter_zone' }];
-          const allDone = objs.every(o => {
-            if (o.type === 'enter_zone') return gl.story.entered.has(node.id);
-            if (o.type === 'kill_enemies') return (o.targetIds || []).every(eid => { const n = gl.playtest.npcs.get(eid); return !n || !n.alive; });
-            if (o.type === 'activate_trigger') return gl.playtest.activated.has(o.targetId);
-            if (o.type === 'complete_cutscene') return gl.cutscene.playedOnce.has(o.cutsceneId || node.cutsceneId) && !gl.cutscene.active;
-            return true;
-          });
+
+        const mk = gl.storyMarkers.get(node.id);
+        if (mk) {
+          mk.children[1].rotation.y += dt * 1.6;
+          mk.visible = !gl.story.completed.has(node.id) && !gl.story.failed.has(node.id);
+        }
+        if (gl.story.failed.has(node.id) || !prereqsOk) continue;
+
+        // 2) Physical player entry into node radius (legacy behavior preserved).
+        if (!gl.story.entered.has(node.id) && Array.isArray(node.position)) {
+          const posOk = !(Number.isFinite(node.position[2]) && Math.abs(gl.player.footY - node.position[2]) > 1.5);
+          const dist = Math.hypot(gl.player.x - node.position[0], gl.player.z - node.position[1]);
+          const rad = Number(node.triggerRadius) || 4.5;
+          if (posOk && dist <= rad) {
+            gl.story.entered.add(node.id);
+            gl.story.activeNodeId = node.id;
+            changed = true;
+            showPlaytestBanner(`📍 任务节点 ${node.step || ''}: ${node.title || node.id}`, false);
+            if (Array.isArray(node.onEnterActions) && node.onEnterActions.length) executeCutsceneActions(node.onEnterActions);
+            const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
+            for (const r of rules) if (r.triggerType === 'node_enter' && (r.from || []).includes(node.id)) executeRuleNow(r);
+          }
+        }
+
+        // 3) Completion evaluation: NPC objectives track real NPC state once active/prereqs met; legacy needs player entry.
+        if (!gl.story.completed.has(node.id)) {
+          const eligible = gl.story.entered.has(node.id) || objs.some(o=>o.type==='complete_dialogue') || (hasNpcObj && (gl.story.unlocked.has(node.id) || gl.story.activeNodeId === node.id || (node.prereqs || []).length > 0 || nodes[0] === node));
+          if (!eligible) continue;
+          const allDone = objs.every(o => evaluateStoryObjectiveRuntime(o, node));
           if (allDone) {
             gl.story.completed.add(node.id);
             changed = true;
@@ -5384,12 +6835,11 @@
             if (Array.isArray(node.onCompleteActions) && node.onCompleteActions.length) executeCutsceneActions(node.onCompleteActions);
             const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
             for (const r of rules) if (r.triggerType === 'node_complete' && (r.from || []).includes(node.id)) executeRuleNow(r);
+            if (gl.story.activeNodeId === node.id) {
+              const nextN = nodes.find(n => !gl.story.completed.has(n.id) && !gl.story.failed.has(n.id));
+              if (nextN) gl.story.activeNodeId = nextN.id;
+            }
           }
-        }
-        const mk = gl.storyMarkers.get(node.id);
-        if (mk) {
-          mk.children[1].rotation.y += dt * 1.6;
-          mk.visible = !gl.story.completed.has(node.id);
         }
       }
       if (changed) window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
@@ -5437,7 +6887,7 @@
         }
       }
       // 2. Raycast against terrain + floor pickables to select actual reachable 3D surface!
-      const hits = rc.intersectObjects(gl.pickables, true);
+      const hits = rc.intersectObjects(gl.pickables.filter(o=>o.visible), true);
       for (const h of hits) {
         const ud = h.object.userData || {};
         if (ud.isRoof || ud.isOverhang || ud.inspectionOverlay) continue;
@@ -5668,9 +7118,114 @@
       }
     }
 
+    // Navigation is a play-mode overlay, independent of authored route layers.
+    let questLine, questCache, questInfo;
+    function questTarget() {
+      const data=state.data, p=gl.playtest, s=gl.story;
+      const node=(data.storyNodes||[]).filter(n=>n.branch!=='side' && !s.completed.has(n.id) &&
+        (n.prereqs||[]).every(id=>s.completed.has(id))).sort((a,b)=>(a.step||0)-(b.step||0))[0];
+      if (!node) return null;
+      let id=node.guideTargetId;
+      if (s.failed.has(node.id)) {
+        id=node.retryTargetId;
+        if (!id) return null;
+      }
+      for (const o of node.objectives||[]) {
+        if (id || evaluateStoryObjectiveRuntime(o,node)) continue;
+        if (o.type==='interact'||o.type==='activate_trigger') id=(o.targetIds||[o.targetId]).find(x=>!p.activated.has(x));
+        if (o.type==='complete_dialogue') {
+          const chain=new Set([o.dialogueId]);
+          for (const target of chain) for (const d of data.dialogues||[]) {
+            if (d.nextDialogueId===target || d.onCompleteActions?.some(a=>a.type==='play_dialogue' && a.dialogueId===target)) chain.add(d.id);
+          }
+          id=G.collectTriggerRules(data).find(r=>r.triggerType==='interact' && r.actions.some(a=>a.type==='play_dialogue' && chain.has(a.dialogueId)))?.from[0];
+        }
+        if (o.type==='kill_enemies') id=(o.targetIds||[o.targetId]).find(x=>p.npcs.get(x)?.alive);
+        if (o.npcId && o.type!=='npc_alive') id=o.npcId;
+      }
+      const npc=p.npcs.get(id);
+      if (npc && !npc.hidden) return {id,nodeId:node.id,x:npc.x,z:npc.z,y:npc.y};
+      const obj=data.objects?.find(o=>o.id===id);
+      const rt=obj && G.resolveRuntimeObject(data,obj,{overrides:ctx.overrides(),liveCrates:p.crates});
+      const door=data.doors?.find(d=>d.id===id);
+      const pt=rt?.present?rt.center:door?door.points[0].map((x,i)=>(x+door.points[1][i])/2):null;
+      if (pt) return {id,nodeId:node.id,x:pt[0],z:pt[1],y:rt?.baseY??data.floors.find(f=>f.id===door.floorId)?.elevation??0};
+      const pos=node.position;
+      return pos && {id:node.id,nodeId:node.id,x:pos[0],z:pos[1],y:pos[2]||0};
+    }
+    function updateQuestLine(now=performance.now()) {
+      if (!ctx.questGuide) return;
+      if (questLine?.parent!==gl.scene) { questCache=null; questLine=null; }
+      const goal=isWalk() && ctx.questGuide() && !gl.cutscene.active && questTarget();
+      if (!goal) {
+        if (questLine) questLine.visible=false;
+        questCache=questInfo=null;
+        return;
+      }
+      const T=gl.THREE, p=gl.player, start={x:p.x,z:p.z,y:p.footY};
+      const overrides=ctx.overrides(), key=JSON.stringify([goal.nodeId,goal.id,overrides]);
+      const moved=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z,a.y-b.y);
+      if (!questCache || questCache.key!==key || moved(questCache.start,start)>2 ||
+        (now-questCache.t>=280 && (moved(questCache.goal,goal)>.3 || moved(questCache.start,start)>.35))) {
+        const spatial=window.WorkbenchSpatial;
+        const raw=spatial.findUnifiedMultiLayerNavPath(state.data,start,goal,{overrides,fromPlayer:true});
+        // Drape long straight paths over uneven terrain instead of drawing through a hill.
+        const path=raw?.length ? [start] : null;
+        if (path) {
+          const compiled=window.WorkbenchTerrain?.compileTerrain(state.data);
+          const openingsByFloor=G.collectFloorOpenings(state.data,{overrides});
+          for(let j=1;j<raw.length;j++) {
+            const a=raw[j-1], b=raw[j], count=Math.min(160,Math.ceil(moved(a,b)/.75));
+            for(let k=1;k<count;k++) {
+              const f=k/count, x=a.x+(b.x-a.x)*f, z=a.z+(b.z-a.z)*f, y=a.y+(b.y-a.y)*f;
+              const hit=spatial.sampleUnifiedGround(state.data,x,z,y,{compiled,openingsByFloor,overrides});
+              path.push({x,z,y:hit?.walkable && Math.abs(hit.y-y)<1 ? hit.y : y});
+            }
+            path.push(b);
+          }
+        }
+        questCache={key,goal,start,t:now,path};
+      }
+      const path=questCache.path;
+      questInfo={goal,start,reachable:!!path,visible:false};
+      if (!path?.length || moved(goal,start)<.55) {
+        if (questLine) questLine.visible=false;
+        return;
+      }
+      if (!questLine) {
+        questLine=new T.Line(new T.BufferGeometry(),new T.LineDashedMaterial({color:0xffda76,dashSize:.52,gapSize:.29,transparent:true,opacity:.96,depthWrite:false}));
+        questLine.frustumCulled=false;
+        questLine.renderOrder=6;
+        gl.scene.add(questLine);
+      }
+      // Reuse GPU buffers. Advance dash phase in world metres toward the objective.
+      let geo=questLine.geometry;
+      const n=path.length;
+      if (!geo.attributes.position || geo.attributes.position.count<n) {
+        geo.dispose();
+        geo=questLine.geometry=new T.BufferGeometry();
+        const capacity=Math.max(64,n*2);
+        geo.setAttribute('position',new T.BufferAttribute(new Float32Array(capacity*3),3));
+        geo.setAttribute('lineDistance',new T.BufferAttribute(new Float32Array(capacity),1));
+      }
+      let prev=start, d=-((now*.0015)%.81);
+      for (let i=0;i<n;i++) {
+        const pt=i===0?start:i===n-1 && moved(goal,questCache.goal)<.5?goal:path[i];
+        d+=moved(pt,prev);
+        geo.attributes.position.setXYZ(i,pt.x,pt.y+.15,-pt.z);
+        geo.attributes.lineDistance.setX(i,d);
+        prev=pt;
+      }
+      geo.setDrawRange(0,n);
+      geo.attributes.position.needsUpdate=geo.attributes.lineDistance.needsUpdate=true;
+      questInfo.visible=questLine.visible=true;
+      questInfo.points=n;
+    }
+
     function draw(now) {
       gl.frame = 0;
       if (state.mode !== '3d' || !gl.renderer) return;
+      if (worldDirty) syncVisuals();
       adaptResolution(now);
       const { width, height } = syncRendererSize();
       if (!gl.scene || !state.data) {
@@ -5680,6 +7235,7 @@
         drawMini();
         return;
       }
+      updateQuestLine(now);
       applyCamera();
       updateDetailVisibility();
       // Labels keep a constant screen size; larger rooms win when labels collide (same rule as 2D).
@@ -6026,14 +7582,15 @@
         return;
       }
       $('gl3dHint').hidden = false;
-      const signature = JSON.stringify([state.key, state.revision, state.floor, state.layers, gl.cutaway, gl.shadows, isWalk(), isIso() && !gl.isoWalls, ctx.exitKey?.(), ctx.theme?.(), ctx.overrides?.() || {}]);
-      if (signature !== gl.signature || !gl.scene) {
+      const signature = JSON.stringify([state.key, state.revision, state.floor, state.layers, gl.cutaway, gl.shadows, isWalk(), isIso() && !gl.isoWalls, ctx.exitKey?.(), ctx.theme?.()]);
+      if (signature !== gl.signature || !gl.scene || gl.builtData !== state.data) {
+        gl.builtData = state.data;
         gl.cursor = null; // its meshes went with the old scene
         gl.mini.plan = null;
         build();
         paintCursor();
         gl.signature = signature;
-      }
+      } else syncVisuals();
       const fitKey = `${state.key}|${state.floor}`;
       if (fitKey !== gl.fitKey) {
         gl.fitKey = fitKey;
@@ -6059,8 +7616,8 @@
     function pickEntityHit(raycaster) {
       const groups = gl.lod.pickGroups;
       const pickables = gl.lod.chunks.length
-        ? gl.pickables.filter(object => groups.get(object)?.visible !== false)
-        : gl.pickables;
+        ? gl.pickables.filter(object => object.visible && groups.get(object)?.visible !== false)
+        : gl.pickables.filter(o=>o.visible);
       return raycaster.intersectObjects(pickables, false).find(hit => !hit.object.userData.inspectionOverlay);
     }
 
@@ -6329,13 +7886,15 @@
     };
 
     function syncTools() {
-      const pairs = [['viewPerspBtn', gl.view === 'persp'], ['viewIsoBtn', isIso()], ['viewWalkBtn', isWalk()], ['cutBtn', gl.cutaway], ['isoWallsBtn', gl.isoWalls], ['shadowBtn', gl.shadows], ['lodBtn', gl.lod.enabled], ['miniBtn', gl.mini.on]];
+      const pairs = [['viewPerspBtn', gl.view === 'persp'], ['viewIsoBtn', isIso()], ['viewWalkBtn', isWalk()], ['cutBtn', gl.cutaway], ['isoWallsBtn', gl.isoWalls], ['shadowBtn', gl.shadows], ['lodBtn', gl.lod.enabled], ['miniBtn', gl.mini.on], ['trailBtn',gl.trailVisible], ['questGuideBtn',ctx.questGuide?.()]];
       for (const [id, on] of pairs) {
         const el = $(id);
         if (!el) continue;
         el.classList.toggle('active', on);
         el.setAttribute('aria-pressed', String(on));
       }
+      if ($('questGuideBtn')) $('questGuideBtn').hidden = !isWalk();
+      if ($('trailBtn')) $('trailBtn').hidden = !isWalk();
       const autoBtn = $('walkAutoBtn');
       if (autoBtn) autoBtn.hidden = !isWalk();
       // The wall display toggle belongs to the iso view only (walk always shows the real building).
@@ -6837,6 +8396,18 @@
         syncTools();
         request();
       };
+      if ($('questGuideBtn')) $('questGuideBtn').onclick = () => {
+        ctx.setQuestGuide(!ctx.questGuide());
+        updateQuestLine();
+        syncTools();
+        request();
+      };
+      if ($('trailBtn')) $('trailBtn').onclick = () => {
+        gl.trailVisible = !gl.trailVisible;
+        updateTrailMesh();
+        syncTools();
+        request();
+      };
       $('miniBtn').onclick = () => { gl.mini.on = !gl.mini.on; syncTools(); request(); };
       const mini = $('gl3dMini');
       mini.addEventListener('pointerdown', event => { mini.setPointerCapture(event.pointerId); miniTeleport(event); });
@@ -7051,6 +8622,22 @@
           });
           return out.sort((a, b) => String(a.id).localeCompare(String(b.id)));
         },
+        focus,
+        previewVfx(ids, { durationSec = 3.2 } = {}) {
+          if (!gl.vfxRuntime || !Array.isArray(ids)) return false;
+          const runtime = gl.vfxRuntime;
+          const list = ids.filter(id => runtime.emitters?.has(id));
+          if (!list.length) return false;
+          const prev = list.map(id => ({ id, active: Boolean(runtime.emitters.get(id)?.active) }));
+          for (const id of list) runtime.setActive(id, true);
+          setTimeout(() => {
+            if (gl.vfxRuntime !== runtime) return;
+            for (const st of prev) runtime.setActive(st.id, st.active);
+            request();
+          }, Math.max(0.5, Number(durationSec) || 3.2) * 1000);
+          request();
+          return true;
+        },
         screenOf,
         screenOfPoint,
         pick,
@@ -7090,8 +8677,17 @@
           const s = gl.playtest?.telemetry?.samples || [];
           return { basis: 'measured', samples: s.map(x => ({ ...x })) };
         },
+        getTrailDisplay() { return { enabled:gl.trailVisible, visible:!!gl.trailLine?.visible, count:gl.trailLine?.geometry.drawRange.count || 0 }; },
+        getQuestGuide() { return questInfo && JSON.parse(JSON.stringify(questInfo)); },
+        getSceneStats() {
+          return {...sceneStats, dirty:worldDirty, closedLeaves:gl.pickables.filter(o=>o.userData.doorLeaf && o.visible).map(o=>o.userData.id)};
+        },
+        playDialogue, advanceDialogue,
         get playtestState() {
           return {
+            activeDialogue:gl.playtest.activeDialogue ? {...gl.playtest.activeDialogue} : null,
+            dialogueHistory:(gl.playtest.dialogueHistory||[]).map(l=>({...l})),
+            completedDialogues:[...(gl.playtest.completedDialogues||[])],
             activated: [...gl.playtest.activated],
             firedRules: [...gl.playtest.firedRules],
             carriedCrateId: gl.playtest.carriedCrateId,
@@ -7112,6 +8708,7 @@
             platePhysical: Object.fromEntries([...gl.playtest.platePhysical.entries()]),
             plateLogical: Object.fromEntries([...gl.playtest.plateLogical.entries()]),
             log: gl.playtest.log.slice(),
+            overrides: { ...(ctx.overrides?.() || {}) },
             npcs: [...gl.playtest.npcs.values()].map(n => ({
               id: n.id,
               x: +n.x.toFixed(2),
@@ -7131,6 +8728,31 @@
               patrolLeg: n.patrolLeg,
               autoPatrol: Boolean(n.autoPatrol),
               patrolPoint: n.patrolPoint ? [...n.patrolPoint] : null,
+              faction: n.faction || 'hostile',
+              behaviorMode: n.behaviorMode || null,
+              aiState: n.aiState || (n.behavior ? 'idle' : 'idle'),
+              aiStateLabel: n.aiStateLabel || (G.NPC_AI_STATE_LABELS ? G.NPC_AI_STATE_LABELS[n.aiState] : '') || '',
+              movingNow: Boolean(n.movingNow),
+              paused: Boolean(n.paused),
+              waitReason: n.waitReason || null,
+              blockReason: n.blockReason || null,
+              failedReason: n.failedReason || null,
+              routeIndex: n.routeIndex || 0,
+              moveIdx: n.moveIdx || 0,
+              arriveRadius: n.behavior?.arriveRadius ?? null,
+              followDistance: n.behavior?.followDistance ?? null,
+              waitDistance: n.behavior?.waitDistance ?? null,
+              followRange: n.behavior?.followRange ?? null,
+              lagTime: Number((n.lagTime || 0).toFixed(2)),
+              blockedTime: Number((n.blockedTime || 0).toFixed(2)),
+              behaviorTime: Number((n.behaviorTime || 0).toFixed(2)),
+              escortCompleted: Boolean(n.escortCompleted),
+              behaviorCompletedCount: n.behaviorCompletedCount || 0,
+              completedModes: (n.completedModes || []).slice(),
+              lastCompletedMode: n.lastCompletedMode || null,
+              lastArrivedAt: n.lastArrivedAt || null,
+              arrivalCount: (n.arrivalLog || []).length,
+              groundSurfaceId: n.groundSurfaceId || null,
               showSightRange: Boolean(n.showSightRange),
               sightRange: n.sightRange,
               sightAngle: n.sightAngle,
@@ -7207,6 +8829,32 @@
         startStoryFromNode,
         previewStoryNode,
         getStorySnapshot,
+        getNpcBehaviorState(id) {
+          return this.playtestState.npcs.find(n => n.id === id) || null;
+        },
+        inspectNpcRuntime(id) {
+          const npc = gl.playtest.npcs.get(id);
+          if (!npc) return null;
+          const spc = npcTickSpatialCache();
+          const pd = npcDistanceToPlayer(npc);
+          const freshPath = computeNpcPathTo(npc, pd.px, pd.pz, pd.py, nearestFloorId(pd.py));
+          const probes = [0, -0.1, -0.25, -0.5, -1, -2, -4].map(dx => {
+            const g = npcGroundHeightAt(npc.x + dx, npc.z, npc.y, spc);
+            return { x: +(npc.x + dx).toFixed(3), ground: g, segBlocked: window.WorkbenchSpatial.segmentBlocked(npc.x, npc.z, npc.x + dx, npc.z, spc.blockersAtY(npc.y), 0.05) };
+          });
+          return {
+            x: npc.x, y: npc.y, z: npc.z, aiState: npc.aiState, followActiveMove: npc.followActiveMove,
+            moveIdx: npc.moveIdx, movePath: npc.movePath, navRetryCooldown: npc.navRetryCooldown,
+            repathTimer: npc.repathTimer, lastMoveError: npc.lastMoveError, blockedTime: npc.blockedTime,
+            lastSubFail: npc._lastSubFail || null, pd, playerFootY: gl.walkState.footY, activeStairId: gl.walkState.activeStairId, physTick: gl.walkState.physTick,
+            freshPath, probes,
+          };
+        },
+        setNpcBehavior(id, params = {}) { return controlNpcBehavior({ targetId: id, ...params }, 'set'); },
+        startNpcBehavior(id, params = {}) { return controlNpcBehavior({ targetId: id, ...params }, 'start'); },
+        pauseNpcBehavior(id) { return controlNpcBehavior({ targetId: id }, 'pause'); },
+        resumeNpcBehavior(id) { return controlNpcBehavior({ targetId: id }, 'resume'); },
+        damageNpc(id, amount = 25) { return damageNpcEntity(gl.playtest.npcs.get(id), amount, 'debug'); },
         handleIsometricGroundClick,
         setIsometricClickPath,
         get sightCones() {

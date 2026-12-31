@@ -1,0 +1,11 @@
+{
+  "name": "level-workbench-cindy-dev",
+  "version": "2.4.0",
+  "private": true,
+  "description": "Level Workbench Cindy plugin source & acceptance tests",
+  "scripts": {
+    "build": "node scripts/build-core.cjs && node scripts/build-plugin.cjs",
+    "test:unit": "node tests/nextgen.cjs && node tests/spatial.cjs && node tests/brain-and-routing.cjs && node tests/refactor-acceptance.cjs && node tests/concept-contest.cjs && node tests/art-vfx-orchestration.cjs",
+    "test:acceptance": "node tests/npc-and-space-acceptance.cjs"
+  }
+}

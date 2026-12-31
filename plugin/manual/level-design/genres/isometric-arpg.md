@@ -2,6 +2,15 @@
 
 Load when designing Diablo-style top-down / oblique isometric Action-RPG levels, wilderness valleys, cavern dungeons, hack-and-slash arenas, monster families, or overhead quest flows. Keep distinct from Souls-like third/first-person duel layouts (`genres/arpg.md`).
 
+## 暗黑式自主设计
+
+把短提示当作原创动作关卡的委托。先决定这里曾经发生了什么、玩家为何冒险、玩家能改变什么。挑一个可反复利用的环境规则，给玩家一次安全试用、一次受压决策，最后改变熟悉的空间。可以让潮位同时改变退路与远程射线，也可以让点火同时显露伏击和密道。自行发明合适机制，避免固定桥、教堂、护送套路。原文、指定顺序、局部编辑范围与禁止项始终优先。
+
+- 斜俯视默认 isometric_arpg。检查前景墙、屋顶剖切、远处地标与怪物剪影。户外自由地形承接室内 Room，只有一种空间时尊重场景本身。
+- 读 craft/combat-encounters.md 和适用的 risk-reward、quest-and-pacing、visual-guidance。用不同攻击分工构成走位问题，给预警和闪避余量。高潮检验学过的机制，战后给可感知的环境变化。明确无战斗时改用探索与机关。
+- 主线有真实目标与前置关系，默认主线虚线先去可操作机关，随后指向解锁区、在场敌人或剧情点。可选支路用 branch:"side"，提供可以放弃的真实收益，例如开捷径或解除危险。不能把发光粒子称为可拾取装备。
+- 用常驻实体、待机形态、可用反馈和已用形态讲清交互。危险预警优先于装饰特效。分别试玩最短通关和贪取奖励两条路线，检查跳过支线、提前到终点、重复交互、主线换目标和收尾。只报告实际验证的内容。
+
 ## 1. Provenance & Evidence Scope
 - **Primary full-text studied**:
   - Blizzard *Diablo IV Quarterly Update — February 2020* (`Candace Thomas`, Monster Families & Archetypes; `Angela Del Priore`, Isometric UI & Bottom-Screen Visibility).
@@ -57,3 +66,18 @@ Derived from Diablo IV's monster-family philosophy, compose packs by **functiona
 - **特殊跳跃/跑酷**：`meta.player.jump.enabled: true` + 沿路跳台物件 + `storyNode` `mechanics: ["parkour"]`；曲线呈跳跃节律脉冲，3D 实测跳跃（`jmp`）也会进入实测蓝线。
 - **追逐逃亡**：`initialHidden` 快速追兵 + `enter_zone` `spawn_wave` 事件标 `mechanics: ["pursuit"]`。
 - **未来新玩法扩展口**：用 `meta.pacing.mechanicProfiles` 注册新机制波形档案并用 `mechanics: ["<customKey>"]` 挂载，或用 `meta.pacing.extraBeats` 指定时间点节拍；不要为单张地图写死判断。生成后用 `validate_and_analyze` 检查 `pacingSummary.healthScore`、`diagnostics` 与 `mechanicSegments`。
+
+## 8. 暗黑式关卡室内外空间生成强制规范与 NPC 同伴编排（v2.2）
+
+### 8.1 室内外空间语义由关卡语义决定（强制，无需策划额外叮嘱）
+
+- **户外段落**（森林、山谷、峡谷、河岸、荒野、露天遗迹，以及其中的道路、战斗区、剧情节点）一律使用自由地块 `terrain.surfaces`；**严禁**用 Room（包括无顶 Room / `wallHeight:0` / 隐藏墙 Room）来拼装森林或峡谷。
+- **明确建筑内部**（如神殿内殿、神庙大厅、地下墓室、城堡主厅）才使用 Room：`spaceType:"indoor"`、`roofCoverage:"covered"`、屋顶几何 + 围墙 + `doors[]` 入口。
+- 室内外交错时两种空间连续拼接，共用统一寻路、碰撞、触发器、NPC 行为与 2D/3D 编辑能力。每段流程在设计意图阶段就明确室内外属性并写入 `meta.spacePlan.segments` 绑定真实 `spaceId`，校验器做双向硬校验（户外禁 Room、室内禁被地形吞）与接缝可达检查；旧地图保留原状不自动重构。
+
+### 8.2 ARPG 中的 NPC 引导、跟随与护送
+
+- 用 `enemies[]` 的 `faction:"friendly"` + `behavior` 实现村民带路、佣兵跟随、护送学者、分段停留等机制。**友方与中立 NPC 不触发敌人自动追击与攻击、不进 `stealth_sight` 警报、不计入敌人波次、`clear_room` 统计与热力图/压力曲线敌人数**，普通同行不凭空产生战斗热力。
+- 战斗段落把真实 `hostile` 敌人与护送对象关联：护送目标默认 `damageable:true` 会受敌方预警圈波及受伤（可配 `damageable:false` 关闭或 `failOnHpPercent` 配置重伤失败阈值），玩家可通过站位保护护送对象；任务失败由 `npc_escort_failed` 事件或节点 `failOnNpcFail` 驱动，任务成功由 `npc_arrived` / `escort_complete` 真实到达判定（玩家提前跑终点不算完成）。
+- 同行阶段在节奏曲线中以低强度叙事/同行阶段建模（`pacingSummary.npcCompanionSummary`），时长按实际 NPC 路线长度与移速加停留条件估计，动态等待部分明确标记 `durationEstimated:true`；若同行途中配置了真实敌群或危险区，压力来自真实敌人与 `damage_area` 预警圈。
+- 视觉表现与引导：为带路关键节点、断桥机关、封印解除、护送抵达与失败等配置与事件绑定的字幕（`show_message`）、特效（`set_vfx` 开始/结束配对）、关键道具显现（`set_art_visible`）或实时演出（`play_cutscene`），并在编辑器「美术 / 特效需求表」核对正式资产替换需求与触发时机；安静赶路段落不强堆特效。

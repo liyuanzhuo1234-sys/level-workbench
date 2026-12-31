@@ -1,0 +1,30 @@
+'use strict';
+// Assemble modular section sources into lib/core.js:
+//   lib/art-vfx-orchestration.js -> section after /* === art-vfx-orchestration.js === */ at end of lib/core.js
+// Keeps lib/core.js self-contained for editor <script>, brain main.js bundle, and standalone HTML runtime.
+const fs = require('node:fs');
+const path = require('node:path');
+
+const pluginDir = path.resolve(__dirname, '../plugin');
+const corePath = path.join(pluginDir, 'lib', 'core.js');
+const sectionMarker = '/* === art-vfx-orchestration.js === */';
+
+const core = fs.readFileSync(corePath, 'utf8');
+const director = fs.readFileSync(path.join(pluginDir, 'lib', 'art-vfx-orchestration.js'), 'utf8').trimEnd();
+const eol = core.includes('\r\n') ? '\r\n' : '\n';
+const normDirector = director.replace(/\r?\n/g, eol);
+
+const idx = core.indexOf(sectionMarker);
+let nextCore;
+if (idx >= 0) {
+  nextCore = core.slice(0, idx) + sectionMarker + eol + normDirector + eol + eol;
+} else {
+  nextCore = core.trimEnd() + eol + eol + sectionMarker + eol + normDirector + eol + eol;
+}
+const changed = nextCore !== core;
+if (process.argv.includes('--check')) {
+  if (changed) throw new Error('lib/core.js art-vfx-orchestration section out of sync with lib/art-vfx-orchestration.js — run node scripts/build-core.cjs');
+} else if (changed) {
+  fs.writeFileSync(corePath, nextCore, 'utf8');
+}
+console.log(JSON.stringify({ ok: true, changed, directorChars: director.length }));

@@ -656,7 +656,8 @@
         const [x, z] = enemy.center;
         const y = -z;
         const sight = G?.resolveEnemySight ? G.resolveEnemySight(enemy, stealthRules) : { range: Number(enemy.sightRange) || 8, angleDeg: Number(enemy.sightAngle) || 65, facingDeg: Number(enemy.facing) || 0, showSightRange: enemy.showSightRange === true };
-        if (sight.showSightRange) {
+        const faction = G?.resolveNpcFaction ? G.resolveNpcFaction(enemy) : (enemy.faction || 'hostile');
+        if (sight.showSightRange && (faction === 'hostile' || enemy.showSightRange === true) && !(faction !== 'hostile' && enemy.showSightRange !== true)) {
           const halfRad = (sight.angleDeg * Math.PI) / 360;
           const baseRad = (sight.facingDeg * Math.PI) / 180;
           const steps = 14;
@@ -668,7 +669,20 @@
           html += `<polygon class="wb-sight-cone" points="${pts.map(p => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(' ')}"><title>视野范围：${esc(enemy.name || enemy.id)}（${num(sight.range)}m / ${num(sight.angleDeg)}° / ${num(sight.facingDeg)}°）</title></polygon>`;
         }
         const patrol = G?.resolveEnemyPatrol ? G.resolveEnemyPatrol(enemy, data) : null;
-        if (patrol?.point && (!patrol.floorId || floorSelected(patrol.floorId))) {
+        const beh = G?.resolveNpcBehavior ? G.resolveNpcBehavior(enemy, data) : null;
+        if (beh && Array.isArray(beh.points) && beh.points.length && (!enemy.floorId || floorSelected(enemy.floorId))) {
+          const isSel = enemy.id === state.selected;
+          const rCol = faction === 'friendly' ? '#2aa886' : (faction === 'neutral' ? '#4f7fc8' : '#d9772b');
+          const pts = [[x, y], ...beh.points.map(p => [p.x, -p.z])];
+          html += '<polyline class="wb-npc-behavior-route' + (isSel ? ' is-selected' : '') + '" points="' + pts.map(pt => pt[0].toFixed(2) + ',' + pt[1].toFixed(2)).join(' ') + '" fill="none" stroke="' + rCol + '" stroke-width="' + (isSel ? 0.24 : 0.15) + '" stroke-dasharray="0.55 0.32" style="pointer-events:none"><title>' + esc(enemy.name || enemy.id) + ' 行为路线（' + esc(beh.mode) + '）</title></polyline>';
+          beh.points.forEach((p, pi) => {
+            const py = -p.z;
+            const fill = p.stay ? '#f2c14e' : rCol;
+            const stayTitle = p.stay ? (' · 停留' + (p.stay.durationSec ? p.stay.durationSec + 's' : '') + (p.stay.waitFor ? '（等条件）' : '')) : '';
+            html += '<g class="wb-npc-bw-pt' + (isSel ? ' is-selected' : '') + '" data-npc-bw-enemy="' + esc(enemy.id) + '" data-npc-bw-idx="' + pi + '" style="cursor:move"><circle cx="' + p.x + '" cy="' + py + '" r="' + (isSel ? 0.42 : 0.33) + '" fill="' + fill + '" stroke="#fff" stroke-width="0.06"/><text x="' + p.x + '" y="' + (py + 0.13).toFixed(2) + '" font-size=".4" text-anchor="middle" fill="#101820" style="pointer-events:none;font-weight:700">' + (pi + 1) + '</text><title>' + esc(enemy.name || enemy.id) + ' 路点 #' + (pi + 1) + ' (' + num(p.x) + ', ' + num(p.z) + ')' + stayTitle + ' · 拖动调整位置</title></g>';
+          });
+        }
+        if (patrol?.point && !enemy.behavior && (!patrol.floorId || floorSelected(patrol.floorId))) {
           const [px, pz] = patrol.point;
           const py = -pz;
           const selCls = enemy.id === state.selected ? ' is-selected' : '';
@@ -676,7 +690,7 @@
           html += `<line class="wb-patrol-line${selCls}${offCls}" x1="${x}" y1="${y}" x2="${px}" y2="${py}"><title>${esc(enemy.name || enemy.id)} 巡逻路径${patrol.loop ? '（往返）' : '（单程）'}</title></line>`;
           html += `<g class="wb-patrol-pin${selCls}${offCls}" data-patrol-enemy="${esc(enemy.id)}"><circle cx="${px}" cy="${py}" r=".44"/><text x="${px}" y="${(py + 0.14).toFixed(2)}" font-size=".42" text-anchor="middle">P</text><title>${esc(enemy.name || enemy.id)} 巡逻点位 (${num(px)}, ${num(pz)}) · 编辑模式下可拖动</title></g>`;
         }
-        const color = enemy.tier === 'boss' ? '#805394' : enemy.tier === 'elite' ? '#a55c30' : '#b7524b';
+        const color = faction === 'friendly' ? '#2aa886' : (faction === 'neutral' ? '#4f7fc8' : (enemy.tier === 'boss' ? '#805394' : enemy.tier === 'elite' ? '#a55c30' : '#b7524b'));
         let shape = `<circle class="wb-enemy wb-hit" data-id="${esc(enemy.id)}" cx="${x}" cy="${y}" r=".42" fill="${color}"><title>${esc(enemy.name)}</title></circle>`;
         if (enemy.tier === 'elite') shape = `<path class="wb-enemy wb-hit" data-id="${esc(enemy.id)}" d="M${x} ${y - .56}l.56 .56-.56 .56-.56-.56Z" fill="${color}"><title>${esc(enemy.name)}</title></path>`;
         if (enemy.tier === 'boss') shape = `<circle class="wb-enemy wb-hit" data-id="${esc(enemy.id)}" cx="${x}" cy="${y}" r=".64" fill="${color}"/><circle cx="${x}" cy="${y}" r=".9" fill="none" stroke="#805394" stroke-width=".09" pointer-events="none"/><title>${esc(enemy.name)}</title>`;
@@ -1819,19 +1833,65 @@
     const hitRoom = (opts.floorId ? findRoomAtPoint([px, pz], opts.floorId) : null)
       || findRoomAtPoint([px, pz], activeEditFloorId())
       || findRoomAtPoint([px, pz], rec.entity.floorId);
-    if (!hitRoom) {
-      toast('巡逻目标点必须位于某个房间内部，请点击房间内空白处');
+    const surf = !hitRoom ? findTerrainSurfaceAtPoint([px, pz]) : null;
+    if (!hitRoom && !surf) {
+      toast('目标点需要位于某个房间内部或自由地形可行走地面上，请点击地面处');
       return;
     }
     updateEntityField(eid, {
       autoPatrol: true,
       patrolPoint: [px, pz],
-      patrolFloorId: hitRoom.floorId,
-      patrolRoomId: hitRoom.id,
+      patrolFloorId: hitRoom ? hitRoom.floorId : (surf.floorId || rec.entity.floorId),
+      patrolRoomId: hitRoom ? hitRoom.id : null,
     });
     state.patrolEnemyId = null;
     setTool('edit', { silent: true });
-    toast(`已设置「${rec.entity.name || eid}」的巡逻目标点（${hitRoom.name || hitRoom.id} · ${px}, ${pz}），切到「③ 3D 漫游」即可观看自动巡逻`);
+    toast(`已设置「${rec.entity.name || eid}」的巡逻目标点（${hitRoom ? (hitRoom.name || hitRoom.id) : (surf && surf.name || surf && surf.id)} · ${px}, ${pz}）`);
+  }
+
+  function findTerrainSurfaceAtPoint(pt, floorHint = null) {
+    const surfaces = state.data?.terrain?.surfaces || [];
+    for (const s of surfaces) {
+      if (s.walkable === false || !Array.isArray(s.points) || s.points.length < 3) continue;
+      if (floorHint && s.floorId && s.floorId !== floorHint) continue;
+      const pts2 = s.points.map(p => [p[0], p[1]]);
+      if (pointInPoly(pt, pts2)) return s;
+    }
+    return null;
+  }
+
+  function setNpcRoutePickMode(enemyId) {
+    const rec = enemyId ? findRawEntity(enemyId) : null;
+    if (!rec || rec.type !== 'enemy') return;
+    if (state.mode === '3d' && view3d?.isWalk?.()) view3d.setView?.('persp');
+    if (!rec.entity.behavior || typeof rec.entity.behavior !== 'object') {
+      updateEntityField(enemyId, { behavior: { mode: 'lead' }, faction: rec.entity.faction || 'friendly' });
+    }
+    state.placeKind = null;
+    state.linkSourceId = null;
+    state.tool = 'npc-route-add';
+    state.npcRouteEnemyId = enemyId;
+    syncToolButtons();
+    closeNoteEditor();
+    toast(`路线点追加：在 2D 地图连续点击地面（房间或自由地形均可）为「${rec.entity.name || enemyId}」追加路线点，Esc 结束`);
+    emitToolChanged();
+  }
+
+  function handleNpcRouteAddClick(pt) {
+    const eid = state.npcRouteEnemyId;
+    const rec = eid ? findRawEntity(eid) : null;
+    if (!rec || rec.type !== 'enemy' || !Array.isArray(pt)) { setTool('edit', { silent: true }); return; }
+    const px = snapCoord(pt[0], false), pz = snapCoord(pt[1], false);
+    const hitRoom = findRoomAtPoint([px, pz], rec.entity.floorId);
+    const surf = findTerrainSurfaceAtPoint([px, pz], rec.entity.floorId);
+    if (!hitRoom && !surf) { toast('该位置不在可行走房间或地形地面上，请点击地面内部'); return; }
+    const curRp = Array.isArray(rec.entity.behavior?.routePoints) ? [...rec.entity.behavior.routePoints] : [];
+    curRp.push([px, pz]);
+    const bPatch = { routePoints: curRp };
+    if (!rec.entity.behavior?.mode || rec.entity.behavior.mode === 'idle') bPatch.mode = 'lead';
+    updateEntityField(eid, { behavior: bPatch });
+    ensureBoundsInclude([[px, pz]]);
+    toast(`已追加路点 #${curRp.length} (${px}, ${pz}) · 继续点击追加，Esc 结束`);
   }
 
   function createMechanismLink({ fromId, toId, trigger, triggerType, triggerConfig, actions, require = 'all', targetState, name } = {}) {
@@ -2390,6 +2450,22 @@
       if (Number.isFinite(patch.hp) && patch.hp > 0) ent.hp = Math.round(Number(patch.hp));
       if (Number.isFinite(patch.speed) && patch.speed > 0) ent.speed = Number(patch.speed);
       if (typeof patch.patrolLoop === 'boolean') ent.patrolLoop = patch.patrolLoop;
+      if (patch.faction !== undefined && ['friendly', 'neutral', 'hostile'].includes(patch.faction)) ent.faction = patch.faction;
+      if (patch.behavior !== undefined) {
+        if (patch.behavior === null || patch.behavior.mode === '' || patch.behavior._clear === true) {
+          delete ent.behavior;
+        } else if (typeof patch.behavior === 'object' && !Array.isArray(patch.behavior)) {
+          const merged = { ...(ent.behavior && typeof ent.behavior === 'object' ? ent.behavior : {}), ...patch.behavior };
+          for (const [k, v] of Object.entries(merged)) if (v === null || v === undefined) delete merged[k];
+          if (Array.isArray(merged.routePoints)) {
+            merged.routePoints = merged.routePoints.map(p => Array.isArray(p) ? [Number(Number(p[0]).toFixed(2)), Number(Number(p[1]).toFixed(2)), ...(p.length > 2 && Number.isFinite(Number(p[2])) ? [Number(Number(p[2]).toFixed(2))] : [])] : p).filter(p => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+            if (!merged.routePoints.length) delete merged.routePoints;
+          }
+          if (!merged.mode) merged.mode = 'idle';
+          ent.behavior = merged;
+          if (merged.mode !== 'patrol' && ent.autoPatrol) ent.autoPatrol = false;
+        }
+      }
       if (patch.patrolPoint === null) {
         delete ent.patrolPoint;
         delete ent.patrolRoomId;
@@ -2464,8 +2540,10 @@
         if (targetSt) {
           const sp = patch.statePatch;
           if (sp.clearOverrides === true) {
-            for (const k of ['present', 'solid', 'walkable', 'climbable', 'height', 'baseHeight']) delete targetSt[k];
+            for (const k of ['present', 'interactable', 'solid', 'walkable', 'climbable', 'height', 'baseHeight']) delete targetSt[k];
           } else {
+            if (sp.interactable === null) delete targetSt.interactable;
+            else if (typeof sp.interactable === 'boolean') targetSt.interactable = sp.interactable;
             if (sp.present === null) delete targetSt.present;
             else if (typeof sp.present === 'boolean') targetSt.present = sp.present;
             if (sp.solid === null) delete targetSt.solid;
@@ -2672,6 +2750,22 @@
       } else if (typeof patch.targetState === 'string' && Array.isArray(ent.to) && ent.to[toIdx]) {
         ent.to[toIdx].state = patch.targetState;
       }
+      if (typeof patch.actionType === 'string' && Array.isArray(ent.actions) && ent.actions[0]) {
+        const prev = ent.actions[0];
+        const next = { type: patch.actionType };
+        const carryTarget = ['move_npc', 'alert_npc', 'spawn_npc', 'set_vfx', 'set_art_visible', 'set_npc_behavior', 'start_npc_behavior', 'pause_npc_behavior', 'resume_npc_behavior', 'damage_npc', 'set_door', 'set_object_state'].includes(patch.actionType);
+        if (carryTarget && prev.targetId) next.targetId = prev.targetId;
+        if (patch.actionType === 'show_message') next.text = prev.text || '提示信息';
+        if (patch.actionType === 'set_door' || patch.actionType === 'set_object_state') next.state = prev.state || 'open';
+        if (patch.actionType === 'play_cutscene') next.cutsceneId = prev.cutsceneId || (state.data.cutscenes || [])[0]?.id || '';
+        if (patch.actionType === 'complete_node' || patch.actionType === 'unlock_node') next.nodeId = prev.nodeId || prev.targetId || (state.data.storyNodes || [])[0]?.id || '';
+        if (patch.actionType === 'set_npc_behavior' || patch.actionType === 'start_npc_behavior') next.mode = ['lead', 'follow', 'wait', 'escort', 'idle', 'patrol'].includes(prev.mode) ? prev.mode : 'follow';
+        if (patch.actionType === 'damage_npc') next.damage = prev.damage || 25;
+        if (patch.actionType === 'damage_area') { next.at = prev.at || [0, 0]; next.radius = prev.radius || 3; }
+        if (patch.actionType === 'set_camera_mode') next.mode = prev.mode === 'isometric_arpg' ? 'isometric_arpg' : 'first_person';
+        if (patch.actionType === 'spawn_wave') next.enemyIds = prev.enemyIds || [];
+        ent.actions[0] = next;
+      }
       if (patch.actionPatch && typeof patch.actionPatch === 'object' && Array.isArray(ent.actions)) {
         const aIdx = Number.isInteger(patch.actionIndex) && patch.actionIndex >= 0 ? patch.actionIndex : 0;
         if (ent.actions[aIdx]) {
@@ -2777,6 +2871,7 @@
     if (state.tool !== 'place') state.placeKind = null;
     if (state.tool !== 'link') state.linkSourceId = null;
     if (state.tool !== 'patrol-pick') state.patrolEnemyId = null;
+    if (state.tool !== 'npc-route-add') state.npcRouteEnemyId = null;
     syncToolButtons();
     if (state.tool !== 'note') closeNoteEditor();
     if (!silent) {
@@ -4629,7 +4724,12 @@
         setVal('qeEnemyPatrolLoop', enemyPatrol ? enemyPatrol.loop !== false : true);
         setVal('qePatrolX', enemyPatrol?.point ? enemyPatrol.point[0] : '');
         setVal('qePatrolZ', enemyPatrol?.point ? enemyPatrol.point[1] : '');
-        setVal('qePatrolRoom', enemyPatrol?.roomId || '');
+        setVal('qePatrolRoom', enemyPatrol?.roomId || '');
+        if ($('qeNpcFaction')) setVal('qeNpcFaction', G?.resolveNpcFaction ? G.resolveNpcFaction(entity) : (entity.faction || 'hostile'));
+        try {
+          const liveN = view3d?.playtestState?.npcs?.find(n => n.id === entity.id);
+          if ($('qeNpcLiveRuntime')) $('qeNpcLiveRuntime').textContent = liveN ? `${liveN.aiStateLabel || liveN.aiState || ''}${liveN.waitReason === 'player_lag' ? '(等玩家)' : liveN.waitReason === 'stay' ? '(停留)' : ''}` : (entity.behavior ? '已配置' : '旧版');
+        } catch (_) {}
         if ($('qeClearPatrolBtn')) $('qeClearPatrolBtn').disabled = !enemyPatrol?.point;
         const patrolCoordEl = inspectorEl.querySelector('.wb-patrol-box .wb-state-box-title code');
         if (patrolCoordEl) patrolCoordEl.textContent = enemyPatrol?.point ? `${num(enemyPatrol.point[0])}, ${num(enemyPatrol.point[1])}` : '未设点位';
@@ -4668,6 +4768,7 @@
           setVal('qeStateH', objStHeight);
           setVal('qeStateBase', objStBaseH);
           setVal('qeStatePresent', objStPresent);
+          setVal('qeStateInteractable', objCurSt.interactable !== false);
           setVal('qeStateSolid', objStSolid);
           setVal('qeStateWalk', objStWalk);
           setVal('qeStateClimb', objStClimb);
@@ -4843,7 +4944,7 @@
       ...(state.data.doors || []).map(d => ({ id: d.id, kind: 'door', closedFirst: d.initial === 'closed', label: `门：${d.name || d.id}` })),
       ...(state.data.objects || []).filter(o => Array.isArray(o.states) && o.states.length).map(o => ({ id: o.id, kind: 'object', closedFirst: o.initialState === 'closed', label: `机关：${o.name || o.id}` })),
     ];
-    const allEnemiesList = (state.data.enemies || []).map(e => ({ id: e.id, roomId: e.roomId, label: `敌人：${e.name || e.id}` }));
+    const allEnemiesList = (state.data.enemies || []).map(e => { const fc = G?.resolveNpcFaction ? G.resolveNpcFaction(e) : (e.faction || 'hostile'); return { id: e.id, roomId: e.roomId, label: (fc === 'friendly' ? '友方NPC：' : fc === 'neutral' ? '中立NPC：' : '敌人：') + (e.name || e.id) }; });
     const allRoomsList = (state.data.rooms || []).map(r => ({ id: r.id, label: `房间：${r.name || r.id}` }));
 
     // Reusable 2-step inline editor for an EXISTING trigger rule (preserves rule.id, edits in place!)
@@ -4891,12 +4992,37 @@
       }
       if (Array.isArray(ruleObj.actions) && ruleObj.actions.length) {
         const a0 = ruleObj.actions[0];
+        const evActs = G?.EVENT_ACTIONS || [];
+        const npcOptionsHtml = selectedId => allEnemiesList.map(e => `<option value="${esc(e.id)}"${e.id === selectedId ? ' selected' : ''}>${esc(e.label)}</option>`).join('');
+        const modeOptionsHtml = curMode => [['lead', '带路 lead'], ['follow', '跟随 follow'], ['wait', '定点等待 wait'], ['escort', '护送 escort'], ['idle', '待命 idle'], ['patrol', '巡逻 patrol']].map(([v, l]) => `<option value="${v}"${curMode === v ? ' selected' : ''}>${l}</option>`).join('');
+        step2Rows.push(`<label>动作类型</label><select ${attr('actionType', 'qeActType')}>${evActs.map(a => `<option value="${esc(a.id)}"${a.id === a0.type ? ' selected' : ''}>${esc(a.label || a.id)}</option>`).join('')}</select>`);
         if (a0.type === 'show_message') {
           step2Rows.push(`<label>提示文本</label><input ${attr('actionText', 'qeActText')} type="text" value="${esc(a0.text || '')}">`);
+        } else if (a0.type === 'set_npc_behavior' || a0.type === 'start_npc_behavior') {
+          step2Rows.push(`<label>目标 NPC</label><select ${attr('actionTargetId', 'qeActNpcId')}>${npcOptionsHtml(a0.targetId)}</select>`);
+          step2Rows.push(`<label>行为模式</label><select ${attr('actionMode', 'qeActMode')}>${modeOptionsHtml(a0.mode || 'lead')}</select>`);
+          if (a0.type === 'set_npc_behavior') {
+            step2Rows.push(`<label>跟随距离(m)</label><input ${attr('actionFollowDist')} type="number" min="0.5" step="0.5" value="${esc(a0.followDistance ?? 2.6)}">`);
+            step2Rows.push(`<label>掉队等待距离(m)</label><input ${attr('actionWaitDist')} type="number" min="1" step="1" value="${esc(a0.waitDistance ?? 10)}">`);
+          }
+        } else if (a0.type === 'pause_npc_behavior' || a0.type === 'resume_npc_behavior' || a0.type === 'damage_npc') {
+          step2Rows.push(`<label>目标 NPC</label><select ${attr('actionTargetId')}>${npcOptionsHtml(a0.targetId)}</select>`);
+          if (a0.type === 'damage_npc') step2Rows.push(`<label>伤害值</label><input ${attr('actionDamage')} type="number" min="1" step="5" value="${esc(a0.damage ?? 25)}">`);
+        } else if (a0.type === 'set_door' || a0.type === 'set_object_state') {
+          const pool = a0.type === 'set_door' ? (state.data.doors || []).map(d => ({ id: d.id, label: '门：' + (d.name || d.id) })) : (state.data.objects || []).filter(o => o.states && o.states.length).map(o => ({ id: o.id, label: o.name || o.id }));
+          const curPool = pool.some(p => p.id === a0.targetId) ? pool : [...pool, { id: a0.targetId || '', label: a0.targetId || '' }];
+          step2Rows.push(`<label>目标 ${a0.type === 'set_door' ? '门' : '机关'}</label><select ${attr('actionTargetId')}>${curPool.map(o => `<option value="${esc(o.id || '')}"${o.id === a0.targetId ? ' selected' : ''}>${esc(o.label || '')}</option>`).join('')}</select>`);
+          const objSt = (state.data.objects || []).find(o => o.id === a0.targetId)?.states?.map(st => st.id) || [];
+          const uniqSt = [...new Set(a0.type === 'set_door' ? ['open', 'closed', 'toggle'] : [...objSt, 'toggle'])];
+          step2Rows.push(`<label>状态 state</label><select ${attr('actionState')}>${uniqSt.map(st => `<option value="${esc(st)}"${(a0.state || uniqSt[0]) === st ? ' selected' : ''}>${esc(st)}</option>`).join('')}</select>`);
+        } else if (a0.type === 'play_cutscene' || a0.type === 'complete_node' || a0.type === 'unlock_node') {
+          const pool = a0.type === 'play_cutscene' ? (state.data.cutscenes || []).map(c => ({ id: c.id, label: c.name || c.id })) : (state.data.storyNodes || []).map(n => ({ id: n.id, label: (n.step ? '#' + n.step + ' ' : '') + (n.title || n.id) }));
+          const fid = a0.cutsceneId || a0.nodeId || a0.targetId || '';
+          step2Rows.push(`<label>目标</label><select ${attr(a0.type === 'play_cutscene' ? 'actionCutsceneId' : 'actionNodeId')}>${pool.map(o => `<option value="${esc(o.id)}"${o.id === fid ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`);
         } else if (a0.type === 'move_npc' || a0.type === 'spawn_npc') {
           step2Rows.push(`<label>目标敌人</label><select ${attr('actionTargetId', 'qeActNpcId')}>${allEnemiesList.map(e => `<option value="${esc(e.id)}"${e.id === a0.targetId ? ' selected' : ''}>${esc(e.label)}</option>`).join('')}</select>`);
           if (a0.type === 'move_npc') {
-            step2Rows.push(`<label>目标房间</label><select ${attr('actionToRoomId', 'qeActDestRoomId')}>${allRoomsList.map(r => `<option value="${esc(r.id)}"${r.id === a0.toRoomId ? ' selected' : ''}>${esc(r.label)}</option>`).join('')}</select>`);
+            step2Rows.push(`<label>目标房间</label><select ${attr('actionToRoomId', 'qeActDestRoomId')}><option value="">（未选）</option>${allRoomsList.map(r => `<option value="${esc(r.id)}"${r.id === a0.toRoomId ? ' selected' : ''}>${esc(r.label)}</option>`).join('')}</select>`);
             step2Checks.push(`<label><input ${attr('actionPatrol', 'qeActPatrol')} type="checkbox"${a0.patrol ? ' checked' : ''}>往返巡逻（初始位置 ↔ 目标房间）</label>`);
             const targetEn = (state.data.enemies || []).find(e => e.id === a0.targetId);
             const spd = G?.resolveEnemySpeed ? G.resolveEnemySpeed(targetEn) : 3.2;
@@ -4926,6 +5052,9 @@
       advRows.push(`<label>延迟触发(秒)</label><input ${attr('delaySec', 'qeLinkDelay')} type="number" min="0" max="30" step="0.5" value="${esc(cfg.delaySec ?? 0)}">`);
       if (['capture_point', 'stealth_sight'].includes(rType)) {
         advRows.push(`<label>读条时长(秒)</label><input ${attr('holdSec', 'qeRuleHold')} type="number" min="0.2" max="30" step="0.5" value="${esc(cfg.holdSec ?? (rType === 'stealth_sight' ? 1.2 : 2.5))}">`);
+      }
+      if (['npc_follow_range_enter', 'npc_follow_range_leave'].includes(rType)) {
+        advRows.push(`<label>跟随范围(m)</label><input ${attr('distance')} type="number" min="1" max="80" step="1" value="${esc(cfg.distance ?? cfg.radius ?? '')}" placeholder="跟随距离默认">`);
       }
       if (['enter_zone', 'capture_point'].includes(rType) && !hasOnlyRoomSource) {
         advRows.push(`<label>触发半径(m)</label><input ${attr('radius', 'qeRuleRadius')} type="number" min="0.5" max="20" step="0.5" value="${esc(cfg.radius ?? 1.8)}">`);
@@ -5114,6 +5243,7 @@
             <label for="qeStateBase">状态离地${stTag('baseHeight')}</label><input id="qeStateBase" type="number" min="0" step="0.2" value="${esc(objStBaseH)}" data-edit-state-id="${esc(objCurSt.id)}">
           </div>
           <div class="wb-edit-checks">
+            <label><input id="qeStateInteractable" type="checkbox"${objCurSt.interactable !== false ? ' checked' : ''} data-edit-state-id="${esc(objCurSt.id)}">允许 F 交互${stTag('interactable')}</label>
             <label><input id="qeStatePresent" type="checkbox"${objStPresent ? ' checked' : ''} data-edit-state-id="${esc(objCurSt.id)}">存在/显示${stTag('present')}</label>
             <label><input id="qeStateSolid" type="checkbox"${objStSolid ? ' checked' : ''} data-edit-state-id="${esc(objCurSt.id)}">碰撞${stTag('solid')}</label>
             <label><input id="qeStateWalk" type="checkbox"${objStWalk ? ' checked' : ''} data-edit-state-id="${esc(objCurSt.id)}">可站${stTag('walkable')}</label>
@@ -5128,6 +5258,50 @@
       }
     }
 
+    const bCur = (entity.behavior && typeof entity.behavior === 'object') ? entity.behavior : {};
+    const bDef = (G?.resolveNpcBehavior ? G.resolveNpcBehavior(entity, state.data) : null) || (G?.resolveNpcBehavior ? G.resolveNpcBehavior({ ...entity, behavior: { mode: bCur.mode || 'lead' } }, state.data) : { speed: entity.speed || 3.2, followDistance: 2.6, waitDistance: 10, arriveRadius: 1.2, damageable: false, failOnDeath: false });
+    const npcBehaviorBoxHtml = entity._type === 'enemy' ? `<div class="wb-npc-behavior-box" style="margin-top:8px;padding:7px;border:1px solid var(--border,rgba(120,120,120,.25));border-radius:6px">
+  <div class="wb-state-box-title"><span>通用 NPC 阵营与行为编排</span><code id="qeNpcLiveRuntime">${entity.behavior ? (G.NPC_AI_STATE_LABELS?.[entity.behavior.mode === 'follow' ? 'following' : 'idle'] || '') : '旧版默认'}</code></div>
+  <div class="wb-edit-grid">
+    <label for="qeNpcFaction">阵营 faction</label>
+    <select id="qeNpcFaction">
+      <option value="friendly"${(G.resolveNpcFaction ? G.resolveNpcFaction(entity) : entity.faction) === 'friendly' ? ' selected' : ''}>友方 friendly（不攻击玩家/不进波次热力）</option>
+      <option value="neutral"${(G.resolveNpcFaction ? G.resolveNpcFaction(entity) : entity.faction) === 'neutral' ? ' selected' : ''}>中立 neutral</option>
+      <option value="hostile"${(G.resolveNpcFaction ? G.resolveNpcFaction(entity) : entity.faction) === 'hostile' ? ' selected' : ''}>敌对 hostile</option>
+    </select>
+    <label for="qeNpcBehaviorMode">行为模式 mode</label>
+    <select id="qeNpcBehaviorMode">
+      <option value=""${!entity.behavior ? ' selected' : ''}>未配置（沿用旧版自动巡逻/警戒）</option>
+      ${[['idle', '待命 idle'], ['lead', '带路/引导 lead(guide)'], ['follow', '跟随玩家 follow'], ['wait', '定点等待 wait'], ['escort', '护送 escort'], ['patrol', '巡逻 patrol']].map(([v, l]) => `<option value="${v}"${(bCur.mode || '') === v ? ' selected' : ''}>${l}</option>`).join('')}
+    </select>
+    <label for="qeNpcSpeedB">行为速度(m/s)</label><input id="qeNpcSpeedB" type="number" min="0.2" step="0.2" value="${esc(bCur.speed ?? bDef.speed)}">
+    <label for="qeNpcFollowDist">跟随距离(m)</label><input id="qeNpcFollowDist" type="number" min="0.5" step="0.2" value="${esc(bCur.followDistance ?? bDef.followDistance)}">
+    <label for="qeNpcWaitDist">掉队等待距离(m)</label><input id="qeNpcWaitDist" type="number" min="1" step="0.5" value="${esc(bCur.waitDistance ?? bDef.waitDistance)}">
+    <label for="qeNpcArriveR">到达判定(m)</label><input id="qeNpcArriveR" type="number" min="0.2" step="0.2" value="${esc(bCur.arriveRadius ?? bDef.arriveRadius)}">
+    <label for="qeNpcTimeout">总超时(s,0不限)</label><input id="qeNpcTimeout" type="number" min="0" step="1" value="${esc(bCur.timeoutSec ?? 0)}">
+    <label for="qeNpcLagTimeout">掉队超时(s,0不限)</label><input id="qeNpcLagTimeout" type="number" min="0" step="1" value="${esc(bCur.lagTimeoutSec ?? 0)}">
+    <label for="qeNpcRouteId">引用路线 routeId</label>
+    <select id="qeNpcRouteId"><option value=""${!bCur.routeId ? ' selected' : ''}>（使用下方自定义 routePoints / 目标点）</option>${(state.data.routes || []).map(rt => `<option value="${esc(rt.id)}"${bCur.routeId === rt.id ? ' selected' : ''}>${esc(rt.name || rt.id)} (${esc(rt.kind)})</option>`).join('')}</select>
+    <label for="qeNpcDestX">目标点 X(m)</label><input id="qeNpcDestX" type="number" step="0.5" value="${esc(bCur.toPoint ? bCur.toPoint[0] : '')}" placeholder="可选">
+    <label for="qeNpcDestZ">目标点 Z(m)</label><input id="qeNpcDestZ" type="number" step="0.5" value="${esc(bCur.toPoint ? bCur.toPoint[1] : '')}" placeholder="可选">
+    <label for="qeNpcNextMode">完成后切换 nextMode</label>
+    <select id="qeNpcNextMode"><option value=""${!bCur.nextMode ? ' selected' : ''}>（完成后停在 arrived）</option>${[['idle', 'idle 待命'], ['follow', 'follow 跟随'], ['lead', 'lead 继续带路'], ['wait', 'wait 定点等待']].map(([v, l]) => `<option value="${v}"${bCur.nextMode === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+  </div>
+  <label for="qeNpcRoutePoints" style="display:block;margin:5px 0 3px;font-size:11px">自定义路线点 routePoints（每行一个 <code>x, z</code>，或用 JSON 数组，可含 stay 对象）</label>
+  <textarea id="qeNpcRoutePoints" rows="3" style="width:100%;font:11px monospace" placeholder="8, 0&#10;20, 0&#10;39, 2">${esc(bCur.routePoints ? bCur.routePoints.map(p => Array.isArray(p) ? p.join(', ') : JSON.stringify(p)).join('\n') : '')}</textarea>
+  <label for="qeNpcStayJson" style="display:block;margin:5px 0 3px;font-size:11px">终点/等待条件 stay（JSON，可配 message / durationSec / cutsceneId / waitFor）</label>
+  <input id="qeNpcStayJson" type="text" style="width:100%;font:11px monospace" value="${esc(bCur.stay ? JSON.stringify(bCur.stay) : '')}" placeholder='{"durationSec":3,"message":"对话字幕","waitFor":{"objectId":"gate_id","state":"open"}}'>
+  <div class="wb-edit-checks" style="margin-top:5px">
+    <label><input id="qeNpcDamageable" type="checkbox"${(bCur.damageable !== undefined ? bCur.damageable : bDef.damageable) ? ' checked' : ''}>承受敌方/陷阱范围伤害</label>
+    <label><input id="qeNpcFailOnDeath" type="checkbox"${(bCur.failOnDeath !== undefined ? bCur.failOnDeath : bDef.failOnDeath) ? ' checked' : ''}>死亡判失败(护送)</label>
+  </div>
+  <div class="wb-edit-row" style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap">
+    <button id="qePickBehaviorPtsBtn" type="button" class="wb-btn-primary-sm">🎯 地图点选追加路线点</button>
+    <button id="qeUndoBehaviorPtBtn" type="button">↶ 删末点</button>
+    <button id="qeClearBehaviorBtn" type="button">清除自定义行为</button>
+  </div>
+  <div class="wb-rule-hint">统一运行时状态：待命/移动/跟随/等待/受阻/到达/失败。上方路线（绿色=友方、蓝=中立、橙=敌对，黄点=含停留条件）在 2D/3D 同步显示，可直接拖动编号路点。事件动作请用 <code>set_npc_behavior</code> 等通用指令。</div>
+</div>` : '';
     const enemyChecks = entity._type === 'enemy'
       ? `<div class="wb-edit-checks">
           <label><input id="qeEnemyShowSight" type="checkbox"${entity.showSightRange === true ? ' checked' : ''}>显示视野范围</label>
@@ -5151,7 +5325,8 @@
           </div>
           <div class="wb-rule-hint">提示：开启「试玩时自动巡逻」后，切到顶部「③ 3D 漫游」即可自动往返移动；编辑模式下可直接拖动地图上的 P 点微调位置。</div>
         </div>
-        <div class="wb-rule-hint">提示：血量用于配表与导出展示（3D 试玩当前为模拟一击击杀）；移动速度与视野参数为运行期唯一权威来源。</div>`
+        <div class="wb-rule-hint">提示：血量用于配表与导出展示；移动速度、视野参数与 behavior 参数为运行期权威来源。</div>
+        ${npcBehaviorBoxHtml}`
       : '';
     const directRuleEditorHtml = (entity._type === 'link' || entity._type === 'event')
       ? renderRuleFieldsHtml(entity, { inlineCard: false })
@@ -5576,7 +5751,76 @@
     if ($('qePatrolX')) $('qePatrolX').onchange = commitPatrolCoords;
     if ($('qePatrolZ')) $('qePatrolZ').onchange = commitPatrolCoords;
     if ($('qePickPatrolBtn')) $('qePickPatrolBtn').onclick = () => setPatrolPickMode(entity.id);
-    if ($('qeClearPatrolBtn')) $('qeClearPatrolBtn').onclick = () => updateEntityField(entity.id, { patrolPoint: null });
+    if ($('qeClearPatrolBtn')) $('qeClearPatrolBtn').onclick = () => updateEntityField(entity.id, { patrolPoint: null });
+    if ($('qeNpcFaction')) $('qeNpcFaction').onchange = e => updateEntityField(entity.id, { faction: e.target.value });
+    if ($('qeNpcBehaviorMode')) $('qeNpcBehaviorMode').onchange = e => {
+      const v = e.target.value;
+      if (!v) { updateEntityField(entity.id, { behavior: null }); return; }
+      updateEntityField(entity.id, { faction: entity.faction || (v === 'patrol' ? 'hostile' : 'friendly'), behavior: { mode: v } });
+    };
+    const commitBNum = (id, key, minV, maxV) => {
+      const el = $(id);
+      if (!el) return;
+      el.onchange = e => {
+        const v = parseNum(e.target.value, minV, maxV);
+        if (v !== null) updateEntityField(entity.id, { behavior: { mode: entity.behavior?.mode || 'lead', [key]: v } });
+      };
+    };
+    commitBNum('qeNpcSpeedB', 'speed', 0.2, 20);
+    commitBNum('qeNpcFollowDist', 'followDistance', 0.5, 40);
+    commitBNum('qeNpcWaitDist', 'waitDistance', 1, 150);
+    commitBNum('qeNpcArriveR', 'arriveRadius', 0.2, 20);
+    commitBNum('qeNpcTimeout', 'timeoutSec', 0, 3600);
+    commitBNum('qeNpcLagTimeout', 'lagTimeoutSec', 0, 3600);
+    if ($('qeNpcRouteId')) $('qeNpcRouteId').onchange = e => updateEntityField(entity.id, { behavior: { mode: entity.behavior?.mode || 'lead', routeId: e.target.value || null } });
+    const commitBDst = () => {
+      const x = parseNum($('qeNpcDestX')?.value), z = parseNum($('qeNpcDestZ')?.value);
+      if (x !== null && z !== null) updateEntityField(entity.id, { behavior: { mode: entity.behavior?.mode || 'lead', toPoint: [x, z] } });
+      else if ($('qeNpcDestX')?.value === '' && $('qeNpcDestZ')?.value === '') updateEntityField(entity.id, { behavior: { toPoint: null } });
+    };
+    if ($('qeNpcDestX')) $('qeNpcDestX').onchange = commitBDst;
+    if ($('qeNpcDestZ')) $('qeNpcDestZ').onchange = commitBDst;
+    if ($('qeNpcNextMode')) $('qeNpcNextMode').onchange = e => updateEntityField(entity.id, { behavior: { nextMode: e.target.value || null } });
+    if ($('qeNpcDamageable')) $('qeNpcDamageable').onchange = e => updateEntityField(entity.id, { behavior: { mode: entity.behavior?.mode || 'escort', damageable: e.target.checked } });
+    if ($('qeNpcFailOnDeath')) $('qeNpcFailOnDeath').onchange = e => updateEntityField(entity.id, { behavior: { mode: entity.behavior?.mode || 'escort', failOnDeath: e.target.checked } });
+    if ($('qeNpcRoutePoints')) $('qeNpcRoutePoints').onchange = e => {
+      const raw = String(e.target.value || '').trim();
+      if (!raw) { updateEntityField(entity.id, { behavior: { routePoints: null } }); return; }
+      try {
+        let pts = null;
+        if (raw.startsWith('[')) pts = JSON.parse(raw);
+        else {
+          pts = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+            if (line.startsWith('{')) return JSON.parse(line);
+            const parts = line.split(/[,\s，]+/).map(Number).filter(n => Number.isFinite(n));
+            return parts.length >= 2 ? parts.slice(0, 3) : null;
+          }).filter(Boolean);
+        }
+        if (!Array.isArray(pts)) throw new Error('bad');
+        updateEntityField(entity.id, { behavior: { mode: entity.behavior?.mode || 'lead', routePoints: pts } });
+        toast(`已更新 ${pts.length} 个路线点（路线已在 2D/3D 同步显示）`);
+      } catch (err) {
+        toast('路线点格式有误：每行写 `x, z`（如 `12, 4`）或填写合法 JSON 数组');
+        inspect(entity.id, { preserveDom: false });
+      }
+    };
+    if ($('qeNpcStayJson')) $('qeNpcStayJson').onchange = e => {
+      const raw = String(e.target.value || '').trim();
+      if (!raw) { updateEntityField(entity.id, { behavior: { stay: null } }); return; }
+      try {
+        const st = JSON.parse(raw);
+        if (!st || typeof st !== 'object' || Array.isArray(st)) throw new Error('bad');
+        updateEntityField(entity.id, { behavior: { stay: st } });
+        toast('已保存 stay 分段/等待条件配置');
+      } catch { toast('stay JSON 格式有误，示例：{"durationSec":3,"message":"稍等"}'); }
+    };
+    if ($('qePickBehaviorPtsBtn')) $('qePickBehaviorPtsBtn').onclick = () => setNpcRoutePickMode(entity.id);
+    if ($('qeUndoBehaviorPtBtn')) $('qeUndoBehaviorPtBtn').onclick = () => {
+      const curRp = Array.isArray(entity.behavior?.routePoints) ? [...entity.behavior.routePoints] : [];
+      curRp.pop();
+      updateEntityField(entity.id, { behavior: { routePoints: curRp.length ? curRp : null } });
+    };
+    if ($('qeClearBehaviorBtn')) $('qeClearBehaviorBtn').onclick = () => updateEntityField(entity.id, { behavior: null });
     if ($('qeObjKind')) $('qeObjKind').onchange = e => updateEntityField(entity.id, { kind: e.target.value });
     if ($('qeObjW')) $('qeObjW').onchange = e => { const v = parseNum(e.target.value, 0.2); if (v !== null) updateEntityField(entity.id, { width: v }); };
     if ($('qeObjD')) $('qeObjD').onchange = e => { const v = parseNum(e.target.value, 0.2); if (v !== null) updateEntityField(entity.id, { depth: v }); };
@@ -5602,6 +5846,7 @@
     if ($('qeObjInitState')) $('qeObjInitState').onchange = e => updateEntityField(entity.id, { initialState: e.target.value });
     if ($('qeStateH')) $('qeStateH').onchange = e => { const v = parseNum(e.target.value, entity.kind === 'wall' ? 0 : 0.05); if (v !== null || entity.kind === 'wall' && e.target.value === '') updateEntityField(entity.id, { statePatch: { stateId: e.target.dataset.editStateId, height: v } }); };
     if ($('qeStateBase')) $('qeStateBase').onchange = e => { const v = parseNum(e.target.value, 0); if (v !== null) updateEntityField(entity.id, { statePatch: { stateId: e.target.dataset.editStateId, baseHeight: v } }); };
+    if ($('qeStateInteractable')) $('qeStateInteractable').onchange = e => updateEntityField(entity.id, { statePatch: { stateId: e.target.dataset.editStateId, interactable: e.target.checked } });
     if ($('qeStatePresent')) $('qeStatePresent').onchange = e => updateEntityField(entity.id, { statePatch: { stateId: e.target.dataset.editStateId, present: e.target.checked } });
     if ($('qeStateSolid')) $('qeStateSolid').onchange = e => updateEntityField(entity.id, { statePatch: { stateId: e.target.dataset.editStateId, solid: e.target.checked } });
     if ($('qeStateWalk')) $('qeStateWalk').onchange = e => updateEntityField(entity.id, { statePatch: { stateId: e.target.dataset.editStateId, walkable: e.target.checked } });
@@ -5651,6 +5896,7 @@
           else { const v = parseNum(e.target.value, 10, 180); if (v !== null) updateEntityField(rid, { triggerConfig: { sightAngle: v } }); }
         }
         else if (field === 'radius') { const v = parseNum(e.target.value, 0.5, 20); if (v !== null) updateEntityField(rid, { triggerConfig: { radius: v } }); }
+        else if (field === 'distance') { if (e.target.value === '') updateEntityField(rid, { triggerConfig: { distance: null } }); else { const v = parseNum(e.target.value, 1, 80); if (v !== null) updateEntityField(rid, { triggerConfig: { distance: v } }); } }
         else if (field === 'require') updateEntityField(rid, { require: e.target.value });
         else if (field === 'targetId') updateEntityField(rid, { targetId: e.target.value });
         else if (field === 'targetState') updateEntityField(rid, { targetState: e.target.value });
@@ -5658,6 +5904,14 @@
         else if (field === 'actionTargetId') updateEntityField(rid, { actionPatch: { targetId: e.target.value } });
         else if (field === 'actionToRoomId') updateEntityField(rid, { actionPatch: { toRoomId: e.target.value } });
         else if (field === 'actionPatrol') updateEntityField(rid, { actionPatch: { patrol: e.target.checked } });
+        else if (field === 'actionType') updateEntityField(rid, { actionType: e.target.value });
+        else if (field === 'actionMode') updateEntityField(rid, { actionPatch: { mode: e.target.value } });
+        else if (field === 'actionFollowDist') { const v = parseNum(e.target.value, 0.5, 40); if (v !== null) updateEntityField(rid, { actionPatch: { followDistance: v } }); }
+        else if (field === 'actionWaitDist') { const v = parseNum(e.target.value, 1, 150); if (v !== null) updateEntityField(rid, { actionPatch: { waitDistance: v } }); }
+        else if (field === 'actionDamage') { const v = parseNum(e.target.value, 1, 100000); if (v !== null) updateEntityField(rid, { actionPatch: { damage: v } }); }
+        else if (field === 'actionState') updateEntityField(rid, { actionPatch: { state: e.target.value } });
+        else if (field === 'actionNodeId') updateEntityField(rid, { actionPatch: { nodeId: e.target.value } });
+        else if (field === 'actionCutsceneId') updateEntityField(rid, { actionPatch: { cutsceneId: e.target.value } });
         else if (field === 'actionAlertId') {
           const isEnemy = (state.data.enemies || []).some(en => en.id === e.target.value);
           updateEntityField(rid, { actionPatch: isEnemy ? { targetId: e.target.value, roomId: null } : { roomId: e.target.value, targetId: null } });
@@ -5933,7 +6187,20 @@
   // Show an entity wherever it is: switch to its floor, frame it in 2D (and 3D), select it.
   function locate(id) {
     const entity = state.data ? indexData(state.data).get(id) : null;
-    if (!entity) return;
+    if (!entity) {
+      const sn = (state.data?.storyNodes || []).find(n => n.id === id);
+      if (sn && Array.isArray(sn.position)) {
+        if (state.mode !== '3d' && state.view) {
+          const from = { ...state.view };
+          state.view.x = sn.position[0] - state.view.w / 2;
+          state.view.y = -sn.position[1] - state.view.h / 2;
+          glideFrom(from);
+        }
+        select(id);
+        if (state.mode === '3d') view3d?.lookAt?.(sn.position);
+      }
+      return Boolean(sn);
+    }
     if (!floorMatches(entity)) {
       const targetFloor = (entity.kind === 'wall' ? currentOf(entity).floorId : entity.floorId) || entity.fromFloorId || 'all';
       setFloorSelection(targetFloor);
@@ -6132,6 +6399,7 @@
     if (desktop && !external && !diskEntry) desktop.stopWatch();
     state.key = key;
     state.data = data;
+    state.guideEnabled = null;
     invalidateGeometryCaches();
     state.validation = validate(data);
     state.floor = 'all';
@@ -6270,6 +6538,7 @@
     invalidateGeometryCaches();
     maps[state.key] = data;
     state.data = data;
+    state.guideEnabled = null;
     state.validation = result;
     setFloorSelection(state.floor);
     if (state.compare) state.compare.forKey = null;
@@ -6597,13 +6866,24 @@
       const terrVtxEl = state.tool === 'edit' ? event.target.closest('[data-terrain-vtx]') : null;
       const terrMidEl = state.tool === 'edit' && !terrVtxEl ? event.target.closest('[data-terrain-mid]') : null;
       const resizeEl = state.tool === 'edit' && !terrVtxEl && !terrMidEl ? event.target.closest('[data-resize-corner]') : null;
-      const patrolEl = state.tool === 'edit' && !terrVtxEl && !terrMidEl && !resizeEl ? event.target.closest('[data-patrol-enemy]') : null;
+      const npcBwEl = state.tool === 'edit' ? event.target.closest('[data-npc-bw-enemy]') : null;
+      const patrolEl = state.tool === 'edit' && !terrVtxEl && !terrMidEl && !resizeEl && !npcBwEl ? event.target.closest('[data-patrol-enemy]') : null;
       const handleEl = state.tool === 'edit' && !terrVtxEl && !terrMidEl && !resizeEl && !patrolEl ? event.target.closest('[data-edit-route]') : null;
       const targetId = event.target.closest('[data-id]')?.dataset.id || null;
       let editOp = null;
       if (state.tool === 'edit' && state.data) {
         const startPt = planPoint(event);
-        if (state.terrainBrush?.mode && state.selected) {
+        if (npcBwEl) {
+          const bid = npcBwEl.dataset.npcBwEnemy;
+          const bidx = Number(npcBwEl.dataset.npcBwIdx);
+          const bEnemy = (state.data.enemies || []).find(e => e.id === bid);
+          if (bEnemy) {
+            const behPts = (window.WorkbenchGeometry?.resolveNpcBehavior ? window.WorkbenchGeometry.resolveNpcBehavior(bEnemy, state.data)?.points : null) || [];
+            const initRp = Array.isArray(bEnemy.behavior?.routePoints) && bEnemy.behavior.routePoints.length ? bEnemy.behavior.routePoints.map(p => Array.isArray(p) ? [...p] : { ...p }) : behPts.map(p => [p.x, p.z]);
+            if (bEnemy.behavior) { bEnemy.behavior.routePoints = initRp; if (!bEnemy.behavior.mode) bEnemy.behavior.mode = 'lead'; }
+            editOp = { kind: 'npc-bw-pt', entity: bEnemy, idx: bidx, origPt: [initRp[bidx][0], initRp[bidx][1]], startPt, snapshotTaken: false };
+          }
+        } else if (state.terrainBrush?.mode && state.selected) {
           const rec = findRawEntity(state.selected);
           if (rec && rec.type === 'terrain') {
             pushUndoSnapshot();
@@ -6755,6 +7035,11 @@
             if (op.activeSt && Array.isArray(op.activeSt.points)) op.activeSt.points = pts.map(p => [...p]);
             if (op.entity?.movable?.enabled) syncMovableCrateHomeFromPoints(op.entity);
             ensureBoundsInclude(pts);
+          } else if (op.kind === 'npc-bw-pt' && op.origPt && Array.isArray(op.entity.behavior?.routePoints) && op.entity.behavior.routePoints[op.idx]) {
+            const nx = snapCoord(op.origPt[0] + dpx, free);
+            const nz = snapCoord(op.origPt[1] + dpy, free);
+            op.entity.behavior.routePoints[op.idx] = [nx, nz];
+            ensureBoundsInclude([[nx, nz]]);
           } else if (op.kind === 'patrol-pt' && op.origPt) {
             const nx = snapCoord(op.origPt[0] + dpx, free);
             const nz = snapCoord(op.origPt[1] + dpy, free);
@@ -6833,6 +7118,8 @@
         if (state.tool === 'place' && state.placeKind) {
           const created = placeEntityAt(state.placeKind, planPoint(event));
           if (created && !event.shiftKey) setTool('edit', { silent: true });
+        } else if (state.tool === 'npc-route-add') {
+          handleNpcRouteAddClick(planPoint(event));
         } else if (state.tool === 'patrol-pick') {
           handlePatrolPickClick(planPoint(event));
         } else if (state.tool === 'link') {
@@ -6849,7 +7136,8 @@
       svg.classList.remove('dragging');
     });
     svg.addEventListener('pointercancel', () => { state.drag = null; svg.classList.remove('dragging'); });
-    svg.addEventListener('contextmenu', event => {
+    svg.addEventListener('contextmenu', event => {
+      if (state.tool === 'npc-route-add') { event.preventDefault(); setTool('edit', { silent: true }); toast('已结束路线点选追加'); return; }
       const terrVtxEl = state.tool === 'edit' ? event.target.closest('[data-terrain-vtx]') : null;
       if (!terrVtxEl) return;
       event.preventDefault();
@@ -7151,6 +7439,8 @@
       snapCoord, syncMovableCrateHomeFromPoints, ensureBoundsInclude, activeEditFloorId, setTool,
       exitKey: () => `${state.revision}|${[...state.exitOff].sort().join(',')}`,
       overrides: () => state.overrides,
+      questGuide: () => state.guideEnabled ?? (state.data?.meta?.questGuide !== false && state.data?.meta?.questGuide?.enabled !== false),
+      setQuestGuide: value => { state.guideEnabled = value; },
       setObjectState,
       resetStates,
       refreshStates,
@@ -7204,7 +7494,8 @@
       selectedFloorIds,
       setTheme,
       validate,
-      select,
+      select,
+      locate,
       fit,
       setMode: view3d.setMode,
       view3d: view3d.debug,

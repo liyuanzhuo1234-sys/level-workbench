@@ -80,6 +80,37 @@ const readPlugin = name => fs.readFileSync(path.join(rootDir, 'plugin', name), '
 
   // === 2. Full Cindy Tool Lifecycle: Create 3 Distinct Maps -> Patch Art/VFX/Cutscene -> Save/Reload -> Export HTML/Unity/UE/GLB/JSON ===
   const { LevelPipeline: L } = brain;
+  // No design checklist supplied by the caller.
+  const session_context = {session_id:'isolated-short-brief'};
+  for (const brief of ['暗黑式','暗黑破坏神','暗黑IV','大菠萝','Diablo-like','D2R','刷宝地牢','loot ARPG']) {
+    const {result:r} = await handleTool('plan_design_intent',{brief,session_context});
+    assert.equal(r.designIntent.genre,'isometric-arpg',brief);
+    assert(r.adventurePlan?.guide && r.adventurePlan.combat && r.adventurePlan.branch,brief+' '+r.skillRoute.taskScope);
+    const read = r.skillRoute.localManualReads.sections.filter(s=>s.returnedChars>0).map(s=>s.id);
+    for(const path of ['MANUAL.md','genres/isometric-arpg.md','craft/interactive-cinematics.md']) assert(read.includes('level-design/'+path),brief+JSON.stringify(read));
+  }
+  for (const brief of ['只改暗黑风格配色','不要暗黑破坏神，做潜入','暗黑色背景','D3.js']) {
+    assert(!(await handleTool('plan_design_intent',{brief})).result.adventurePlan,brief);
+  }
+  const narrow=await handleTool('query_knowledge_skills',{mode:'route',brief:'暗黑式关卡只改一个门',stage:'patch'});
+  assert(!narrow.result.adventurePlan);
+  const omitted=await handleTool('plan_design_intent',{brief:'暗黑式，纯探索，第一人称，不要主线虚线，单线'});
+  const op=omitted.result.adventurePlan;
+  assert(op && !op.guide && !op.combat && !op.branch && op.camera==='first_person');
+  const testDraft=L.buildOfflineDraftFromBrief('森林溪谷',{seed:19}).data;
+  delete testDraft.meta.designIntent;
+  delete testDraft.meta.camera;
+  delete testDraft.meta.combat;
+  delete testDraft.meta.questGuide;
+  const blank=await handleTool('create_or_update_map',{key:'style-only',mapJson:testDraft,openCanvas:false,session_context});
+  assert(blank.ok && blank.result.adventureReview?.gaps.length,JSON.stringify(blank).slice(0,200));
+  const stored=(await handleTool('get_map',{key:'style-only',includeJson:true})).result.mapJson.meta;
+  assert(stored.questGuide===true && stored.combat.enabled && stored.camera.defaultPlayMode==='isometric_arpg');
+  const explicit=await handleTool('create_or_update_map',{key:'style-overrides',mapJson:{...testDraft,meta:{...testDraft.meta,camera:{defaultPlayMode:'first_person'},combat:{enabled:false},questGuide:false}},openCanvas:false,session_context});
+  assert(explicit.ok);
+  const overrides=(await handleTool('get_map',{key:'style-overrides',includeJson:true})).result.mapJson.meta;
+  assert(overrides.questGuide===false && !overrides.combat.enabled && overrides.camera.defaultPlayMode==='first_person');
+  console.log('Short brief routing, manual reads, exclusions, defaults and advisory gaps passed');
   const archetypes = [
     ['forest-valley', '自然森林溪谷 斜俯视 ARPG 关卡', 101],
     ['winding-cave', '包含曲折洞穴和高低差的地下关卡', 202],

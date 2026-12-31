@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.4.0] - 2026-12-31
+
+- Route short genre briefs through the design manual and relevant craft chapters. Offer original gameplay decisions and report structural gaps without blocking intentional exceptions.
+- Add independent quest guidance and player trail controls for the editor and offline HTML. Keep preset routes hidden by default in HTML.
+- Keep permanent props visible after interaction. Separate the interaction state from model presence.
+- Support verbatim dialogue sequences, flow audits, NPC guidance and escort objectives, indoor and outdoor bindings, visual planning and import preflight.
+- Batch state changes, update door and bridge meshes incrementally and reuse navigation graphs across dynamic obstacle changes.
+
 ## [2.1.3] - 2026-12-31
 
 - Optional concept contest (AI Co-Design toolbar, or prefix `竞稿模式：` / `/contest`): one AI session, exactly three short and materially different pitches, weighted agent-judgment rubric and capability feasibility screening; only the selected design is built. No extra model sessions, no three full maps, no offline fake competition. Default Discuss/Draft workflows remain unchanged. Contest selection is persisted with the session and map writes are gated until selection and restricted to the winning map key.

@@ -1,4 +1,6 @@
-# 白盒图台 Level Workbench v2.0.1
+# 白盒图台 Level Workbench v2.4.0
+
+新建关卡可以只给风格。Agent 会从[设计手册](manual/level-design/MANUAL.md)查找类型与技法知识，补全玩法与反馈。编辑器和离线 HTML 可分别切换主线指引和移动轨迹。常驻机关用 `states[].interactable` 控制交互，模型保持可见。
 
 本插件改编自 **关卡形态要乐奈** 创作的 [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench)。参见[原作许可](BlockoutBench/LICENSE.md)和[改动记录](CHANGELOG.md)。v1.5.10 和 v1.5.11 优化了大型白盒的渲染性能。
 
@@ -105,3 +107,13 @@ node sync_manual_bundle.cjs --check
 ### 可选竞稿模式（2.1.3）
 
 在「AI 共创」选择「竞稿模式 · 三案选一」，输入主题和约束并开启 Cindy 共创；也可在简报开头输入 `竞稿模式：`（或 `/contest `）。默认关闭。AI 在同一会话里构思、比较三个轻量方案，只真正搭建优胜方案的一张新白盒；评分是策划判断，不是实测分数。该模式不覆盖当前地图、不额外启动三次模型任务，不适用于离线起底图。普通共创、既有地图迭代不受影响。
+
+## v2.2.0 通用 NPC 行为编排、室内外空间语义与主动视觉编排
+
+- **通用 NPC 同伴能力（复用 enemies 实体与多层 A* 寻路）**：NPC 放在 `enemies[]` 配 `faction: "friendly"|"neutral"|"hostile"` 与 `behavior`（`mode`：`idle`/`lead`(guide)/`follow`/`wait`/`escort`/`patrol`，支持 `routePoints`/`routeId`/`toPoint`、`followDistance`、`waitDistance`、`arriveRadius`、`speed`、`timeoutSec`、`lagTimeoutSec`、`stay` 分段停留等）。统一 7 态运行时 `aiState`：待命/移动/跟随/等待/受阻/到达/失败。友方不追击攻击玩家、不进视锥警报、不进敌人波次与热力图、不被普攻误伤，绑定 `interact` 事件可按 F 对话。
+- **事件与真实任务判定**：新触发器 `npc_arrived`（只认 NPC 实际到达，玩家先跑终点不算）、`npc_follow_range_enter/leave`、`npc_behavior_complete`、`npc_blocked`、`npc_escort_failed`、`npc_behavior_failed`；新动作 `set_npc_behavior`、`start_npc_behavior`、`pause_npc_behavior`、`resume_npc_behavior`、`damage_npc`。任务节点目标支持 `npc_arrived`/`escort_complete`/`npc_behavior_complete`/`npc_alive` 与 `failOnNpcFail`/`onFailActions` 失败恢复。
+- **编辑器与离线一致**：选中 NPC 在右侧检查器可改阵营、模式、距离、超时、路线与 stay 条件；路线在 2D/3D 显示（友方绿、中立蓝、敌对橙、黄点停留），2D 可拖动编号路点或点选追加到自由地形。第一人称与斜俯视共用同一规则，独立 HTML 与重载完整保留行为，旧地图不改字段则完全维持原表现。
+- **暗黑式双向空间规范**：户外森林/峡谷/荒野/河岸/露天遗迹强制 `terrain.surfaces` 自由地块（不得用无顶/隐藏墙 Room 绕过）；神殿内殿等明确室内强制真 `spaceType:"indoor"` Room（顶盖 roof + 围墙 + 门洞），不得被地形吞掉。每段在 `meta.spacePlan.segments` 绑定真实 `spaceId`，自动校验空间类型匹配与接缝寻路可达。旧地图不自动重构。
+- **运行时能力目录与预检局部修复**：`plan_design_intent` 返回程序校验表直生的 `capabilityCatalog` 与 `npcBehaviorCapability`、`spaceSemantics`、`artVfxPlan`；`import_map` / `create_or_update_map` / `apply_patch` 保存前预检动作与引用/state 合法性，报错附正确示例与 `surgicalPatch`（`apply_patch` 只改出错字段，不重写全图），支持 `preflightOnly:true` 干跑。
+- **美术与特效主动编排**：`artVfxPlan` 与 `WorkbenchArtVfxDirector` 提供四类视觉编排与事件绑定生成，编辑器自动汇总可点击定位/预览的「美术 / 特效需求表」与 `visualCompleteness` 检查（安静段落豁免）。
+- **开发与构建**：本仓库大脑源码在 `src/brain-entry.js`（不要直接改 `plugin/main.js` 生成块），美术特效分段源码在 `plugin/lib/art-vfx-orchestration.js`。修改后执行 `npm run build`（即 `node scripts/build-core.cjs && node scripts/build-plugin.cjs`），通过官方 parity 与语法校验生成 `plugin/main.js`。

@@ -64,7 +64,7 @@
     const src = rawMap && typeof rawMap === 'object' ? rawMap : {};
     const clean = {
       schemaVersion: src.schemaVersion ?? 1,
-      meta: pickKeys(src.meta, ['title', 'subtitle', 'units', 'bounds', 'player', 'camera', 'combat', 'pacing']) || {},
+      meta: pickKeys(src.meta, ['title', 'subtitle', 'units', 'bounds', 'player', 'camera', 'combat', 'pacing', 'flowManifest', 'spacePlan','questGuide']) || {},
       floors: (src.floors || []).map(f => pickKeys(f, ['id', 'name', 'elevation', 'height'])).filter(Boolean),
       rooms: (src.rooms || []).map(r => pickKeys(r, [
         'id', 'name', 'floorId', 'kind', 'spaceType', 'roofCoverage', 'wallHeight', 'ceilingHeight',
@@ -102,16 +102,18 @@
         'enemyType', 'archetype', 'hp', 'maxHp', 'speed', 'attackDamage', 'attackRange',
         'telegraphSec', 'aoeRadius', 'facing', 'sightRange', 'sightAngle', 'showSightRange',
         'initialHidden', 'autoPatrol', 'patrolLoop', 'patrolPoint', 'patrolRoomId', 'patrolFloorId', 'center',
+        'faction', 'behavior',
       ])).filter(Boolean),
       routes: (src.routes || []).map(rt => pickKeys(rt, ['id', 'name', 'kind', 'floorId', 'color', 'points'])).filter(Boolean),
       stairs: (src.stairs || []).map(st => pickKeys(st, ['id', 'name', 'fromFloorId', 'toFloorId', 'direction', 'bottom', 'points'])).filter(Boolean),
       water: (src.water || []).map(w => pickKeys(w, ['id', 'name', 'floorId', 'elevation', 'color', 'points'])).filter(Boolean),
       links: (src.links || []).map(l => pickKeys(l, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions', 'mechanics', 'tags', 'pacingPressure'])).filter(Boolean),
+      dialogues:(src.dialogues||[]).map(d=>pickKeys(d,['id','name','trigger','lines','walkAndTalk','advanceMode','onCompleteActions','nextDialogueId'])),
       events: (src.events || []).map(ev => pickKeys(ev, ['id', 'name', 'from', 'to', 'triggerType', 'triggerConfig', 'require', 'actions', 'mechanics', 'tags', 'pacingPressure'])).filter(Boolean),
       art: (src.art || []).map(a => {
         const out = pickKeys(a, [
           'id', 'name', 'kind', 'position', 'rotation', 'scale', 'groundSnap', 'visible',
-          'seed', 'count', 'radius', 'avoidRouteDist', 'scatter', 'collision', 'light', 'animation',
+          'seed', 'count', 'radius', 'avoidRouteDist', 'scatter', 'collision', 'light', 'animation', 'intentCategory', 'visualIntent', 'assetHint',
         ]) || {};
         if (a.material) out.material = sanitizeMaterial(a.material);
         const comps = sanitizeComponents(a.components);
@@ -120,11 +122,11 @@
       }),
       vfx: (src.vfx || []).map(v => pickKeys(v, [
         'id', 'name', 'kind', 'position', 'radius', 'count', 'color', 'secondaryColor',
-        'size', 'speed', 'opacity', 'loop', 'active', 'groundSnap',
+        'size', 'speed', 'opacity', 'loop', 'active', 'groundSnap', 'intentCategory', 'purpose', 'assetHint',
       ])).filter(Boolean),
       storyNodes: (src.storyNodes || []).map(n => pickKeys(n, includeReviewMemos
-        ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag', 'review']
-        : ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag']
+        ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius','guideTargetId','retryTargetId', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'onFailActions', 'failOnNpcFail', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag', 'review']
+        : ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius','guideTargetId','retryTargetId', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'onFailActions', 'failOnNpcFail', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag']
       )).filter(Boolean),
       cutscenes: (src.cutscenes || []).map(cs => pickKeys(cs, [
         'id', 'name', 'duration', 'skippable', 'once', 'returnControl', 'tracks',
@@ -165,7 +167,8 @@
 *{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0e1217;color:#ece7dc;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
 #app{position:relative;width:100%;height:100%;display:flex;flex-direction:column}
-header{height:48px;padding:0 14px;display:flex;align-items:center;gap:8px;background:rgba(16,20,26,.94);border-bottom:1px solid rgba(255,255,255,.12);z-index:12;flex-shrink:0}
+header button{white-space:nowrap;flex-shrink:0}
+header{overflow-x:auto;height:48px;padding:0 14px;display:flex;align-items:center;gap:8px;background:rgba(16,20,26,.94);border-bottom:1px solid rgba(255,255,255,.12);z-index:12;flex-shrink:0}
 header strong{font-size:15px;color:#f3d28e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px}
 header small{color:#9aa3b0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 .sp{flex:1}
@@ -191,6 +194,7 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
 .node-item{padding:7px 8px;margin-bottom:6px;border-radius:6px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09)}
 .node-item.active{border-color:#f3d28e;background:rgba(243,210,142,.12)}
 .node-item.done{border-color:#4ec9a0}
+.node-item.failed{border-color:#ff5b54;background:rgba(255,91,84,.14)}
 .node-title{font-weight:600;font-size:12px;margin-bottom:3px}
 .node-desc{font-size:11px;color:#aeb7c4;margin-bottom:6px}
 .node-acts{display:flex;gap:5px}
@@ -212,6 +216,8 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
     <button id="btnFp" type="button">第一人称</button>
     <button id="btnProj" type="button">透视/正交</button>
     <button id="btnArt" type="button" class="active">美术/特效 ON</button>
+    <button id="trailBtn" type="button" class="active" aria-pressed="true" hidden>移动轨迹</button>
+    <button id="btnGuide" type="button">主线指引</button>
     <button id="btnNodes" type="button">任务节点</button>
     <button id="btnStart" type="button" class="primary">▶ 从头体验</button>
     <button id="btnReset" type="button">↺ 重置</button>
@@ -266,10 +272,15 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
   const MAP_DATA = ${mapJsonLiteral};
   const $ = id => document.getElementById(id);
   const overrides = {};
+  let guideEnabled = MAP_DATA.meta?.questGuide !== false && MAP_DATA.meta?.questGuide?.enabled !== false, syncQueued = false;
+  const queueSync = () => {
+    if (!syncQueued) requestAnimationFrame(()=>{syncQueued=false;view3dCtrl.sync();});
+    syncQueued=true;
+  };
   const setOverride = (id, value) => {
     if (overrides[id] === value) return;
     overrides[id] = value;
-    view3dCtrl.sync();
+    queueSync();
   };
   const state = {
     key: 'standalone',
@@ -280,17 +291,18 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
     selected: null,
     tool: null,
     placeKind: null,
-    layers: { grid: true, rooms: true, doors: true, objects: true, enemies: true, routes: true, labels: true, proximity: true, heat: false, exits: false },
+    layers: { grid: true, rooms: true, doors: true, objects: true, enemies: true, routes: false, labels: true, proximity: true, heat: false, exits: false },
   };
   const ctx = {
     state,
     $,
     theme: () => 'dark',
+    questGuide:()=>guideEnabled,
     overrides: () => overrides,
     setOverride,
     setObjectState: setOverride,
-    resetStates: () => { Object.keys(overrides).forEach(k => delete overrides[k]); },
-    clearOverrides: () => { Object.keys(overrides).forEach(k => delete overrides[k]); },
+    resetStates: () => { Object.keys(overrides).forEach(k => delete overrides[k]); queueSync(); },
+    clearOverrides: () => { Object.keys(overrides).forEach(k => delete overrides[k]); queueSync(); },
     renderMapMeta: () => {},
     applyView: () => {},
     toast: msg => { console.info('[standalone]', msg); },
@@ -345,7 +357,10 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
   const view3d = view3dCtrl.debug;
   window.__standalonePlaytest = { state, view3dCtrl, view3d, MAP_DATA };
 
+  $('btnGuide').onclick=()=>{guideEnabled=!guideEnabled;syncButtons();view3dCtrl.request?.();};
   function syncButtons() {
+    $('btnGuide').classList.toggle('active',guideEnabled);
+    $('btnGuide').setAttribute('aria-pressed',String(guideEnabled));
     const mode = view3d.playCamMode;
     $('btnIso').classList.toggle('active', mode === 'isometric_arpg');
     $('btnFp').classList.toggle('active', mode === 'first_person');
@@ -370,12 +385,13 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
     }
     for (const n of nodes) {
       const isDone = doneSet.has(n.id);
+      const isFailed = Array.isArray(snap.failed) && snap.failed.includes(n.id);
       const isAct = snap.activeNodeId === n.id;
       const item = document.createElement('div');
-      item.className = 'node-item' + (isDone ? ' done' : '') + (isAct ? ' active' : '');
+      item.className = 'node-item' + (isDone ? ' done' : '') + (isFailed ? ' failed' : '') + (isAct ? ' active' : '');
       const tDiv = document.createElement('div');
       tDiv.className = 'node-title';
-      tDiv.textContent = (isDone ? '✓ ' : '● ') + (n.step ? '#' + n.step + ' ' : '') + (n.title || n.id);
+      tDiv.textContent = (isDone ? '✓ ' : (isFailed ? '✖ ' : '● ')) + (n.step ? '#' + n.step + ' ' : '') + (n.title || n.id);
       const dDiv = document.createElement('div');
       dDiv.className = 'node-desc';
       dDiv.textContent = n.description || '';
@@ -441,7 +457,8 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
     $('hpText').textContent = ps.hp + '/' + ps.maxHp;
     $('telemetryText').textContent = ps.walkedDist.toFixed(1) + 'm · ' + ps.playTimeSec.toFixed(1) + 's';
     if (!$('debugBox').hidden) {
-      $('debugBox').textContent = 'Pos: (' + ps.x.toFixed(1) + ', ' + ps.z.toFixed(1) + ', y=' + ps.footY.toFixed(2) + ') | Cam: ' + view3d.playCamMode + ' (' + view3d.isoPlay.projection + ') | Trail: ' + ps.trail.length;
+      const npcBriefTxt = view3d.playtestState.npcs.filter(n => n.faction !== 'hostile' || n.behaviorMode).slice(0, 5).map(n => n.id + ':' + (n.aiStateLabel || n.aiState)).join(', ');
+      $('debugBox').textContent = 'Pos: (' + ps.x.toFixed(1) + ', ' + ps.z.toFixed(1) + ', y=' + ps.footY.toFixed(2) + ') | Cam: ' + view3d.playCamMode + ' (' + view3d.isoPlay.projection + ') | Trail: ' + ps.trail.length + (npcBriefTxt ? ' | NPC: ' + npcBriefTxt : '');
     }
   }, 200);
 
