@@ -2141,7 +2141,7 @@
     const ctxLines = [G.interactionStandard().rule];
     const routeHint = G.routeSkillsForIntent ? G.routeSkillsForIntent(userText || mapData?.meta?.designIntent || '', { stage: style === 'draft' ? 'build' : 'plan' }) : null;
     if (!isFollowUp) {
-      ctxLines.push('[Level Workbench Professional Co-Design Protocol v2.5.2]',DESIGN_PROTOCOL);
+      ctxLines.push('[Level Workbench Professional Co-Design Protocol v2.5.3]',DESIGN_PROTOCOL);
       ctxLines.push('Plugin ID: level-workbench. plan_design_intent automatically delivers scope-appropriate baseline knowledge in localManualReads (playbooks, prioritized architecture sections, and upstreamPreviews marked isPreviewOnly:true). Use query_knowledge_skills({ mode: "search", query }) to search across all local manuals & 79 upstream skills, and import_map({ workdirPath }) to load existing JSON files without re-typing JSON.');
       ctxLines.push('KNOWLEDGE SUFFICIENCY ASSESSMENT: Auto-delivered knowledge is ONLY a starting baseline — NEVER assume it is sufficient. Before proposing or building a design, judge whether key gameplay, spatial, architectural, or engine questions remain uncovered (especially on complex, hybrid, multi-mechanic, or special-building tasks). When gaps exist, proactively run query_knowledge_skills({ mode: "search", query }) and read matched sections verbatim rather than substituting generic pretraining intuition. If the corpus has no coverage for a topic, state the knowledge gap honestly. Skip extra speculative searches for narrow property/component edits.');
       if (routeHint) {

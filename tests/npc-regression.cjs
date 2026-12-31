@@ -43,6 +43,31 @@ function exercise() {
   const prompt=v.playtestState.prompt;
   v.tryWalkInteract();
   result.futureHidden=prompt?.entityId!=='guide'&&!hits()&&!v.playtestState.activeDialogue;
+  // A repeatable rule must still wait for its main quest step.
+  const repeatNews=talk('news',{triggerConfig:{repeatable:true}});
+  start([story('go',1,goal('ready')),later],{dialogues:[line('ready'),line('news')],events:[repeatNews]});
+  result.repeatLockedPrompt=v.playtestState.prompt?.entityId!=='guide';
+  v.tryWalkInteract();
+  result.repeatLockedKey=!hits()&&!v.playtestState.activeDialogue&&!v.playtestState.firedRules.includes('news')
+    &&!v.playtestState.activated.includes('guide');
+  start([story('go',1,goal('ready')),{...later,linearLock:false}],
+    {dialogues:[line('ready'),line('news')],events:[repeatNews]});
+  v.tryWalkInteract();
+  result.parallelStillNeedsPrereqs=!hits();
+  v.playDialogue('ready');v.advanceDialogue();v.stepPlaytest(.05);v.tryWalkInteract();
+  result.parallelAfterPrereqs=hits()==='news';
+  const report={...steps[1],objectives:[...goal('news'),...goal('finish')]};
+  start([steps[0],report],{dialogues:[line('intro'),line('news'),line('finish')],events:[talk('intro'),repeatNews]});
+  v.tryWalkInteract();
+  result.repeatDoesNotLeakIntoIntro=hits()==='intro';
+  v.advanceDialogue();v.stepPlaytest(.05);
+  result.noQueuedFutureLine=!v.playtestState.activeDialogue;
+  for(let i=0;i<2;i++){
+    v.tryWalkInteract();v.advanceDialogue();v.stepPlaytest(.05);
+  }
+  result.repeatDuringOwnStep=hits()==='intro,news,news'&&!done().includes('report');
+  v.playDialogue('finish');v.advanceDialogue();v.stepPlaytest(.05);v.tryWalkInteract();
+  result.repeatStopsAfterStep=done().includes('report')&&hits()==='intro,news,news'&&!v.playtestState.activeDialogue;
   start(steps,{...conversations,objects:[{id:'switch',kind:'interaction',floorId:'1F',name:'Switch',
     points:[[-.2,-.2],[.2,-.2],[.2,.2],[-.2,.2]]}],
     events:[...conversations.events,{id:'switchRule',triggerType:'interact',from:['switch'],actions:[{type:'show_message',text:'switch'}]}]});
@@ -76,6 +101,51 @@ function exercise() {
   start([prior,next],{from:'next',npc:{initialHidden:true},dialogues:[line('intro')],events:[talk('intro')]});
   result.resumeHasActor=!npc().hidden&&Math.abs(npc().x-10)<.5&&!hits()&&!v.getFlowPlayback().dialogueHistory.length;
   v.tryWalkInteract();result.resumeCanTalk=hits()==='intro';
+  const atTen={...steps[1],position:[10,0,0]};
+  const move={type:'move_npc',targetId:'guide',toPoint:[10,0]};
+  const arrived=()=>!npc().hidden&&Math.abs(npc().x-10)<.05&&Math.abs(npc().z)<.05;
+  const meet=(extra,events=[],initialHidden=false)=>{
+    start([steps[0],atTen],{from:'report',npc:{initialHidden},
+      dialogues:[line('intro',extra),line('news'),line('other')],events:[talk('intro'),talk('news'),...events]});
+  };
+  meet({onCompleteActions:[move,{type:'teleport_player',toPoint:[-5,0]}]});
+  result.dialogueMoveAtTen=arrived()&&v.playtestState.prompt?.entityId==='guide';
+  result.noSyntheticPlayback=!hits()&&!v.getFlowPlayback().dialogueHistory.length
+    &&!v.playtestState.completedDialogues.length&&!v.playtestState.firedRules.length&&v.playerState.x===10;
+  v.tryWalkInteract();
+  result.talkAtRestoredEndpoint=hits()==='news'&&v.playtestState.activeDialogue?.dialogueId==='news';
+  const after={id:'walk',triggerType:'dialogue_complete',from:['intro'],actions:[move]};
+  meet({},[after]);
+  result.dialogueCompleteEventMove=arrived()&&!v.playtestState.firedRules.includes('walk');
+  v.tryWalkInteract();
+  result.talkAfterMoveEvent=hits()==='news';
+  meet({onCompleteActions:[{type:'set_npc_behavior',targetId:'guide',mode:'lead',routePoints:[[4,0],[10,0]]}]});
+  result.dialogueLeadEndpoint=arrived();
+  meet({onCompleteActions:[move]},[],true);
+  result.dialogueMoveRevealsActor=arrived();
+  meet({},[{...after,from:['intro','other'],require:'all'}]);
+  result.skipUnmetDialogueRule=npc().x===1;
+  meet({},[{...after,from:['intro','other'],require:'any'}]);
+  result.dialogueAnyRule=arrived();
+  meet({onCompleteActions:[{...move,toPoint:[4,0]}]},[after]);
+  result.completionOrder=arrived();
+  meet({nextDialogueId:'news',onCompleteActions:[move]});
+  result.resumeLinkedDialogue=arrived()&&!hits()&&v.playtestState.activeDialogue?.dialogueId==='news'
+    &&v.getFlowPlayback().dialogueHistory.length===1;
+  const sameActor={...steps[0],objectives:[{type:'interact',targetId:'guide'},...goal('intro')]};
+  const walking={dialogues:[line('intro',{onCompleteActions:[move]}),line('news')],events:[talk('intro'),talk('news')]};
+  start([sameActor,atTen],walking);
+  v.tryWalkInteract();v.advanceDialogue();
+  for(let i=0;i<80;i++)v.stepPlaytest(.1);
+  result.continuousWalk=done().includes('greet')&&npc().lastCompletedMode==='lead'
+    &&Math.abs(npc().x-10)<=npc().arriveRadius&&hits()==='intro';
+  start([sameActor,atTen],{...walking,from:'report'});
+  result.noAutoTalkFromPastInteract=arrived()&&!v.playtestState.activeDialogue&&!hits();
+  v.tryWalkInteract();
+  result.combinedObjectiveNeedsRealKey=hits()==='news';
+  start([steps[0],atTen],{...walking,from:'report'});
+  v.previewStoryNode('report');v.stepPlaytest(.05);v.tryWalkInteract();
+  result.previewAtTen=arrived()&&hits()==='news';
   const tele={type:'teleport_player',toPoint:[14,0]};
   start([story('begin',1)],{dialogues:[line('cmd',{onCompleteActions:[tele]})]});
   result.hasPath=!!v.setIsometricClickPath(-7,0,0);

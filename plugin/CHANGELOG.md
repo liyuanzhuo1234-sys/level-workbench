@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.5.3] - 2027-01-01
+
+- Apply main quest prerequisites to repeatable NPC conversations in both the interaction prompt and the F key handler. Keep repeatable interactions available during their own step.
+- Restore companion destinations from completed dialogue actions and eligible dialogue completion rules when starting mid-story. Preserve explicit dialogue handoffs without triggering a later conversation on the same NPC or adding synthetic playback records.
+
 ## [2.5.2] - 2027-01-01
 
 - Keep an NPC's linear main quest dialogues on the current step in both the editor and offline player. Prefer the nearby quest target and respect all-of conditions on repeatable interactions.

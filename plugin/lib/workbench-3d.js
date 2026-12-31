@@ -3735,42 +3735,45 @@
       executeRuleNow(rule, { revert: false });
     }
 
+    function ruleSourcesReady(rule, activated) {
+      return rule.require === 'any'
+        ? rule.from.some(id => activated.has(id))
+        : rule.from.every(id => activated.has(id));
+    }
+
     function checkRuleConditionAndFire(rule) {
       if (!rule.triggerConfig?.repeatable && gl.playtest.firedRules.has(rule.id)) return false;
       if (rule.triggerConfig?.repeatable && gl.playtest.pendingDelays.some(d => d.rule.id === rule.id)) return false;
-      const ready = rule.require === 'any'
-        ? rule.from.some(fid => gl.playtest.activated.has(fid))
-        : rule.from.every(fid => gl.playtest.activated.has(fid));
-      if (!ready) return false;
+      if (!ruleSourcesReady(rule, gl.playtest.activated)) return false;
       gl.playtest.firedRules.add(rule.id);
       scheduleOrFireRule(rule);
       return true;
     }
 
-    // Keep prompt selection and F dispatch in sync. Only a directly owned
-    // linear dialogue is gated. Ambient rules and optional branches stay free.
-    function availableNpcRules(rules, npcId) {
+    // Prompt selection and F dispatch share the same story gate. Repeatability
+    // only affects firing inside an eligible step, never prerequisite checks.
+    function availableNpcRules(rules, npcId, pastStep = null) {
       const linked = rules.filter(r => r.triggerType === 'interact' && r.from.includes(npcId));
       if (!linked.length) return linked;
       const story = gl.story;
       const nodes = state.data.storyNodes || [];
       const open = n => !story.completed.has(n.id) && !story.failed.has(n.id)
         && (n.prereqs || []).every(id => story.completed.has(id));
-      const owners = nodes.filter(n => n.linearLock && n.branch !== 'side'
+      const owners = nodes.filter(n => (n.linearLock || n.prereqs?.length) && n.branch !== 'side'
         && (!n.guideTargetId || n.guideTargetId === npcId)
         && n.objectives?.some(o => o.type === 'complete_dialogue'));
       if (!owners.length) return linked;
-      const active = nodes.find(n => n.id === story.activeNodeId && n.branch !== 'side' && open(n));
+      const active = pastStep || nodes.find(n => n.id === story.activeNodeId && n.branch !== 'side' && open(n));
       const current = active || nodes.reduce((best, n) =>
         n.branch !== 'side' && open(n) && (!best || (n.step || 0) < (best.step || 0)) ? n : best, null);
-      return linked.filter(rule => {
-        if (rule.triggerConfig?.repeatable) return true;
-        return rule.actions.every(a => {
-          if (a.type !== 'play_dialogue') return true;
-          const matches = n => n.objectives.some(o => o.type === 'complete_dialogue' && o.dialogueId === a.dialogueId);
-          return !owners.some(matches) || (owners.includes(current) && matches(current));
-        });
-      });
+      // When projecting a past interaction, use that step's dialogue only.
+      // Live parallel tasks can be open even when the HUD tracks a different one.
+      const eligible = n => (pastStep || n.linearLock) ? n === current : open(n);
+      return linked.filter(rule => rule.actions.every(action => {
+        if (action.type !== 'play_dialogue') return true;
+        const matches = n => n.objectives.some(o => o.type === 'complete_dialogue' && o.dialogueId === action.dialogueId);
+        return !owners.some(matches) || owners.some(n => matches(n) && eligible(n));
+      }));
     }
 
     function findBestWalkInteraction(at=null) {
@@ -6865,6 +6868,9 @@
       const actors = gl.playtest.npcs;
       const touched = new Set();
       const pending = new Map();
+      const dialogues = new Map((data.dialogues || []).map(d => [d.id, d]));
+      const completionRules = rules.filter(r => r.triggerType === 'dialogue_complete');
+      const finished = new Set(), projectedRules = new Set();
       const place = (actor, point) => {
         if (!actor || actor.faction === 'hostile' || !Array.isArray(point)) return;
         const [x,z,y] = point;
@@ -6872,6 +6878,7 @@
         actor.x=x; actor.z=z;
         actor.y=Number.isFinite(y) ? y : groundHeightAt(x,z,actor.y).y;
         touched.add(actor);
+        return true;
       };
       const project = (action) => {
         const id = action.targetId;
@@ -6898,7 +6905,8 @@
           touched.add(actor);
         } else if (action.type === 'move_npc') {
           const room = data.rooms?.find(r=>r.id===action.toRoomId);
-          place(actor,action.toPoint || (room && ctx.centerOf(room)));
+          // Live move_npc also reveals a previously hidden actor.
+          if (place(actor,action.toPoint || (room && ctx.centerOf(room)))) actor.hidden = false;
         } else if (action.type === 'set_npc_behavior' || action.type === 'start_npc_behavior') {
           const raw={...actor.runtimeBehaviorRaw,...action,...action.behavior,...action.behaviorPatch};
           if (['lead','escort'].includes(raw.mode)) {
@@ -6907,14 +6915,33 @@
           }
         }
       };
+      // Mirror advanceDialogue's order, but only project durable scene changes.
+      // A preview must not replay old lines, teleport the player, or record hits.
+      const projectDialogueEnd = id => {
+        pending.delete('dialogue/'+id);
+        const d = dialogues.get(id);
+        if (!d || finished.has(id)) return;
+        finished.add(id);
+        (d.onCompleteActions || []).forEach(project);
+        for (const r of completionRules) {
+          if (!r.from.includes(id) || !ruleSourcesReady(r, finished)) continue;
+          if (!r.triggerConfig?.repeatable && projectedRules.has(r.id)) continue;
+          projectedRules.add(r.id);
+          r.actions.forEach(project);
+        }
+        if (d.nextDialogueId) project({type:'play_dialogue',dialogueId:d.nextDialogueId});
+      };
       for (const past of previous) {
         (past.onEnterActions || []).forEach(project);
         for (const obj of past.objectives || []) {
           if (obj.type === 'interact' || obj.type === 'activate_trigger') {
             const ids = obj.targetIds || [obj.targetId];
-            for (const r of rules) {
-              if (r.triggerType === 'interact' && !r.triggerConfig?.repeatable &&
-                  r.from.length === 1 && ids.includes(r.from[0])) r.actions.forEach(project);
+            for (const id of new Set(ids)) {
+              const linked = actors.has(id) ? availableNpcRules(rules, id, past)
+                : rules.filter(r => r.triggerType === 'interact' && r.from.includes(id));
+              for (const r of linked) {
+                if (r.from.length === 1 && !r.triggerConfig?.repeatable) r.actions.forEach(project);
+              }
             }
           } else if (obj.type === 'complete_cutscene') {
             const id=obj.cutsceneId || past.cutsceneId;
@@ -6927,7 +6954,7 @@
               for (const a of signal.actions) if (a.type==='set_art_visible') project(a);
             }
           } else if (obj.type === 'complete_dialogue') {
-            pending.delete('dialogue/'+obj.dialogueId);
+            projectDialogueEnd(obj.dialogueId);
           }
         }
         (past.onCompleteActions || []).forEach(project);
