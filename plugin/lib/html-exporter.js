@@ -230,6 +230,7 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
     <button id="btnFp" type="button">第一人称</button>
     <button id="btnProj" type="button">透视/正交</button>
     <button id="btnArt" type="button" class="active">美术/特效 ON</button>
+    <button id="debugMarkersBtn" type="button" aria-pressed="false" hidden>调试标记</button>
     <button id="trailBtn" type="button" class="active" aria-pressed="true" hidden>移动轨迹</button>
     <button id="btnGuide" type="button">主线指引</button>
     <button id="btnNodes" type="button">任务节点</button>

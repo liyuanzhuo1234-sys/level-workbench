@@ -46,6 +46,7 @@
       story: { mode: 'continuous', activeNodeId: null, previewNodeId: null, entered: new Set(), completed: new Set() },
       cutscene: { active: false, paused: false, id: null, data: null, t: 0, duration: 0, camPose: null, subtitle: null, firedSignals: new Set(), playedOnce: new Set(), previewOnly: false, savedPositions: new Map() },
       playerProxy: null, terrainRuntime: null, artRuntime: null, vfxRuntime: null, roofMeshes: [], trailLine: null, trailVisible: true, storyMarkers: new Map(),
+      debugMarkers: null, debugMarkersVisible: false,
       animClock: 0,
       walkState: {
         footY: 0, vy: 0, grounded: true, airborne: false, coyoteTimer: 0, jumpBufferTimer: 0,
@@ -718,6 +719,7 @@
       gl.labels = [];
       gl.roofMeshes = [];
       gl.storyMarkers = new Map();
+      const debugParts = [];
       gl.terrainRuntime = null;
       gl.artRuntime = null;
       if (gl.vfxRuntime) { try { gl.vfxRuntime.dispose(); } catch (_) {} gl.vfxRuntime = null; }
@@ -1199,6 +1201,7 @@
             const line = outline(THREE, current.points, y + .06, new THREE.LineDashedMaterial({ color: color3d(object.color, '#73a78b'), dashSize: .6, gapSize: .4 }));
             line.computeLineDistances();
             pick(line, object.id, 'object');
+            debugParts.push(line);
           } else if (['trigger-zone', 'pressure-plate'].includes(object.kind)) {
             const zCol = color3d(object.color, object.kind === 'pressure-plate' ? '#d98a2b' : '#2f8f8b');
             const padMat = new THREE.MeshLambertMaterial({ color: zCol, transparent: true, opacity: .55 });
@@ -1209,6 +1212,7 @@
             }
             const edge = outline(THREE, current.points, y + .11, new THREE.LineDashedMaterial({ color: zCol, dashSize: .35, gapSize: .25 }));
             edge.computeLineDistances();
+            if (object.kind === 'trigger-zone') debugParts.push(pad, edge);
             scene.add(edge);
           } else if (['loot', 'interaction'].includes(object.kind)) {
             const [x, z] = ctx.centerOf({ ...object, points: current.points });
@@ -1693,7 +1697,7 @@
           mGrp.add(disc, pin);
           mGrp.position.set(nx, ny, -nz);
           mGrp.userData = { id: node.id, type: 'storyNode' };
-          scene.add(mGrp);
+          debugParts.push(mGrp);
           gl.storyMarkers.set(node.id, mGrp);
         }
       }
@@ -1706,6 +1710,12 @@
       scene.add(gl.trailLine);
       updateTrailMesh();
 
+      // Group after variant registration. State changes and story ticks still own
+      // each child's visibility, independent of this playtest-only filter.
+      gl.debugMarkers = new THREE.Group();
+      gl.debugMarkers.visible = !isWalk() || gl.debugMarkersVisible;
+      for (const part of debugParts) gl.debugMarkers.add(part);
+      scene.add(gl.debugMarkers);
       scene.updateMatrixWorld(true);
       batchStaticMeshes(THREE, scene, staticMeshes);
       gl.scene = scene;
@@ -7194,6 +7204,7 @@
       if (gl.scene) {
         disposeObject(gl.scene);
         gl.scene = null;
+        gl.debugMarkers = null;
       }
       gl.sunShadow = null;
       gl.lod.dense = false;
@@ -8034,7 +8045,7 @@
     };
 
     function syncTools() {
-      const pairs = [['viewPerspBtn', gl.view === 'persp'], ['viewIsoBtn', isIso()], ['viewWalkBtn', isWalk()], ['cutBtn', gl.cutaway], ['isoWallsBtn', gl.isoWalls], ['shadowBtn', gl.shadows], ['lodBtn', gl.lod.enabled], ['miniBtn', gl.mini.on], ['trailBtn',gl.trailVisible], ['questGuideBtn',ctx.questGuide?.()]];
+      const pairs = [['viewPerspBtn', gl.view === 'persp'], ['viewIsoBtn', isIso()], ['viewWalkBtn', isWalk()], ['cutBtn', gl.cutaway], ['isoWallsBtn', gl.isoWalls], ['shadowBtn', gl.shadows], ['lodBtn', gl.lod.enabled], ['miniBtn', gl.mini.on], ['trailBtn',gl.trailVisible], ['debugMarkersBtn',gl.debugMarkersVisible], ['questGuideBtn',ctx.questGuide?.()]];
       for (const [id, on] of pairs) {
         const el = $(id);
         if (!el) continue;
@@ -8042,6 +8053,7 @@
         el.setAttribute('aria-pressed', String(on));
       }
       if ($('questGuideBtn')) $('questGuideBtn').hidden = !isWalk();
+      if ($('debugMarkersBtn')) $('debugMarkersBtn').hidden = !isWalk();
       if ($('trailBtn')) $('trailBtn').hidden = !isWalk();
       const autoBtn = $('walkAutoBtn');
       if (autoBtn) autoBtn.hidden = !isWalk();
@@ -8547,6 +8559,13 @@
       if ($('questGuideBtn')) $('questGuideBtn').onclick = () => {
         ctx.setQuestGuide(!ctx.questGuide());
         updateQuestLine();
+        syncTools();
+        request();
+      };
+      if ($('debugMarkersBtn')) $('debugMarkersBtn').onclick = () => {
+        if (!isWalk() || !gl.debugMarkers) return;
+        gl.debugMarkersVisible = !gl.debugMarkersVisible;
+        gl.debugMarkers.visible = gl.debugMarkersVisible;
         syncTools();
         request();
       };
