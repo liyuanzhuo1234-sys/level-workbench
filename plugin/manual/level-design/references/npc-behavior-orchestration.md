@@ -1,5 +1,13 @@
 # NPC 引导、跟随与护送行为编排规范（通用底层能力）
 
+### 同一人多次出场
+
+同一人的带路、跟随、交谈和过场轨道共用一个 NPC 编号。交谈事件的 `from`、任务的 `guideTargetId` 和台词的 `speakerId` 对应场上的角色。避免为了换站位再生成一个同名交谈对象。重生指令会回满血量。只需换行为时使用 `set_npc_behavior`。
+
+同一角色有多次主线交谈时，每次使用独立的对白编号。节点用 `linearLock`、`prereqs` 和 `complete_dialogue` 关联。重复交互、支线和独立闲谈保留各自的触发条件。用 `require: all` 组合阶段前提时，纯前提区域所有状态都设为 `interactable: false`。
+
+从节点开测时，图台根据前置节点明确写出的登场、移动终点和镜头终点恢复同伴。它不会补造玩家按键记录、模拟全部战斗或还原任选分支。验证完整流程请从头试玩。预检出现 `interaction-npc-identity` 时，核对这些编号是否确实属于不同角色。
+
 ## 快速字段速查（Agent 建图速览）
 
 - **实体与阵营**：所有 NPC 放 `enemies[]`（tier: normal，branch: main，center:[x,z]；室内写 roomId+floorId，户外地形写 surfaceId+floorId）。`faction`:`friendly`(友方，绝不追/打玩家、不进波次热力、不被普攻误伤、绑定 interact 事件可按 F 对话)/`neutral`/`hostile`(默认；有 behavior.mode 未写 faction 时默认 friendly)。

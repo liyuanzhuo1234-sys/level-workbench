@@ -2924,16 +2924,16 @@
       updateTrailMesh();
       gl.player.anomalies = [];
       gl.player.clickTarget = null;
+      gl.story.mode = 'continuous';
+      gl.story.previewNodeId = null;
       gl.story.entered = new Set();
       gl.story.completed = new Set();
       gl.story.unlocked = new Set();
       gl.story.failed = new Set();
       gl.story.failNotified = new Set();
       gl.story.activeNodeId = (data.storyNodes || [])[0]?.id || null;
-      gl.cutscene.active = false;
-      gl.cutscene.paused = false;
-      gl.cutscene.camPose = null;
-      gl.cutscene.subtitle = null;
+      Object.assign(gl.cutscene, { active: false, paused: false, id: null, data: null,
+        t: 0, duration: 0, previewOnly: false, preSnapshot: null, camPose: null, subtitle: null });
       gl.cutscene.firedSignals = new Set();
       gl.cutscene.playedOnce = new Set();
 
@@ -3575,19 +3575,25 @@
           } else if (act.type === 'spawn_npc') {
             const npc = gl.playtest.npcs.get(act.targetId);
             if (npc) {
+              const restarting = !npc.alive || npc.aiState === 'failed';
               npc.hidden = false;
               npc.alive = true;
               npc.hp = npc.maxHp || npc.hp || 100;
               npc._deathHandled = false;
               npc.failedReason = null;
+              // Old arrivals cannot complete the next attempt after a death.
+              if (restarting) Object.assign(npc, { paused: false, pausedMode: null, stayActive: null,
+                arrivalLog: [], lastArrivedAt: null, completedModes: [], completedEntries: [],
+                behaviorCompletedCount: 0, lastCompletedMode: null, escortCompleted: false,
+                movingNow: false, movePath: null, externalMove: false });
               if (npc.faction === 'hostile' && npc.tier !== undefined) isAlert = true;
               if (npc.behavior) {
-                npc._deathHandled = false;
                 if (npc.behavior.mode !== 'idle') startNpcBehaviorMode(npc, npc.behavior.mode);
-                else { npc.aiState = 'idle'; npc.movePath = null; }
+                else { setNpcAiState(npc, 'idle'); npc.movePath = null; }
               } else if (npc.autoPatrol && npc.patrolPoint) {
                 dispatchNpcMove(npc, npc.patrolPoint[0], npc.patrolPoint[1], npc.patrolFloorId || npc.floorId, { patrol: npc.patrolLoop !== false });
               }
+              if (restarting) clearNpcRelatedStoryFailures(npc.id);
               updateDynamicNpcVisual(npc);
               msgs.push(`${npc.faction === 'hostile' ? '⚔ 伏击现身' : '✨ NPC 登场'}：${npc.name}`);
             }
@@ -3596,6 +3602,10 @@
             const dest = Array.isArray(act.toPoint) ? act.toPoint : (room ? ctx.centerOf(room) : null);
             if (dest) {
               stopAutoWalk();
+              Object.assign(gl.player, { clickPath: null, clickTarget: null, dodgeTimer: 0, vx: 0, vz: 0 });
+              Object.assign(gl.walkState, { ladder: null, climbing: null, vy: 0, airborne: false,
+                grounded: true, coyoteTimer: 0, jumpBufferTimer: 0, jumpHeld: false,
+                jumpCutApplied: false, doubleJumpUsed: false, physAccum: 0 });
               const targetElev = room ? elevationOf(room.floorId) : gl.walkState.footY;
               const grounded = groundHeightAt(dest[0], dest[1], targetElev);
               gl.walkState.footY = grounded.y;
@@ -3603,7 +3613,9 @@
               gl.cam.x = dest[0];
               gl.cam.z = -dest[1];
               gl.cam.y = grounded.y + walkEyeOffset();
-              gl.pivot = [dest[0], grounded.y + 1.0, -dest[1]];
+              // Cutscene finish restores the camera from the player pose.
+              syncPlayerFromCam();
+              syncCamFromPlayer();
               msgs.push(`🌀 已传送至 ${room?.name || '目标点'}`);
             }
           } else if (act.type === 'play_dialogue') {
@@ -3725,6 +3737,7 @@
 
     function checkRuleConditionAndFire(rule) {
       if (!rule.triggerConfig?.repeatable && gl.playtest.firedRules.has(rule.id)) return false;
+      if (rule.triggerConfig?.repeatable && gl.playtest.pendingDelays.some(d => d.rule.id === rule.id)) return false;
       const ready = rule.require === 'any'
         ? rule.from.some(fid => gl.playtest.activated.has(fid))
         : rule.from.every(fid => gl.playtest.activated.has(fid));
@@ -3732,6 +3745,32 @@
       gl.playtest.firedRules.add(rule.id);
       scheduleOrFireRule(rule);
       return true;
+    }
+
+    // Keep prompt selection and F dispatch in sync. Only a directly owned
+    // linear dialogue is gated. Ambient rules and optional branches stay free.
+    function availableNpcRules(rules, npcId) {
+      const linked = rules.filter(r => r.triggerType === 'interact' && r.from.includes(npcId));
+      if (!linked.length) return linked;
+      const story = gl.story;
+      const nodes = state.data.storyNodes || [];
+      const open = n => !story.completed.has(n.id) && !story.failed.has(n.id)
+        && (n.prereqs || []).every(id => story.completed.has(id));
+      const owners = nodes.filter(n => n.linearLock && n.branch !== 'side'
+        && (!n.guideTargetId || n.guideTargetId === npcId)
+        && n.objectives?.some(o => o.type === 'complete_dialogue'));
+      if (!owners.length) return linked;
+      const active = nodes.find(n => n.id === story.activeNodeId && n.branch !== 'side' && open(n));
+      const current = active || nodes.reduce((best, n) =>
+        n.branch !== 'side' && open(n) && (!best || (n.step || 0) < (best.step || 0)) ? n : best, null);
+      return linked.filter(rule => {
+        if (rule.triggerConfig?.repeatable) return true;
+        return rule.actions.every(a => {
+          if (a.type !== 'play_dialogue') return true;
+          const matches = n => n.objectives.some(o => o.type === 'complete_dialogue' && o.dialogueId === a.dialogueId);
+          return !owners.some(matches) || (owners.includes(current) && matches(current));
+        });
+      });
     }
 
     function findBestWalkInteraction(at=null) {
@@ -3746,8 +3785,14 @@
         if (r.triggerType === 'interact') r.from.forEach(id => interactSourceIds.add(id));
       }
       let best = null;
+      const task = currentMainTask();
+      const focus = task && (gl.story.failed.has(task.id) ? task.retryTargetId : task.guideTargetId);
       const consider = cand => {
-        if (!best || (cand.kind === best.kind && cand.dist < best.dist)) best = cand;
+        // Keep the original switch / conversation / combat priority except
+        // for an in-range quest interaction. Never prefer a simulated kill.
+        const preferred = c => c.kind !== 'kill' && c.entityId === focus;
+        if (!best || (preferred(cand) && !preferred(best)) ||
+            (!preferred(best) && cand.kind === best.kind && cand.dist < best.dist)) best = cand;
       };
 
       // 1. Interactive switches / objects referenced by interact rules OR stateful objects (like push crates)
@@ -3788,7 +3833,8 @@
         if (!interactNpcIds.has(npc.id)) continue;
         const d = Math.hypot(px - npc.x, pz - npc.z);
         if (d > interactR) continue;
-        const linked = rules.filter(r => r.triggerType === 'interact' && r.from.includes(npc.id));
+        const linked = availableNpcRules(rules, npc.id);
+        if (!linked.length) continue;
         const alreadyDone = linked.length > 0 && linked.every(r => !r.triggerConfig?.repeatable && gl.playtest.firedRules.has(r.id));
         if (!alreadyDone) {
           consider({
@@ -3854,18 +3900,12 @@
       });
       if (cand.kind === 'interact_npc') {
         const npc = gl.playtest.npcs.get(cand.entityId);
-        const linked = rules.filter(r => r.triggerType === 'interact' && r.from.includes(cand.entityId));
+        const linked = availableNpcRules(rules, cand.entityId);
         if (npc && linked.length) {
           gl.playtest.activated.add(cand.entityId);
           let fired = 0;
           for (const rule of linked) {
-            if (rule.triggerConfig?.repeatable) {
-              gl.playtest.firedRules.delete(rule.id);
-              gl.playtest.firedRules.add(rule.id);
-              scheduleOrFireRule(rule);
-              recordHit(rule);
-              fired += 1;
-            } else if (checkRuleConditionAndFire(rule)) {
+            if (checkRuleConditionAndFire(rule)) {
               recordHit(rule);
               fired += 1;
             }
@@ -3883,12 +3923,7 @@
           gl.playtest.activated.add(cand.entityId);
           let fired = 0;
           for (const rule of linked) {
-            if (rule.triggerConfig?.repeatable) {
-              gl.playtest.firedRules.add(rule.id);
-              scheduleOrFireRule(rule);
-              recordHit(rule);
-              fired += 1;
-            } else if (checkRuleConditionAndFire(rule)) {
+            if (checkRuleConditionAndFire(rule)) {
               recordHit(rule);
               fired += 1;
             }
@@ -4915,12 +4950,32 @@
       return fired;
     }
 
+    // Use the same explicit and implicit watches for both failure and retry.
+    function storyFailureActors(node) {
+      const ids = new Set([].concat(node.failOnNpcFail || []));
+      for (const o of node.objectives || []) {
+        if (!o?.npcId) continue;
+        if ((node.kind === 'escort' && node.failOnEscortFail !== false) ||
+            (o.type === 'escort_complete' && o.failIfDead !== false) ||
+            (['npc_arrived', 'npc_behavior_complete'].includes(o.type) && o.failIfDead === true)) ids.add(o.npcId);
+      }
+      return ids;
+    }
+
+    function failedActor(ids) {
+      for (const id of ids) {
+        const actor = gl.playtest.npcs.get(id);
+        if (actor && (actor.aiState === 'failed' || !actor.alive)) return actor;
+      }
+      return null;
+    }
+
     function clearNpcRelatedStoryFailures(npcId) {
-      if (!gl.story.failed || !gl.story.failed.size || !state.data?.storyNodes) return;
-      for (const node of state.data.storyNodes) {
+      if (!gl.story.failed?.size) return;
+      for (const node of state.data?.storyNodes || []) {
         if (!gl.story.failed.has(node.id)) continue;
-        const failIds = node.failOnNpcFail ? (Array.isArray(node.failOnNpcFail) ? node.failOnNpcFail : [node.failOnNpcFail]) : [];
-        if (failIds.includes(npcId)) {
+        const watched = storyFailureActors(node);
+        if (watched.has(npcId) && !failedActor(watched)) {
           gl.story.failed.delete(node.id);
           gl.story.failNotified?.delete(node.id);
         }
@@ -4974,6 +5029,8 @@
     function handleNpcDeathOrchestration(npc) {
       if (npc._deathHandled) return;
       npc._deathHandled = true;
+      // Publish death before callbacks inspect the actor or revive it.
+      npc.alive = false;
       npc.movePath = null;
       npc.movingNow = false;
       npc.patrol = false;
@@ -4983,7 +5040,7 @@
         return;
       }
       const beh = npc.behavior || G.resolveNpcBehavior(npcBehaviorLikeEntity(npc), state.data);
-      const shouldFail = beh ? (beh.failOnDeath || beh.mode === 'escort' || npc.escortActive) : false;
+      const shouldFail = beh?.failOnDeath ?? npc.escortActive;
       if (shouldFail) failNpcBehavior(npc, 'npc_dead');
       else {
         setNpcAiState(npc, 'idle');
@@ -4999,7 +5056,7 @@
       gl.vfxRuntime?.spawnHitBurst?.(npc.x, npc.z, npc.y + 1.1, 0xffb46b);
       if (npc.hp <= 0) {
         handleNpcDeathOrchestration(npc);
-        if (npc.faction !== 'hostile') showPlaytestBanner(`💀 ${npc.name} 倒下`, npc.behavior?.failOnDeath !== false);
+        if (!npc.alive && npc.faction !== 'hostile') showPlaytestBanner(`💀 ${npc.name} 倒下`, npc.behavior?.failOnDeath !== false);
       } else {
         const beh = npc.behavior || G.resolveNpcBehavior(npcBehaviorLikeEntity(npc), state.data);
         if (npc.faction !== 'hostile' && beh && beh.failOnHpPercent > 0 && (npc.hp / Math.max(1, npc.maxHp)) * 100 <= beh.failOnHpPercent) {
@@ -5502,8 +5559,8 @@
       npc.followGoalPos = null;
       npc.waitArrivedAtPoint = false;
       npc.externalMove = false;
-      if (npc.behaviorMode === 'escort') {
-        npc.escortActive = true;
+      npc.escortActive = npc.behaviorMode === 'escort';
+      if (npc.escortActive) {
         npc.escortCompleted = false;
       }
       clearNpcRelatedStoryFailures(npc.id);
@@ -6801,6 +6858,98 @@
       };
     }
 
+    function restoreStoryStart(previous, node) {
+      if (!previous.length) return;
+      const data = state.data;
+      const rules = G.collectTriggerRules(data);
+      const actors = gl.playtest.npcs;
+      const touched = new Set();
+      const pending = new Map();
+      const place = (actor, point) => {
+        if (!actor || actor.faction === 'hostile' || !Array.isArray(point)) return;
+        const [x,z,y] = point;
+        if (![x,z].every(Number.isFinite)) return;
+        actor.x=x; actor.z=z;
+        actor.y=Number.isFinite(y) ? y : groundHeightAt(x,z,actor.y).y;
+        touched.add(actor);
+      };
+      const project = (action) => {
+        const id = action.targetId;
+        if (action.type === 'play_dialogue') {
+          pending.set('dialogue/'+action.dialogueId,action);
+          return;
+        }
+        if (action.type === 'play_cutscene') {
+          pending.set('scene/'+action.cutsceneId,action);
+          return;
+        }
+        if (action.type === 'set_art_visible') {
+          gl.artRuntime?.setVisible(id, action.visible !== false);
+          return;
+        }
+        const actor = actors.get(id);
+        if (!actor || actor.faction === 'hostile') return;
+        if (action.type === 'spawn_npc') {
+          actor.hidden=false; actor.alive=true; actor.hp=actor.maxHp;
+          touched.add(actor);
+        } else if (actor.alive && !actor.hidden && action.type === 'damage_npc') {
+          actor.hp=Math.max(0,actor.hp-(Number(action.damage)>0 ? Number(action.damage) : 25));
+          actor.alive=actor.hp>0;
+          touched.add(actor);
+        } else if (action.type === 'move_npc') {
+          const room = data.rooms?.find(r=>r.id===action.toRoomId);
+          place(actor,action.toPoint || (room && ctx.centerOf(room)));
+        } else if (action.type === 'set_npc_behavior' || action.type === 'start_npc_behavior') {
+          const raw={...actor.runtimeBehaviorRaw,...action,...action.behavior,...action.behaviorPatch};
+          if (['lead','escort'].includes(raw.mode)) {
+            const end=G.resolveNpcRoutePoints(actor,data,raw).at(-1);
+            if (end) place(actor,[end.x,end.z,groundHeightAt(end.x,end.z,end.y).y]);
+          }
+        }
+      };
+      for (const past of previous) {
+        (past.onEnterActions || []).forEach(project);
+        for (const obj of past.objectives || []) {
+          if (obj.type === 'interact' || obj.type === 'activate_trigger') {
+            const ids = obj.targetIds || [obj.targetId];
+            for (const r of rules) {
+              if (r.triggerType === 'interact' && !r.triggerConfig?.repeatable &&
+                  r.from.length === 1 && ids.includes(r.from[0])) r.actions.forEach(project);
+            }
+          } else if (obj.type === 'complete_cutscene') {
+            const id=obj.cutsceneId || past.cutsceneId;
+            pending.delete('scene/'+id);
+            const scene=data.cutscenes?.find(c=>c.id===id);
+            if (!scene) continue;
+            const frame=window.WorkbenchNextGen?.evaluateCutsceneAt(scene, scene.duration);
+            for (const t of frame?.transforms || []) place(actors.get(t.targetId),t.pos);
+            for (const signal of window.WorkbenchNextGen?.collectCutsceneSignals(scene,0,scene.duration,new Set(),{includeZero:true}) || []) {
+              for (const a of signal.actions) if (a.type==='set_art_visible') project(a);
+            }
+          } else if (obj.type === 'complete_dialogue') {
+            pending.delete('dialogue/'+obj.dialogueId);
+          }
+        }
+        (past.onCompleteActions || []).forEach(project);
+      }
+      for (const actor of touched) {
+        syncNpcLocation(actor);
+        updateDynamicNpcVisual(actor);
+      }
+      // Some nodes wait for a line / cinematic started by their predecessor.
+      // Resume only that explicit objective. Do not fabricate interaction hits.
+      for (const obj of node.objectives || []) {
+        const key = obj.type === 'complete_dialogue' ? 'dialogue/'+obj.dialogueId :
+          obj.type === 'complete_cutscene' ? 'scene/'+(obj.cutsceneId || node.cutsceneId) : null;
+        const action = pending.get(key);
+        if (!action || node.onEnterActions?.some(a => a.type===action.type &&
+            a.dialogueId===action.dialogueId && a.cutsceneId===action.cutsceneId)) continue;
+        if (action.type === 'play_dialogue') playDialogue(action.dialogueId,'@preview');
+        else playCutscene(action.cutsceneId);
+        pending.delete(key);
+      }
+    }
+
     function teleportToStoryNode(nodeId, mode = 'continuous') {
       const nodes = state.data?.storyNodes || [];
       const node = nodes.find(n => n.id === nodeId) || nodes[0];
@@ -6811,11 +6960,23 @@
       gl.story.mode = mode;
       gl.story.activeNodeId = node.id;
       gl.story.previewNodeId = mode === 'single' ? node.id : null;
-      // Mark prerequisite nodes completed so starting mid-story stays valid and never deadlocks!
-      const idx = nodes.findIndex(n => n.id === node.id);
-      for (let i = 0; i < idx; i++) {
-        gl.story.entered.add(nodes[i].id);
-        gl.story.completed.add(nodes[i].id);
+      // Follow explicit prerequisites even when nodes were edited out of
+      // order. A jump along the main path must not award unrelated side tasks.
+      const previous = [];
+      const seen = new Set([node.id]);
+      const byId = new Map(nodes.map(n => [n.id,n]));
+      const visit = n => {
+        if (!n || seen.has(n.id)) return;
+        seen.add(n.id);
+        for (const id of n.prereqs || []) visit(byId.get(id));
+        previous.push(n);
+        gl.story.entered.add(n.id);
+        gl.story.completed.add(n.id);
+      };
+      if (node.prereqs?.length) {
+        for (const id of node.prereqs) visit(byId.get(id));
+      } else if (node.branch !== 'side') {
+        for (const n of nodes.slice(0,nodes.indexOf(node))) if (n.branch !== 'side') visit(n);
       }
       const [nx, nz, ny = 0] = node.position;
       const g = groundHeightAt(nx, nz, ny);
@@ -6824,6 +6985,7 @@
       gl.pivot = [nx, g.y + 1.0, -nz];
       gl.isoPlay.curLookX = nx; gl.isoPlay.curLookY = g.y + 1.0; gl.isoPlay.curLookZ = -nz;
       syncPlayerFromCam();
+      restoreStoryStart(previous, node);
       updateWalkHud();
       showPlaytestBanner(`${mode === 'single' ? '🎯 单节点预览' : '▶ 连续体验'}：${node.title || node.id}`, false);
       window.dispatchEvent(new CustomEvent('workbench:story-update', { detail: getStorySnapshot() }));
@@ -6857,7 +7019,7 @@
       }
       if (type === 'npc_behavior_complete') {
         const n = gl.playtest.npcs.get(o.npcId);
-        if (!n || !n.alive) return false;
+        if (!n || n.hidden || !n.alive) return false;
         if (o.mode) {
           const want = G.normalizeNpcBehaviorMode ? (G.normalizeNpcBehaviorMode(o.mode) || o.mode) : o.mode;
           return Boolean((n.completedModes || []).includes(want) || (n.completedEntries || []).some(e => e.mode === want));
@@ -6866,11 +7028,11 @@
       }
       if (type === 'npc_alive') {
         const n = gl.playtest.npcs.get(o.npcId);
-        return Boolean(n && n.alive && n.aiState !== 'failed');
+        return Boolean(n && !n.hidden && n.alive && n.aiState !== 'failed');
       }
       if (type === 'escort_complete') {
         const n = gl.playtest.npcs.get(o.npcId);
-        return Boolean(n && n.alive && n.aiState !== 'failed' && (n.escortCompleted === true || (n.behaviorMode === 'escort' && n.aiState === 'arrived')));
+        return Boolean(n && !n.hidden && n.alive && n.aiState !== 'failed' && (n.escortCompleted === true || (n.behaviorMode === 'escort' && n.aiState === 'arrived')));
       }
       return false;
     }
@@ -6884,6 +7046,12 @@
       if (!gl.story.unlocked) gl.story.unlocked = new Set();
       for (const node of nodes) {
         if (gl.story.mode === 'single' && node.id !== gl.story.previewNodeId) continue;
+        // Later deaths and returns to a zone must not reopen a finished task.
+        if (gl.story.completed.has(node.id)) {
+          const marker = gl.storyMarkers.get(node.id);
+          if (marker) marker.visible = false;
+          continue;
+        }
         const prereqsOk = (node.prereqs || []).every(p => gl.story.completed.has(p));
         if (!prereqsOk && node.linearLock) continue;
         const objs = Array.isArray(node.objectives) && node.objectives.length ? node.objectives : [{ type: 'enter_zone' }];
@@ -6891,20 +7059,7 @@
 
         // 1) Failure conditions (checked regardless of where the player is standing).
         if (!gl.story.failed.has(node.id)) {
-          const failNpcIds = node.failOnNpcFail ? (Array.isArray(node.failOnNpcFail) ? node.failOnNpcFail : [node.failOnNpcFail]).slice() : [];
-          for (const o of objs) {
-            if (!o?.npcId) continue;
-            if (o.type === 'escort_complete' && o.failIfDead !== false) failNpcIds.push(o.npcId);
-            if ((o.type === 'npc_arrived' || o.type === 'npc_behavior_complete') && o.failIfDead === true) failNpcIds.push(o.npcId);
-          }
-          if (node.failOnEscortFail !== false && node.kind === 'escort' && hasNpcObj) {
-            for (const o of objs) if (o.npcId) failNpcIds.push(o.npcId);
-          }
-          let failedByNpc = null;
-          for (const fid of [...new Set(failNpcIds)]) {
-            const n = gl.playtest.npcs.get(fid);
-            if (n && (n.aiState === 'failed' || !n.alive)) { failedByNpc = n; break; }
-          }
+          const failedByNpc = failedActor(storyFailureActors(node));
           if (failedByNpc) {
             gl.story.failed.add(node.id);
             gl.story.completed.delete(node.id);
@@ -7275,7 +7430,7 @@
         if (o.npcId && o.type!=='npc_alive') id=o.npcId;
       }
       const npc=p.npcs.get(id);
-      if (npc && !npc.hidden) return {id,nodeId:node.id,x:npc.x,z:npc.z,y:npc.y};
+      if (npc && !npc.hidden && npc.alive) return {id,nodeId:node.id,x:npc.x,z:npc.z,y:npc.y};
       const obj=data.objects?.find(o=>o.id===id);
       const rt=obj && G.resolveRuntimeObject(data,obj,{overrides:ctx.overrides(),liveCrates:p.crates});
       const door=data.doors?.find(d=>d.id===id);

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.5.2] - 2027-01-01
+
+- Keep an NPC's linear main quest dialogues on the current step in both the editor and offline player. Prefer the nearby quest target and respect all-of conditions on repeatable interactions.
+- Commit an NPC death before callbacks, clear implicit escort failures on recovery, and preserve finished steps. Hidden actors cannot fulfill live companion goals.
+- Cancel obsolete movement and synchronize the camera and player on teleports, including skipped cutscenes.
+- Reconstruct authored friendly positions and pending objective lines when testing from a later node. No historical F hits are synthesized.
+- Flag potential duplicate names on interactive friendlies and exclude non-interactive all-of gates from the list of F targets.
+
 ## [2.5.1] - 2026-12-31
 
 - Route agent planning, map generation and editing to direct NPC interaction examples.

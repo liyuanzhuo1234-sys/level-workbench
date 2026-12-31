@@ -1,4 +1,4 @@
-# Level Workbench v2.5.1
+# Level Workbench v2.5.2
 
 Plan who the player approaches before scripting a conversation. Preflight flags marker stand-ins and conflicting quest targets. Playtests record the entity selected with F. Existing maps stay editable. Replay interactive steps to supply fresh evidence.
 

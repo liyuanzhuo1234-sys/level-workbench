@@ -31,7 +31,14 @@
     const interactive = rules.filter(r=>r.triggerType==='interact');
     const starts = new Map();
     const actions = r => r.actions.filter(a=>a.type==='play_dialogue').map(a=>a.dialogueId);
-    for (const r of interactive) for (const d of actions(r)) for (const id of r.from) add(sources,d,id);
+    // A disabled all-of condition can enable a later conversation, but
+    // it can never be the entity selected by the interaction key.
+    const inputIds = r => r.from.filter(id => {
+      const obj=objects.get(id);
+      return !(obj && r.require==='all' && r.from.some(x=>actors.has(x)) &&
+        Array.isArray(obj.states) && obj.states.length && obj.states.every(st=>st?.interactable===false));
+    });
+    for (const r of interactive) for (const d of actions(r)) for (const id of inputIds(r)) add(sources,d,id);
 
     const errors=[], warnings=[], npcSources=new Set(), objectSources=new Set(), seen=new Set();
     const report = (list,code,id,r,n,d,msg,candidates=[]) => {
@@ -52,7 +59,7 @@
     const conversation = /交谈|谈谈|对话|询问|追问|谈话|商议|告别|听取.*(?:证言|汇报)|搭话|问候|talk (?:to|with)|speak (?:to|with)|ask\b|converse|dialogue/i;
     const remote = /传讯|通讯|传声|远程|回声|录音|幻听|留声|对讲|投影|阅读|读信|radio|intercom|recording|hologram/i;
     const medium = /书信|祭坛|神龛|石碑|星盘|水晶|信件|终端|雕像|雕塑|雕刻|terminal|altar|shrine|letter|statue|crystal/i;
-    for (const r of interactive) for (const id of r.from) {
+    for (const r of interactive) for (const id of inputIds(r)) {
       const prop=objects.get(id);
       if (actors.has(id)) npcSources.add(id);
       else if (prop) objectSources.add(id);
@@ -106,6 +113,25 @@
           }
         }
       }
+    }
+    // Name equality alone is not an identity: keep squads and variants
+    // intact and only flag cases involving a named interaction or guide.
+    const byName = new Map();
+    const participants = new Set(npcSources);
+    for (const n of flowArray(data.storyNodes)) {
+      if (n?.guideTargetId) participants.add(n.guideTargetId);
+      for (const o of flowArray(n?.objectives)) if (o?.npcId) participants.add(o.npcId);
+    }
+    for (const a of actors.values()) {
+      const name = typeof a.name === 'string' ? a.name.trim() : '';
+      if (name && (a.faction === 'friendly' || a.faction === 'neutral')) add(byName,name,a.id);
+    }
+    for (const [name,ids] of byName) {
+      const group=[...ids];
+      const target=group.find(id=>participants.has(id));
+      if (group.length < 2 || !target) continue;
+      report(warnings,'interaction-npc-identity',target,null,null,null,
+        '同名角色「'+name+'」有多个编号 '+group.join('、')+'。若是同一人，请让带路、交谈和演出沿用同一编号。不同角色可保留。',group);
     }
     for (const [id,ids] of starts) if (ids.size>1) {
       report(warnings,'interaction-npc-overlap',id,null,null,null,
