@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.5.1] - 2026-12-31
+
+- Route agent planning, map generation and editing to direct NPC interaction examples.
+- Check interaction sources, quest guidance and likely marker proxies during preflight. Keep ambiguous cases available for review.
+- Capture the selected entity and fired rule in editor and offline play. Replay interactive steps for flow verification when earlier evidence lacks these fields.
+
 ## [2.5.0] - 2026-12-31
 
 - Added live objective text, combat controls, per-line dialogue presentation and style verification in editor and offline play.

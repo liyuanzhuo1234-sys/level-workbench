@@ -2831,7 +2831,7 @@
       if (!force && gl.playtest.mapSig === sig) return;
       gl.playtest.mapSig = sig;
       questCache=questInfo=null;
-      Object.assign(gl.playtest,{activeDialogue:null, actionOrigins:new Set(), actionIds:new Set(), dialogueHistory:[], dialogueQueue:[], completedDialogues:new Set(),dialogueTime:0});
+      Object.assign(gl.playtest,{activeDialogue:null, actionOrigins:new Set(), actionIds:new Set(), interactionHistory:[], dialogueHistory:[], dialogueQueue:[], completedDialogues:new Set(),dialogueTime:0});
       if (dialogueHud) dialogueHud.hidden=true;
       gl.playtest._npcSpCache = null;
       gl.playtest._npcSpCacheKey = '';
@@ -3849,6 +3849,9 @@
       const data = state.data;
       const rules = G.collectTriggerRules ? G.collectTriggerRules(data) : [];
 
+      const recordHit = rule => gl.playtest.interactionHistory.push({
+        sourceId:cand.entityId, kind:cand.kind, ruleId:rule.id
+      });
       if (cand.kind === 'interact_npc') {
         const npc = gl.playtest.npcs.get(cand.entityId);
         const linked = rules.filter(r => r.triggerType === 'interact' && r.from.includes(cand.entityId));
@@ -3860,8 +3863,10 @@
               gl.playtest.firedRules.delete(rule.id);
               gl.playtest.firedRules.add(rule.id);
               scheduleOrFireRule(rule);
+              recordHit(rule);
               fired += 1;
             } else if (checkRuleConditionAndFire(rule)) {
+              recordHit(rule);
               fired += 1;
             }
           }
@@ -3881,8 +3886,10 @@
             if (rule.triggerConfig?.repeatable) {
               gl.playtest.firedRules.add(rule.id);
               scheduleOrFireRule(rule);
+              recordHit(rule);
               fired += 1;
             } else if (checkRuleConditionAndFire(rule)) {
+              recordHit(rule);
               fired += 1;
             }
           }
@@ -8852,7 +8859,8 @@
         playDialogue, advanceDialogue,
         getFlowPlayback() {
           const p=gl.playtest;
-          return {dialogueHistory:(p.dialogueHistory||[]).map(l=>({...l})), firedRules:[...p.firedRules],
+          return {interactionHistory:(p.interactionHistory||[]).map(h=>({...h})),
+            dialogueHistory:(p.dialogueHistory||[]).map(l=>({...l})), firedRules:[...p.firedRules],
             actionOrigins:[...(p.actionOrigins||[])],actionIds:[...(p.actionIds||[])],completed:[...gl.story.completed],
             completedCutscenes:[...(gl.cutscene.playedOnce||[])]};
         },

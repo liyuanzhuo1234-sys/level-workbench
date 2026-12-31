@@ -2412,6 +2412,16 @@
       ...(validation?.errors || []).map(e => ({ level: 'error', code: e.code, id: e.id || null, msg: e.msg })),
       ...(validation?.warnings || []).filter(w => spatialWarnCodes.has(w.code) || (selectedId && w.id === selectedId)).map(w => ({ level: 'warning', code: w.code, id: w.id || null, msg: w.msg })),
     ];
+    const interactions = auditInteractionTargets(data);
+    const related = new Set();
+    for (const [level,list] of [['error',interactions.errors],['warning',interactions.warnings]]) {
+      for (const item of list) {
+        const refs = [item.id,item.nodeId,item.dialogueId,item.ruleId,...item.candidates].filter(Boolean);
+        if (selectedId && !refs.includes(selectedId)) continue;
+        issues.push({level,...item});
+        if (selectedId) for (const id of refs) related.add(id);
+      }
+    }
     for (const issue of issues) resolveToRoom(issue.id);
     if (!seeds.size && rooms[0]) seeds.add(rooms[0].id);
 
@@ -2428,9 +2438,9 @@
     const keptBoxes = keptRooms.map(r => ({ id: r.id, floorId: r.floorId, box: boxes.get(r.id) }));
     const nearKept = (floorId, pt) => keptBoxes.some(k => (!floorId || k.floorId === floorId) && k.box && pt[0] >= k.box.minX - 1 && pt[0] <= k.box.maxX + 1 && pt[1] >= k.box.minZ - 1 && pt[1] <= k.box.maxZ + 1);
     const keptDoors = (data.doors || []).filter(d => d.points?.length === 2 && nearKept(d.floorId, [(d.points[0][0] + d.points[1][0]) / 2, (d.points[0][1] + d.points[1][1]) / 2]));
-    const keptObjects = (data.objects || []).filter(o => o.points?.length && nearKept(o.floorId, polyCenter(o.points)));
+    const keptObjects = (data.objects || []).filter(o => o.id === selectedId || related.has(o.id) || (o.points?.length && nearKept(o.floorId, polyCenter(o.points))));
     const keptEnemies = (data.enemies || []).filter(e =>
-      keep.has(e.roomId) || e.id === selectedId || (Array.isArray(e.center) && nearKept(e.floorId, e.center)) ||
+      keep.has(e.roomId) || e.id === selectedId || related.has(e.id) || (Array.isArray(e.center) && nearKept(e.floorId, e.center)) ||
       (Array.isArray(e.behavior?.routePoints) && e.behavior.routePoints.some(p => {
         const pt = Array.isArray(p) ? p : (p.point || (Number.isFinite(p.x) ? [p.x, p.z] : null));
         return Array.isArray(pt) && nearKept(e.floorId, pt);
@@ -2457,6 +2467,7 @@
     );
 
     return {
+      ...(interactions.ruleCount ? {interactionStandard:interactionStandard()} : {}),
       focusRoomIds: [...seeds],
       neighborRoomIds: [...keep].filter(id => !seeds.has(id)),
       hops: clampedHops,
@@ -2472,12 +2483,16 @@
           ...(data.meta?.designIntent ? { designIntent: data.meta.designIntent } : {}),
         },
         ...(data.meta?.spacePlan ? { metaSpacePlan: data.meta.spacePlan } : {}),
-        ...(Array.isArray(data.terrain?.surfaces) && data.terrain.surfaces.length ? { terrain: { surfaces: data.terrain.surfaces.filter(sf => keptEnemies.some(e => e.surfaceId === sf.id) || sf.id === selectedId || (sf.points && sf.points.some(p => nearKept(sf.floorId, p)))).slice(0, 8) } } : {}),
+        ...(Array.isArray(data.terrain?.surfaces) && data.terrain.surfaces.length ? { terrain: { surfaces: data.terrain.surfaces.filter(sf => keptEnemies.some(e => e.surfaceId === sf.id) || keptObjects.some(o=>o.surfaceId===sf.id) || sf.id === selectedId || (sf.points && sf.points.some(p => nearKept(sf.floorId, p)))).slice(0, 8) } } : {}),
         floors: data.floors || [],
         rooms: keptRooms,
         doors: keptDoors,
         objects: keptObjects,
         enemies: keptEnemies,
+        ...(related.size ? {
+          storyNodes: flowArray(data.storyNodes).filter(n=>related.has(n?.id)),
+          dialogues: dialogueList(data).filter(d=>related.has(d.id))
+        } : {}),
         routes: (data.routes || []).filter(rt => rt.points?.some(p => nearKept(rt.floorId, p))),
         stairs: keptStairs,
         ...(keptWater.length ? { water: keptWater } : {}),
@@ -6952,6 +6967,7 @@
     };
 
     return {
+      interactionStandard: interactionStandard(),
       interactionStateRule: '绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。',
       generatedFrom: 'runtime ACTION_SPECS + TRIGGER_RULE_SPECS + TRIGGER_TYPES + EVENT_ACTIONS (identical tables enforced by validateTriggerRules & preflightMapData)',
       stage: opts.stage || 'build',
@@ -7132,7 +7148,8 @@
       }
     }
 
-    const repairInstruction = [
+    const interactionErrors = trigErrors.filter(e=>e.code?.startsWith('interaction-'));
+    const repairInstruction = interactionErrors.length ? interactionErrors.map(e=>e.msg).join('\n') : [
       '只修出错字段，不要重新生成整张地图！',
       surgicalPatch
         ? '可直接使用返回的 surgicalPatch（只包含需修正的 upsertEvents/upsertLinks 项的出错字段，如 actions 或 type，其他 from/triggerConfig/to/坐标/房间/NPC 一律不动）：调用 apply_patch({ key, mergeMode:"merge", autoSnap:false, expectedRevision, patch: surgicalPatch })。'
@@ -7178,6 +7195,22 @@
     const source = opts.source || data.meta?.flowSource;
     const requirements = flowArray(source?.items);
     const playback = opts.playback;
+    const rules = collectTriggerRules(data);
+    const interactions = auditInteractionTargets(data,rules);
+    // A fired rule or the right subtitle cannot identify the entity selected by F.
+    const hits = flowArray(playback?.interactionHistory);
+    const actorIds = new Set(flowArray(data.enemies).map(x=>x?.id));
+    const objectIds = new Set(flowArray(data.objects).map(x=>x?.id));
+    const actual = new Map();
+    for (const hit of hits) {
+      if (!hit?.ruleId || !hit.sourceId) continue;
+      if (hit.kind==='interact_npc' ? !actorIds.has(hit.sourceId) : hit.kind!=='interact' || !objectIds.has(hit.sourceId)) continue;
+      if (!actual.has(hit.ruleId)) actual.set(hit.ruleId,new Set());
+      actual.get(hit.ruleId).add(hit.sourceId);
+    }
+    const selected = (ruleId,from,expected) => from.some(id=>(!expected || expected===id) && actual.get(ruleId)?.has(id));
+    interactions.recorded = hits.length;
+    interactions.missingHits = [];
     const evidence = [], pending = [];
     const sourceProvided = requirements.length>0;
     const error = (itemId,code,msg)=>issues.push({itemId,code,msg});
@@ -7235,7 +7268,7 @@
         error(req.id,'flow-source-changed','不允许修改原始类别或降级为可选');
       }
     }
-    if(manifest===undefined) return {ok:false,structurallyValid:!issues.length,complete:false,status:'no_manifest',
+    if(manifest===undefined) return {ok:false,structurallyValid:!issues.length,complete:false,status:'no_manifest',interactions,
       sourceProvided,sourceCoverage,total:0,implementedCount,missingRequired,issues,evidence,pending:['缺少流程清单，未验证']};
     const events = [...flowArray(data.events),...flowArray(data.links)].filter(Boolean);
     const dialogues = dialogueList(data);
@@ -7253,7 +7286,7 @@
       for(const a of flowArray(acts)) if(a?.type==='play_dialogue')edge(a.dialogueId,...context);
     };
     const srcIds=new Set(['objects','rooms','enemies','storyNodes','doors','cutscenes','dialogues','vfx','art'].flatMap(k=>flowArray(data[k]).map(x=>x?.id)).concat(flowArray(data.terrain?.surfaces).map(x=>x?.id)));
-    for(const r of collectTriggerRules(data)){
+    for(const r of rules){
       if(!TRIGGER_TYPE_MAP.has(r.triggerType)||!r.from.every(id=>srcIds.has(id)))continue;
       if(r.triggerType==='dialogue_complete') {
         for(const id of r.from)fromActions(r.actions,r.id,id,r.triggerType,r.from);
@@ -7281,6 +7314,7 @@
         if(!seen.size && claimed.has(i))continue;
         const h=history[i], path=via.find(p=>p.origin===h?.origin);
         if(!path || !h || h.origin==='@preview' || (!path.origin.startsWith('@after/') && !fired.has(path.origin) && !flowArray(playback?.actionOrigins).includes(path.origin)))continue;
+        if(path.triggerType==='interact' && !selected(path.origin,path.from,path.expected))continue;
         if(!lines.every((l,j)=>{
           const r=history[i+j];
           return r && r.origin===h.origin && r.dialogueId===id && r.index===j && r.speaker===l.speaker && r.text===l.text &&
@@ -7360,10 +7394,13 @@
           const paths=(incoming.get(d.id)||[]).filter(p=>(!p.parent||roots.has(p.parent)) &&
             (!bound.eventIds?.length || bound.eventIds.some(e=>e.id===p.origin)) &&
             (!req?.triggerType || req.triggerType===p.triggerType) &&
-            (!req?.sourceId || p.from.includes(req.sourceId)));
+            (!req?.sourceId || p.from.includes(req.sourceId))).map(p=>({...p,expected:req?.sourceId}));
           if(!paths.length)issue('flow-dialogue-unreachable',d.id+' 没有连接到指定触发入口，手动预览不算实际触发');
           const result=played(d.id,history.length,paths);
           const verified=!!result && result>end;
+          if (playback && !verified && paths.length && paths.every(p=>p.triggerType==='interact' && !selected(p.origin,p.from,p.expected))) {
+            interactions.missingHits.push({itemId:id,dialogueId:d.id,expected:paths.map(p=>({ruleId:p.origin,sourceIds:p.expected?[p.expected]:p.from}))});
+          }
           if(!verified && item.required!==false)pending.push(id+'/'+d.id);
           if(result)end=result;
           evidence.push({itemId:id,dialogueId:d.id,origins:paths.map(p=>p.origin),played:verified});
@@ -7371,7 +7408,14 @@
       }else if(item.required!==false){
         const ids=(bound.eventIds||[]).map(e=>e.id);
         const checks=[
-          ...ids.map(x=>fired.has(x)),
+          ...ids.map(x=>{
+            const r=rules.find(r=>r.id===x);
+            if (r?.triggerType==='interact' && !selected(x,r.from,req?.sourceId)) {
+              if (playback) interactions.missingHits.push({itemId:id,expected:[{ruleId:x,sourceIds:req?.sourceId?[req.sourceId]:r.from}]});
+              return false;
+            }
+            return fired.has(x);
+          }),
           ...(bound.storyNodeIds||[]).map(n=>flowArray(playback?.completed).includes(n.id)),
           ...(bound.cutsceneIds||[]).map(c=>flowArray(playback?.completedCutscenes).includes(c.id)),
           ...(bound.actionIds||[]).map(a=>flowArray(playback?.actionIds).includes(a.id))
@@ -7381,11 +7425,12 @@
       if (issues.length===start) implementedCount++;
     }
     const structurallyValid = issues.every(i=>i.code==='flow-missing');
-    const staticOk = structurallyValid && !missingRequired.length;
+    const staticOk = structurallyValid && interactions.ok && !missingRequired.length;
+    if (interactions.missingHits.length) interactions.ok=false;
     const sourceVerified=sourceProvided && staticOk && requirements.some(r=>r?.required!==false) && (!requirements.some(r=>r?.kind==='dialogue') || hasText(source?.text)) && items.every(i=>i?.required===false || requirements.some(r=>r?.id===i?.id));
     const complete=sourceVerified && !!playback && !pending.length;
     const status=!staticOk?'invalid_or_missing':!sourceVerified?'source_unverified':!playback?'playback_required':pending.length?'playback_incomplete':'verified';
-    return {ok:complete, structurallyValid, staticOk, complete, sourceProvided,sourceVerified,sourceCoverage,status,total:items.length, implementedCount, missingRequired, issues,evidence,pending};
+    return {ok:complete, interactions, structurallyValid, staticOk, complete, sourceProvided,sourceVerified,sourceCoverage,status,total:items.length, implementedCount, missingRequired, issues,evidence,pending};
   }
 
   function validateDialogues(data) {
@@ -7438,6 +7483,123 @@
     }
     for (const id of byId.keys()) visit(id);
     return errors;
+  }
+
+  function interactionStandard() {
+    return {
+      rule: '先列出每步玩家看见的实体、F 目标、任务指引和完成条件。当面交谈直接绑定 enemies[] 的 NPC，本体机关绑定有模型的 objects。标记和 art 只提示。speakerId 只标说话人。远程传讯或读信按实际媒介处理。',
+      example: {
+        npc: { id:'guide', name:'向导', faction:'friendly', center:[3,0] },
+        dialogue: { id:'intro', trigger:{type:'interact',sourceId:'guide'}, lines:[{speaker:'向导',speakerId:'guide',text:'跟我来。'}] },
+        storyNodeFields: { guideTargetId:'guide', objectives:[{type:'complete_dialogue',dialogueId:'intro'}] }
+      },
+      alternative: '也可只用 events[].triggerType=interact、from=[NPC ID] 和 play_dialogue。两种入口选一种，复用角色分阶段测试。',
+      verify: '隐藏标记，从来路走到本体按 F，核对提示、真实命中与后续目标。用 getFlowPlayback() 的完整记录运行 validate_and_analyze，检查 flowAudit.interactions。'
+    };
+  }
+
+  // Use the same resolved rules as F, including links and inline dialogue triggers.
+  // The speaker is evidence of intent, never by itself proof of an interaction target.
+  function auditInteractionTargets(data, rules = collectTriggerRules(data)) {
+    const index = list => new Map(flowArray(list).filter(x=>x?.id).map(x=>[x.id,x]));
+    const actors = index(data.enemies), objects = index(data.objects), dialogues = index(data.dialogues);
+    const byTarget = new Map(), byDialogue = new Map(), sources = new Map();
+    const add = (map,id,value) => {
+      if (!id) return;
+      if (!map.has(id)) map.set(id,new Set());
+      map.get(id).add(value);
+    };
+    const targets = n => flowArray(n.objectives).filter(o=>['interact','activate_trigger'].includes(o?.type))
+      .flatMap(o=>[o.targetId,...flowArray(o.targetIds)]).filter(Boolean);
+    for (const n of flowArray(data.storyNodes).filter(Boolean)) {
+      for (const id of [n.guideTargetId,...targets(n)]) add(byTarget,id,n);
+      for (const o of flowArray(n.objectives)) if (o?.type==='complete_dialogue') add(byDialogue,o.dialogueId,n);
+    }
+    const interactive = rules.filter(r=>r.triggerType==='interact');
+    const starts = new Map();
+    const actions = r => r.actions.filter(a=>a.type==='play_dialogue').map(a=>a.dialogueId);
+    for (const r of interactive) for (const d of actions(r)) for (const id of r.from) add(sources,d,id);
+
+    const errors=[], warnings=[], npcSources=new Set(), objectSources=new Set(), seen=new Set();
+    const report = (list,code,id,r,n,d,msg,candidates=[]) => {
+      const key=JSON.stringify([code,id,r?.id,n?.id,d]);
+      if (seen.has(key)) return;
+      seen.add(key);
+      const prop=objects.get(id);
+      const center=prop?.points?.length && Array.isArray(prop.points) && prop.points.every(Array.isArray) ? polyCenter(prop.points) : null;
+      const actorPositions=candidates.flatMap(npcId=>{
+        const actor=actors.get(npcId);
+        if (!actor?.center || !center || (actor.floorId && prop.floorId && actor.floorId!==prop.floorId)) return [];
+        const distance=Math.hypot(actor.center[0]-center[0],actor.center[1]-center[1]);
+        return Number.isFinite(distance) ? [{npcId,initialDistanceM:Math.round(10*distance)/10}] : [];
+      }).sort((a,b)=>a.initialDistanceM-b.initialDistanceM);
+      list.push({code,id,ruleId:r?.id,nodeId:n?.id,dialogueId:d,candidates,actorPositions,
+        msg:[[n?.id,r?.id,d].filter(Boolean).join(' / '),msg].filter(Boolean).join(' · ')});
+    };
+    const conversation = /交谈|谈谈|对话|询问|追问|谈话|商议|告别|听取.*(?:证言|汇报)|搭话|问候|talk (?:to|with)|speak (?:to|with)|ask\b|converse|dialogue/i;
+    const remote = /传讯|通讯|传声|远程|回声|录音|幻听|留声|对讲|投影|阅读|读信|radio|intercom|recording|hologram/i;
+    const medium = /书信|祭坛|神龛|石碑|星盘|水晶|信件|终端|雕像|雕塑|雕刻|terminal|altar|shrine|letter|statue|crystal/i;
+    for (const r of interactive) for (const id of r.from) {
+      const prop=objects.get(id);
+      if (actors.has(id)) npcSources.add(id);
+      else if (prop) objectSources.add(id);
+      else continue;
+      const ds=actions(r);
+      if (actors.has(id) && ds.length && (r.from.length===1 || r.require==='any')) add(starts,id,r.id);
+      for (const d of ds.length ? ds : [null]) {
+        const nodes=byDialogue.get(d) || byTarget.get(id) || new Set();
+        const lines=flowArray(dialogues.get(d)?.lines).filter(Boolean);
+        for (const n of nodes.size ? nodes : [null]) {
+          const guide=n?.guideTargetId;
+          const label=[prop?.name,r.name,n?.guideText,...flowArray(n?.objectives).map(o=>o?.guideText)].filter(Boolean).join(' ');
+          const talk=conversation.test(label);
+          const mediated=remote.test(label) || medium.test(prop?.name || '');
+          const direct=byDialogue.get(d)?.has(n) && sources.get(d)?.size===1;
+          if (direct && !mediated && (talk || n.kind==='dialogue')) {
+            const required=targets(n);
+            const mismatch=guide && guide!==id ? guide : (required.length===1 && required[0]!==id ? required[0] : null);
+            if (mismatch && (actors.has(id) || actors.has(mismatch))) {
+              const oneStep=flowArray(n.objectives).filter(o=>o?.type==='complete_dialogue').length===1 &&
+                required.length<=1 && flowArray(n.objectives).length<=2;
+              report(oneStep && talk ? errors : warnings,'interaction-guide-mismatch',id,r,n,d,
+                '指引或交互目标 '+mismatch+' 与实际 F 目标 '+id+' 不一致。核对接话人、guideTargetId 和交互来源。',[id]);
+            }
+          }
+          if (!prop || mediated) continue;
+          const parts=flowArray(prop.visual?.components);
+          const namedMarker=/标记|尖标|交互点|对话点|占位|触发点|marker|placeholder|proxy|talk[_ -]?point|interaction[_ -]?point/i.test([id,prop.kind,prop.name].join(' '));
+          const coneCount=parts.filter(p=>p?.shape==='cone').length;
+          const pin=parts.length<=5 && coneCount>0 &&
+            parts.every(p=>['cone','torus','cylinder','sphere'].includes(p?.shape));
+          const npcIds=new Set(lines.map(l=>l.speakerId).filter(x=>actors.has(x)));
+          const names=new Set(lines.map(l=>l.speaker).filter(Boolean));
+          if (!npcIds.size) {
+            for (const a of actors.values()) if (a.name && (names.has(a.name) || label.includes(a.name))) npcIds.add(a.id);
+          }
+          const candidates=[...npcIds];
+          const person=talk || (n?.kind==='dialogue' && candidates.length) ||
+            lines.some(l=>l.speakerId && actors.has(l.speakerId)) ||
+            [...names].some(name=>prop.name?.includes?.(name) && !/^(我|玩家|旁白|player|narrator)$/i.test(name));
+          const bareTalkPoint=!parts.length && talk && candidates.length && prop.kind==='interaction';
+          const proxy=namedMarker || (pin && (talk || n?.kind==='dialogue' || coneCount===2)) || bareTalkPoint;
+          if (person && proxy) {
+            report(errors,'interaction-npc-proxy',id,r,n,d,
+              '当面交谈命中了标记「'+(prop.name||id)+'」('+id+')。'+
+              (candidates.length ? '核对接话人 '+candidates.join('、')+'。' : '先建立接话 NPC。')+
+              '将事件 from 或对白 trigger.sourceId、指引和交互目标绑定到角色本体。标记只作提示。',candidates);
+          } else if ((person && (!parts.length || talk)) || (namedMarker && n)) {
+            report(warnings,'interaction-target-review',id,r,n,d,
+              '请现场复核「'+(prop.name||id)+'」('+id+') 是否就是玩家要操作的实体，检查近身按 F 的结果。',candidates);
+          }
+        }
+      }
+    }
+    for (const [id,ids] of starts) if (ids.size>1) {
+      report(warnings,'interaction-npc-overlap',id,null,null,null,
+        '同一 NPC '+id+' 挂有多个对话入口 '+[...ids].join('、')+'。逐阶段实测，防止一次按键触发多段。',[id]);
+    }
+    return {ok:!errors.length, ruleCount:interactive.length, npcCount:npcSources.size,
+      objectCount:objectSources.size, errors, warnings};
   }
 
   function validateTriggerRules(data) {
@@ -7671,7 +7833,9 @@
     }
 
     errors.push(...validateDialogues(data));
-    for (const i of auditFlowManifest(data).issues) if (i.code!=='flow-missing') errors.push({...i,id:i.itemId});
+    const flow = auditFlowManifest(data);
+    errors.push(...flow.interactions.errors);
+    for (const i of flow.issues) if (i.code!=='flow-missing') errors.push({...i,id:i.itemId});
     for (const err of validateNpcBehaviors(data)) errors.push(err);
     for (const err of validateSpacePlanSemantics(data)) errors.push(err);
     return errors;
@@ -12055,6 +12219,8 @@
     }
     const scopeInfo = classifyTaskScope(req, stage, sc);
     const taskScope = scopeInfo.taskScope;
+    const needsInteraction = npcIntent || taskScope === 'full_level_design' || !!req.flowSource || !!req.sbsTable ||
+      /对白|台词|交谈|谈谈|对话|询问|交互|任务|流程|剧情|传讯|交付|接取|交任务|指引|标记|机关|SBS|dialog(?:ue)?|quest|interact|talk to|speak (?:with|to)|turn[- ]in/i.test(combinedText);
     const archSections = routeArchitectureSections(req, stage, sc, scopeInfo);
 
     const intent = normalizeDesignIntent({
@@ -12193,8 +12359,10 @@
       coreMechanics: intent.coreMechanics,
       supportingMechanics: intent.supportingMechanics,
       npcIntent,
+      ...(needsInteraction ? {interactionStandard:interactionStandard()} : {}),
       spaceSemantics: spaceSem,
       recommendedSpecSections: [
+        ...(needsInteraction ? [{id:'level-design/MANUAL.md',path:'level-design/MANUAL.md',section:'本体交互与试玩验收',maxChars:1000,reason:'先选可见实体，再绑定交互、指引和验收证据'}] : []),
         ...(/对白|台词|原话|对话|流程|剧情|主线|指引|引导|任务点|导航|虚线|dialogue|quest|guidance/i.test(combinedText) ? [{id:'level-design/craft/interactive-cinematics.md',path:'level-design/craft/interactive-cinematics.md',section:'对白与主线指引',maxChars:2600,reason:'逐项保真、对白播放与动态任务导航'}] : []),
         ...(npcIntent ? [{ id: 'level-design/references/npc-behavior-orchestration.md', path: 'level-design/references/npc-behavior-orchestration.md', section: '快速字段速查', maxChars: 3100, reason: 'NPC 引导/跟随/等待/护送/分段行为字段契约、状态机、事件与失败恢复规范' }] : []),
         ...(spaceSem.hasOutdoorFlow || spaceSem.segments.some(x => x.semantics === 'outdoor_terrain') ? [{ id: 'level-design/craft/natural-terrain.md', path: 'level-design/craft/natural-terrain.md', section: '3. Unified', maxChars: 2400, reason: '自由地块 terrain.surfaces 数据模型与字段契约' }] : []),
@@ -12377,7 +12545,7 @@
     validateEntityCapabilities, validateTriggerRules, validateEvents,
     NPC_FACTIONS, NPC_BEHAVIOR_MODES, NPC_AI_STATES, NPC_AI_STATE_LABELS, NPC_TRIGGER_IDS, NPC_BEHAVIOR_ACTIONS, STORY_OBJECTIVE_TYPES,
     normalizeNpcBehaviorMode, resolveNpcFaction, isHostileNpc, resolveBehaviorStay, resolveNpcRoutePoints, resolveNpcBehavior, checkNpcArrivalLog,
-    auditFlowManifest, validateDialogues, validateNpcBehaviors, validateSpacePlanSemantics, collectSpaceSemanticWarnings, parseSpaceSemanticsForBrief, resolveSpacePlanSegments, normalizeSpaceSemanticsKind,
+    auditFlowManifest, auditInteractionTargets, interactionStandard, validateDialogues, validateNpcBehaviors, validateSpacePlanSemantics, collectSpaceSemanticWarnings, parseSpaceSemanticsForBrief, resolveSpacePlanSegments, normalizeSpaceSemanticsKind,
     ACTION_SPECS, TRIGGER_RULE_SPECS, NPC_BEHAVIOR_PARAM_FIELDS, getRuntimeCapabilityCatalog, preflightMapData, suggestActionType, suggestTriggerType, inspectSingleAction,
     normalizePlayerMetrics, normalizeMovableObject, getObjectCapabilities,
     computePlayerHorizontalSpeed, stepJumpTick, simulateJumpArc, measureJumpMetrics,
@@ -17781,7 +17949,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
     return out;
   }
 
-  const FLOW_AUTHORING_RULE = '绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。完整流程或原话须先逐项提取到 meta.flowManifest.items[]，每项 {id,kind:interaction|dialogue|cutscene|state_change|beat,summary,status:"implemented",bindings:{eventIds,dialogueIds,cutsceneIds,storyNodeIds,actionIds}}，只填写相关真实 ID 数组。对白逐句保留 verbatimLines:[{speaker,text}]，禁止缩写漏句。用 dialogues:[{id,lines:[{speaker,speakerId?,text,durationSec?}],advanceMode:"duration"或"interact",walkAndTalk,onCompleteActions,nextDialogueId?}] 和 play_dialogue(dialogueId)，dialogue_complete.from=[对白ID]，目标 complete_dialogue(dialogueId)。无法实现标 status:"missing" + missingReason，列出 flowAudit.missingRequired。主线任务/剧情/交互主动编排 storyNodes(branch:"main",step,prereqs,position,objectives)，HTML 默认隐藏路线并开启 meta.questGuide 动态寻路虚线，每步 guideTargetId 指向实际交互物/NPC/门，retryTargetId 指向失败救援点。用 upsertDialogues/upsertStoryNodes 局部修补。';
+  const FLOW_AUTHORING_RULE = root.WorkbenchGeometry.interactionStandard().rule + ' 当面交谈使用 dialogues[].trigger={type:"interact",sourceId:NPC_ID} 或事件 from:[NPC_ID]，guideTargetId 指向同一 NPC。绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。完整流程或原话须先逐项提取到 meta.flowManifest.items[]，每项 {id,kind:interaction|dialogue|cutscene|state_change|beat,summary,status:"implemented",bindings:{eventIds,dialogueIds,cutsceneIds,storyNodeIds,actionIds}}，只填写相关真实 ID 数组。对白逐句保留 verbatimLines:[{speaker,text}]，禁止缩写漏句。用 dialogues:[{id,lines:[{speaker,speakerId?,text,durationSec?}],advanceMode:"duration"或"interact",walkAndTalk,onCompleteActions,nextDialogueId?}] 和 play_dialogue(dialogueId)，dialogue_complete.from=[对白ID]，目标 complete_dialogue(dialogueId)。无法实现标 status:"missing" + missingReason，列出 flowAudit.missingRequired。主线任务/剧情/交互主动编排 storyNodes(branch:"main",step,prereqs,position,objectives)，HTML 默认隐藏路线并开启 meta.questGuide 动态寻路虚线，每步 guideTargetId 指向实际交互物/NPC/门，retryTargetId 指向失败救援点。用 upsertDialogues/upsertStoryNodes 局部修补。';
   function buildGenerationPrompt(brief, designIntent = null) {
     const { G } = getDeps();
     const intent = G?.normalizeDesignIntent ? G.normalizeDesignIntent(designIntent || {}, brief) : null;

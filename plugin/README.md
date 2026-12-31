@@ -1,4 +1,6 @@
-# Level Workbench v2.5.0
+# Level Workbench v2.5.1
+
+Plan who the player approaches before scripting a conversation. Preflight flags marker stand-ins and conflicting quest targets. Playtests record the entity selected with F. Existing maps stay editable. Replay interactive steps to supply fresh evidence.
 
 Start a new design with a short brief. The [design manual](manual/level-design/MANUAL.md) routes the agent to genre and craft guidance. The editor and offline HTML offer independent quest guidance and movement trail controls. Use `states[].interactable` to disable an interaction while keeping its model visible.
 

@@ -6,6 +6,22 @@
     const source = opts.source || data.meta?.flowSource;
     const requirements = flowArray(source?.items);
     const playback = opts.playback;
+    const rules = collectTriggerRules(data);
+    const interactions = auditInteractionTargets(data,rules);
+    // A fired rule or the right subtitle cannot identify the entity selected by F.
+    const hits = flowArray(playback?.interactionHistory);
+    const actorIds = new Set(flowArray(data.enemies).map(x=>x?.id));
+    const objectIds = new Set(flowArray(data.objects).map(x=>x?.id));
+    const actual = new Map();
+    for (const hit of hits) {
+      if (!hit?.ruleId || !hit.sourceId) continue;
+      if (hit.kind==='interact_npc' ? !actorIds.has(hit.sourceId) : hit.kind!=='interact' || !objectIds.has(hit.sourceId)) continue;
+      if (!actual.has(hit.ruleId)) actual.set(hit.ruleId,new Set());
+      actual.get(hit.ruleId).add(hit.sourceId);
+    }
+    const selected = (ruleId,from,expected) => from.some(id=>(!expected || expected===id) && actual.get(ruleId)?.has(id));
+    interactions.recorded = hits.length;
+    interactions.missingHits = [];
     const evidence = [], pending = [];
     const sourceProvided = requirements.length>0;
     const error = (itemId,code,msg)=>issues.push({itemId,code,msg});
@@ -63,7 +79,7 @@
         error(req.id,'flow-source-changed','不允许修改原始类别或降级为可选');
       }
     }
-    if(manifest===undefined) return {ok:false,structurallyValid:!issues.length,complete:false,status:'no_manifest',
+    if(manifest===undefined) return {ok:false,structurallyValid:!issues.length,complete:false,status:'no_manifest',interactions,
       sourceProvided,sourceCoverage,total:0,implementedCount,missingRequired,issues,evidence,pending:['缺少流程清单，未验证']};
     const events = [...flowArray(data.events),...flowArray(data.links)].filter(Boolean);
     const dialogues = dialogueList(data);
@@ -81,7 +97,7 @@
       for(const a of flowArray(acts)) if(a?.type==='play_dialogue')edge(a.dialogueId,...context);
     };
     const srcIds=new Set(['objects','rooms','enemies','storyNodes','doors','cutscenes','dialogues','vfx','art'].flatMap(k=>flowArray(data[k]).map(x=>x?.id)).concat(flowArray(data.terrain?.surfaces).map(x=>x?.id)));
-    for(const r of collectTriggerRules(data)){
+    for(const r of rules){
       if(!TRIGGER_TYPE_MAP.has(r.triggerType)||!r.from.every(id=>srcIds.has(id)))continue;
       if(r.triggerType==='dialogue_complete') {
         for(const id of r.from)fromActions(r.actions,r.id,id,r.triggerType,r.from);
@@ -109,6 +125,7 @@
         if(!seen.size && claimed.has(i))continue;
         const h=history[i], path=via.find(p=>p.origin===h?.origin);
         if(!path || !h || h.origin==='@preview' || (!path.origin.startsWith('@after/') && !fired.has(path.origin) && !flowArray(playback?.actionOrigins).includes(path.origin)))continue;
+        if(path.triggerType==='interact' && !selected(path.origin,path.from,path.expected))continue;
         if(!lines.every((l,j)=>{
           const r=history[i+j];
           return r && r.origin===h.origin && r.dialogueId===id && r.index===j && r.speaker===l.speaker && r.text===l.text &&
@@ -188,10 +205,13 @@
           const paths=(incoming.get(d.id)||[]).filter(p=>(!p.parent||roots.has(p.parent)) &&
             (!bound.eventIds?.length || bound.eventIds.some(e=>e.id===p.origin)) &&
             (!req?.triggerType || req.triggerType===p.triggerType) &&
-            (!req?.sourceId || p.from.includes(req.sourceId)));
+            (!req?.sourceId || p.from.includes(req.sourceId))).map(p=>({...p,expected:req?.sourceId}));
           if(!paths.length)issue('flow-dialogue-unreachable',d.id+' 没有连接到指定触发入口，手动预览不算实际触发');
           const result=played(d.id,history.length,paths);
           const verified=!!result && result>end;
+          if (playback && !verified && paths.length && paths.every(p=>p.triggerType==='interact' && !selected(p.origin,p.from,p.expected))) {
+            interactions.missingHits.push({itemId:id,dialogueId:d.id,expected:paths.map(p=>({ruleId:p.origin,sourceIds:p.expected?[p.expected]:p.from}))});
+          }
           if(!verified && item.required!==false)pending.push(id+'/'+d.id);
           if(result)end=result;
           evidence.push({itemId:id,dialogueId:d.id,origins:paths.map(p=>p.origin),played:verified});
@@ -199,7 +219,14 @@
       }else if(item.required!==false){
         const ids=(bound.eventIds||[]).map(e=>e.id);
         const checks=[
-          ...ids.map(x=>fired.has(x)),
+          ...ids.map(x=>{
+            const r=rules.find(r=>r.id===x);
+            if (r?.triggerType==='interact' && !selected(x,r.from,req?.sourceId)) {
+              if (playback) interactions.missingHits.push({itemId:id,expected:[{ruleId:x,sourceIds:req?.sourceId?[req.sourceId]:r.from}]});
+              return false;
+            }
+            return fired.has(x);
+          }),
           ...(bound.storyNodeIds||[]).map(n=>flowArray(playback?.completed).includes(n.id)),
           ...(bound.cutsceneIds||[]).map(c=>flowArray(playback?.completedCutscenes).includes(c.id)),
           ...(bound.actionIds||[]).map(a=>flowArray(playback?.actionIds).includes(a.id))
@@ -209,9 +236,10 @@
       if (issues.length===start) implementedCount++;
     }
     const structurallyValid = issues.every(i=>i.code==='flow-missing');
-    const staticOk = structurallyValid && !missingRequired.length;
+    const staticOk = structurallyValid && interactions.ok && !missingRequired.length;
+    if (interactions.missingHits.length) interactions.ok=false;
     const sourceVerified=sourceProvided && staticOk && requirements.some(r=>r?.required!==false) && (!requirements.some(r=>r?.kind==='dialogue') || hasText(source?.text)) && items.every(i=>i?.required===false || requirements.some(r=>r?.id===i?.id));
     const complete=sourceVerified && !!playback && !pending.length;
     const status=!staticOk?'invalid_or_missing':!sourceVerified?'source_unverified':!playback?'playback_required':pending.length?'playback_incomplete':'verified';
-    return {ok:complete, structurallyValid, staticOk, complete, sourceProvided,sourceVerified,sourceCoverage,status,total:items.length, implementedCount, missingRequired, issues,evidence,pending};
+    return {ok:complete, interactions, structurallyValid, staticOk, complete, sourceProvided,sourceVerified,sourceCoverage,status,total:items.length, implementedCount, missingRequired, issues,evidence,pending};
   }

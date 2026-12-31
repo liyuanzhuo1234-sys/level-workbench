@@ -31,7 +31,8 @@ for (const [file, name, after] of [
 ]) {
   const marker = '  function '+name+'(';
   const start = nextCore.indexOf(marker), end = nextCore.indexOf('  function '+after+'(',start);
-  const source = fs.readFileSync(path.join(pluginDir,'lib',file+'.js'),'utf8').trimEnd();
+  const parts = file === 'dialogue-validation' ? [file,'interaction-audit'] : [file];
+  const source = parts.map(part => fs.readFileSync(path.join(pluginDir,'lib',part+'.js'),'utf8').trimEnd()).join('\n\n');
   if (start<0 || end<=start || !source.startsWith(marker) || nextCore.lastIndexOf(marker)!==start) throw Error('Invalid section '+file);
   new Function(source);
   nextCore = nextCore.slice(0,start) + source.split(/\r?\n/).join(eol) + eol + eol + nextCore.slice(end);

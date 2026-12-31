@@ -394,7 +394,71 @@ function navBenchmark(brain){
   }
 }
 
+async function checkInteractionTargets(G,handleTool) {
+  const m=dialogueMap(), guide='npc_guide', sign='o_bridge_winch';
+  const d=m.dialogues[0], talk=m.storyNodes[0], prop=m.objects.find(o=>o.id===sign);
+  m.links=m.links.filter(l=>!l.from?.includes(sign));
+  m.events=m.events.filter(e=>!e.from?.includes(sign));
+  // No manifest, raw briefing or reserved marker ID. Even a generic geometric marker must fail.
+  delete m.meta.flowManifest;
+  delete m.meta.flowSource;
+  talk.objectives=[{type:'complete_dialogue',dialogueId:d.id}];
+  talk.guideTargetId=guide;
+  assert.equal(G.auditInteractionTargets(m).errors.length,0);
+  talk.guideTargetId=sign;
+  assert(G.validateTriggerRules(m).some(e=>e.code==='interaction-guide-mismatch' && e.nodeId===talk.id));
+  d.trigger.sourceId=sign;
+  talk.guideTargetId=guide;
+  assert(G.validateTriggerRules(m).some(e=>e.code==='interaction-guide-mismatch' && e.id===sign));
+  talk.guideTargetId=sign;
+  prop.name='与向导交谈';
+  prop.visual.components=[{shape:'cone',height:1,radius:.3},{shape:'cone',height:.5,radius:.3}];
+  const issue=G.preflightMapData(m).flowAudit.interactions.errors.find(e=>e.code==='interaction-npc-proxy');
+  assert(issue && issue.candidates.includes(guide) && issue.id===sign && issue.dialogueId===d.id);
+  for (const selectedId of [guide,sign,talk.id,d.id]) {
+    const ctx=G.buildAiEditContext(m,{selectedId});
+    assert(ctx.issues.some(e=>e.code==='interaction-npc-proxy' && e.actorPositions[0].npcId===guide));
+    assert(ctx.contextData.enemies.some(e=>e.id===guide) && ctx.contextData.objects.some(o=>o.id===sign));
+    assert(ctx.contextData.storyNodes.some(n=>n.id===talk.id) && ctx.contextData.dialogues.some(line=>line.id===d.id));
+  }
+  const key='proxy-negative';
+  const pf=await handleTool('create_or_update_map',{mapJson:m,key,preflightOnly:true,openCanvas:false});
+  assert(!pf.ok && !pf.preflight.ok && pf.preflight.repairInstruction.includes('guide'));
+  const save=await handleTool('create_or_update_map',{mapJson:m,key,openCanvas:false});
+  assert(!save.ok && save.errors.some(e=>e.code==='interaction-npc-proxy'));
+  assert(!(await handleTool('get_map',{key})).ok);
+
+  delete d.trigger;
+  const link={id:'talk_link',triggerType:'interact',from:[sign],actions:[{type:'play_dialogue',dialogueId:d.id}]};
+  for (const k of ['events','links']) {
+    m[k].push(link);
+    assert(G.auditInteractionTargets(m).errors.some(e=>e.ruleId===link.id && e.code==='interaction-npc-proxy'));
+    m[k].pop();
+  }
+  // A real device or a zone with speech is legitimate. The speaker alone is insufficient.
+  m.events.push(link);
+  prop.name='通讯水晶';
+  talk.guideText='通过通讯水晶询问向导';
+  assert(G.auditInteractionTargets(m).ok);
+  prop.name='火炬';
+  prop.visual.components=[{shape:'cylinder',height:1,radius:.3}];
+  talk.guideText='点燃火炬';
+  assert(G.auditInteractionTargets(m).ok);
+  link.triggerType='enter_zone';
+  prop.name='向导对话点';
+  assert(G.auditInteractionTargets(m).ok);
+  link.triggerType='interact';
+  link.from=[guide];
+  talk.guideTargetId=guide;
+  talk.guideText='询问向导';
+  assert(G.auditInteractionTargets(m).ok);
+  m.events.push({...link,id:'duplicate_entry'});
+  assert(G.auditInteractionTargets(m).warnings.some(e=>e.code==='interaction-npc-overlap'));
+  console.log('  [ok] NPC vs proxy, mismatched quest guide, inline/event/link, remote dialogue, overlapping rules');
+}
+
 async function checkFlow(brain,handleTool){
+  await checkInteractionTargets(brain.WorkbenchGeometry,handleTool);
   const G=brain.WorkbenchGeometry, m=dialogueMap();
   const pf=G.preflightMapData(m);
   assert(pf.ok,JSON.stringify(pf.errors));
@@ -403,9 +467,15 @@ async function checkFlow(brain,handleTool){
   sample.dialogues[0].lines=[line];
   sample.meta.flowManifest.items[0].verbatimLines=[line];
   sample.meta.flowSource.items[0].verbatimLines=[line];
-  const playback={firedRules:['@dialogue/intro'],dialogueHistory:[{...line,advanceMode:'duration',index:0,dialogueId:'intro',origin:'@dialogue/intro',startT:0,endT:1}]};
+  const playback={interactionHistory:[{ruleId:'@dialogue/intro',sourceId:'npc_guide',kind:'interact_npc'}],firedRules:['@dialogue/intro'],dialogueHistory:[{...line,advanceMode:'duration',index:0,dialogueId:'intro',origin:'@dialogue/intro',startT:0,endT:1}]};
   sample.meta.flowSource.text='向导：“'+line.text+'”';
   assert(G.auditFlowManifest(sample,{playback}).complete);
+  for (const interactionHistory of [undefined, [], [{...playback.interactionHistory[0],sourceId:'o_bridge_winch',kind:'interact'}],
+      [{...playback.interactionHistory[0],kind:'interact'}], [{...playback.interactionHistory[0],ruleId:'different'}]]) {
+    const audit=G.auditFlowManifest(sample,{playback:{...playback,interactionHistory}});
+    assert(audit.staticOk && !audit.complete && !audit.interactions.ok);
+    assert.equal(audit.interactions.missingHits[0].expected[0].sourceIds[0],'npc_guide');
+  }
   const wrong=clone(playback);wrong.dialogueHistory[0].style='casual';
   assert(!G.auditFlowManifest(sample,{playback:wrong}).complete);
   const wrongMap=clone(sample);wrongMap.dialogues[0].lines[0].style='fullscreen';
@@ -495,11 +565,12 @@ async function runDialogue(v){
   const p=v.playtestState;
   const flash=v.getVfxState('flash'),audit=v.getFlowAudit();
   step(55);
-  return {audit,flash,expired:v.getVfxState('flash'),hud,delta,first,second,early,done:v.getStorySnapshot().completed.includes('talk'),
+  return {audit,hits:v.getFlowPlayback().interactionHistory,flash,expired:v.getVfxState('flash'),hud,delta,first,second,early,done:v.getStorySnapshot().completed.includes('talk'),
     history:p.dialogueHistory,bridge:p.overrides.bridge_deck,gate:p.overrides.gate_ruins,fired:p.firedRules.includes('finished')};
 }
 
 function checkDialogue(out,standalone){
+  assert(out.hits.some(h=>h.kind==='interact_npc' && h.sourceId==='npc_guide' && h.ruleId==='@dialogue/intro'));
   if(standalone)assert(!out.audit.complete && out.audit.status==='no_manifest',JSON.stringify(out.audit));
   else assert(out.audit.complete && out.audit.status==='verified',JSON.stringify(out.audit));
   assert(out.flash.active && !out.expired.visible && !out.expired.active,JSON.stringify(out));

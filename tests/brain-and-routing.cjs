@@ -83,6 +83,17 @@ const readPlugin = name => fs.readFileSync(path.join(rootDir, 'plugin', name), '
   const sbsTable='Character Speaking\t\tDialog-cn\n守卫\t飘窗对白\t看，两盏灯。\n旅人\t闲话对白\t"灯下\n有人。"\n/\t/\t/\n旅人\t全屏对白\t这扇门，交给我。';
   const plan=await handleTool('plan_design_intent',{brief:'按 SBS 设计副本',sbsTable});
   assert(plan.ok,plan.message);
+  const standard=plan.result.interactionStandard;
+  assert.equal(standard.example.dialogue.trigger.sourceId,standard.example.storyNodeFields.guideTargetId);
+  assert.equal(standard.example.npc.id,standard.example.dialogue.trigger.sourceId);
+  assert.equal(plan.result.skillRoute.localManualReads.sections[0].section,'本体交互与试玩验收');
+  for (const brief of ['询问天使', 'SBS', 'talk to a villager', '接任务', '调整对话标记']) {
+    const {result:route}=await handleTool('query_knowledge_skills',{mode:'route',stage:'patch',brief});
+    assert.equal(route.localManualReads.sections[0].section,'本体交互与试玩验收',brief);
+    assert(route.interactionStandard.example.dialogue.trigger.type==='interact');
+  }
+  const lean=(await handleTool('query_knowledge_skills',{mode:'route',brief:'修复交互点',stage:'patch',readLocalSections:false})).result;
+  assert(lean.interactionStandard.rule && !lean.localManualReads.sections.length);
   const np=plan.result.narrativePlan;
   assert.equal(np.mode,'document');
   assert.equal(np.sbs.dialogues.length,2);
@@ -95,6 +106,7 @@ const readPlugin = name => fs.readFileSync(path.join(rootDir, 'plugin', name), '
   for (const brief of ['暗黑式','暗黑破坏神','暗黑IV','大菠萝','Diablo-like','D2R','刷宝地牢','loot ARPG']) {
     const {result:r} = await handleTool('plan_design_intent',{brief,session_context});
     assert.equal(r.designIntent.genre,'isometric-arpg',brief);
+    assert.equal(r.skillRoute.localManualReads.sections[0].section,'本体交互与试玩验收');
     assert.equal(r.narrativePlan.mode,'autonomous');
     assert(r.adventurePlan?.guide && r.adventurePlan.combat && r.adventurePlan.branch,brief+' '+r.skillRoute.taskScope);
     const read = r.skillRoute.localManualReads.sections.filter(s=>s.returnedChars>0).map(s=>s.id);

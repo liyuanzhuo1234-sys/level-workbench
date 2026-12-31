@@ -10,7 +10,7 @@
   },
   "tools": {
     "plan_design_intent": {
-      "description": "SBS? Use sbsTable. Plan spaces via semanticClassification.spaceSegments. Supply flowSource before authoring. Avoid ambient rings for routine events. Start every new design here with the original brief. Read level-design/MANUAL.md, follow skillRoute.localManualReads and query_knowledge_skills for relevant chapters. For Diablo-like or loot ARPG cues, adventurePlan fills gaps with original encounters, choices, rewards and dynamic quest guidance. Respect explicit limits. Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Returns design intent, NPC behaviors, spaceSemantics, runtime capabilityCatalog and artVfxPlan. Keep permanent props present. Use states[].interactable:false.",
+      "description": "Plan F targets via interactionStandard. SBS uses sbsTable. Plan spaces via semanticClassification.spaceSegments. Supply flowSource before authoring. Avoid ambient rings for routine events. Start every new design here with the original brief. Read level-design/MANUAL.md, follow skillRoute.localManualReads and query_knowledge_skills for relevant chapters. For Diablo-like or loot ARPG cues, adventurePlan fills gaps with original encounters, choices, rewards and dynamic quest guidance. Respect explicit limits. Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Returns design intent, NPC behaviors, spaceSemantics, runtime capabilityCatalog and artVfxPlan. Keep permanent props present. Use states[].interactable:false.",
       "parameters": {
         "/properties/brief": {
           "title": "Design Brief",
@@ -224,7 +224,7 @@
       }
     },
     "create_or_update_map": {
-      "description": "Check adventureReview.gaps and cite appliedSkills. Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Save AI_MAP_SPEC v1 maps with NPC faction/behavior, npc_* triggers, set/start/pause/resume_npc_behavior and meta.spacePlan (outdoor terrain.surfaces, covered indoor Rooms with roofs, doors and reachable seams). Escort completion follows actual NPC arrival, never player position alone. Preflights before save; failures return preflight.fieldErrors (suggestion, correctExample) and surgicalPatch — fix ONLY failing fields locally, never regenerate the whole map. preflightOnly:true runs preflight without saving. Keep permanent props present. Disable interaction with states[].interactable:false and hide only VFX.",
+      "description": "Check NPC targets, adventureReview.gaps and appliedSkills. Bind each flow step in meta.flowManifest.items with verbatimLines. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Save AI_MAP_SPEC v1 maps with NPC faction/behavior, npc_* triggers, set/start/pause/resume_npc_behavior and meta.spacePlan (outdoor terrain.surfaces, covered indoor Rooms with roofs, doors and reachable seams). Escort completion follows actual NPC arrival, never player position alone. Preflights before save; failures return preflight.fieldErrors (suggestion, correctExample) and surgicalPatch — fix ONLY failing fields locally, never regenerate the whole map. preflightOnly:true runs preflight without saving. Keep permanent props present. Disable interaction with states[].interactable:false and hide only VFX.",
       "parameters": {
         "/properties/key": {
           "title": "Map Key",
@@ -330,7 +330,7 @@
       }
     },
     "validate_and_analyze": {
-      "description": "Check flowAudit.status. Static success is not playback. Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Runs schema, event/action/reference/state checks, NPC behavior/route reachability/gate-opener checks, bidirectional indoor/outdoor space semantics & seam reachability hard checks, dynamic reachability, and visualCompleteness (art/VFX requirementTable & budget). preflight includes correctExample and surgicalPatch for surgical field-only fixes. Pacing/heat exclude friendly NPCs; npcCompanionSummary marks estimated durations.",
+      "description": "Check flowAudit.status and flowAudit.interactions for proxies, target mismatches and actual F selections. Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Runs schema, event/action/reference/state checks, NPC behavior/route reachability/gate-opener checks, bidirectional indoor/outdoor space semantics & seam reachability hard checks, dynamic reachability, and visualCompleteness (art/VFX requirementTable & budget). preflight includes correctExample and surgicalPatch for surgical field-only fixes. Pacing/heat exclude friendly NPCs; npcCompanionSummary marks estimated durations.",
       "parameters": {
         "/properties/key": {
           "title": "Map Key",
@@ -366,7 +366,7 @@
         },
         "/properties/flowPlayback": {
           "title": "Playtest evidence",
-          "description": "Pass actual view3d.getFlowPlayback() output. Static checks alone cannot verify completion."
+          "description": "Pass full view3d.getFlowPlayback() including interactionHistory. Replay interactive steps recorded by older versions."
         }
       }
     },

@@ -775,6 +775,9 @@
     const includeUpstreamDigests = args.includeUpstreamDigests !== false;
     const archRefs = route.recommendedSections || [];
     const specRefs = Array.isArray(route.recommendedSpecSections) ? route.recommendedSpecSections : [];
+    // Preserve the interaction contract ahead of genre and SBS additions, even on short reads.
+    const priority = ref => ref.section === '本体交互与试玩验收' ? 0 : 1;
+    specRefs.sort((a,b)=>priority(a)-priority(b));
     const manualRefs = includePlaybooks ? (route.recommendedManuals || []) : [];
     const upstreamRefs = includeUpstreamDigests ? (route.recommendedUpstreamSkills || []).slice(0, 4) : [];
     const totalBudget = knowledgeBudget(args);
@@ -876,7 +879,7 @@
       let specSpent = 0;
       for (let si = 0; si < probed.length; si++) {
         const { ref, want } = probed[si];
-        const laterMin = (probed.length - si - 1) * 500;
+        const laterMin = priority(ref) === 0 ? 0 : (probed.length - si - 1) * 500;
         const specRem = Math.max(0, specTotalCap - specSpent - laterMin);
         const alloc = Math.min(want, specRem, totalBudget - report.returnedChars - 600);
         if (alloc < 300) break;
@@ -1762,6 +1765,7 @@
       `Walk the primary route in 3D Walkthrough (1.65m eye height) — does the space clearly evoke your target emotion (${(intent.targetEmotions || []).join('/') || intent.genreLabel}) without text explanations?`,
       'At every major decision junction, test whether sightlines, landmarks, or lighting/color affordances guide you naturally without feeling railroaded.',
     ];
+    if (allTriggerRules.some(r=>r.triggerType==='interact')) playtestPrompts.push(G.interactionStandard().verify);
     if (allTriggerRules.length > 0) {
       playtestPrompts.push('Press F near switches/enemies, step on trigger zones, and test stealth cones in 3D Walkthrough — is every trigger-to-outcome cause and effect legible?');
     } else if ((data.floors || []).length > 1) {
@@ -2134,10 +2138,10 @@
 
   function buildCoDesignPrompt({ brief, style = 'discuss', mapKey = null, mapData = null, selectedId = null, notes = [], isFollowUp = false }) {
     const userText = String(brief || '').trim();
-    const ctxLines = [];
+    const ctxLines = [G.interactionStandard().rule];
     const routeHint = G.routeSkillsForIntent ? G.routeSkillsForIntent(userText || mapData?.meta?.designIntent || '', { stage: style === 'draft' ? 'build' : 'plan' }) : null;
     if (!isFollowUp) {
-      ctxLines.push('[Level Workbench Professional Co-Design Protocol v2.4]',DESIGN_PROTOCOL);
+      ctxLines.push('[Level Workbench Professional Co-Design Protocol v2.5.1]',DESIGN_PROTOCOL);
       ctxLines.push('Plugin ID: level-workbench. plan_design_intent automatically delivers scope-appropriate baseline knowledge in localManualReads (playbooks, prioritized architecture sections, and upstreamPreviews marked isPreviewOnly:true). Use query_knowledge_skills({ mode: "search", query }) to search across all local manuals & 79 upstream skills, and import_map({ workdirPath }) to load existing JSON files without re-typing JSON.');
       ctxLines.push('KNOWLEDGE SUFFICIENCY ASSESSMENT: Auto-delivered knowledge is ONLY a starting baseline — NEVER assume it is sufficient. Before proposing or building a design, judge whether key gameplay, spatial, architectural, or engine questions remain uncovered (especially on complex, hybrid, multi-mechanic, or special-building tasks). When gaps exist, proactively run query_knowledge_skills({ mode: "search", query }) and read matched sections verbatim rather than substituting generic pretraining intuition. If the corpus has no coverage for a topic, state the knowledge gap honestly. Skip extra speculative searches for narrow property/component edits.');
       if (routeHint) {
@@ -2263,7 +2267,7 @@
     if(!items.length)throw Error('SBS 未找到对白行');
     return {dialogues,flowSource:{text:text.join('\n'),items},skippedRows,
       flowManifest:{items:items.map(({id,verbatimLines})=>({id,kind:'dialogue',summary:'SBS '+id,status:'implemented',verbatimLines,bindings:{dialogueIds:[id]}}))},
-      next:'按原表事件边界核对分组。每组必须增加真实 trigger 或 play_dialogue 事件，补 speakerId、引导文字、任务条件及所有非对白要求。当前结果仅是草稿，未绑定或未播放不能算完成。'};
+      next:'按原表事件边界核对分组。先按 interactionStandard 区分当面、媒介和自动对白。当面交谈要让 NPC 本人接收 F。每组必须增加真实 trigger 或 play_dialogue 事件，补 speakerId、引导文字、任务条件及所有非对白要求。当前结果仅是草稿，未绑定或未播放不能算完成。'};
   }
 
   const NARRATIVE_GUIDE='先判断输入。SBS、流程表或逐句文档按原件还原，提取说话人、样式、原文、触发、指引、演出与状态。读取表格后给 plan_design_intent 的 sbsTable 传 TSV 三列，空行分组。保留原句和顺序。只有一句话就主动查类型、空间、叙事和玩法手册，设计因果、目标、可交互实体、失败补救、重点 POI 与阶段回报。任务用 storyNodes[].guideText、objectives[].guideText 和 retryText，虚线和文本同步。文档指定任务文字时，flowSource.items 同步登记 guideText 或 retryText，绑定 storyNodeIds。dialogues[].lines[].style 为 fullscreen 全屏或 casual 闲话点按推进，floating 飘窗定时消失。原表样式写入两份 verbatimLines，核对真实触发和播放。';
@@ -2472,8 +2476,9 @@
         return {
           ok: true,
           result: {
+            interactionStandard: G.interactionStandard(),
             narrativePlan,
-            verificationProtocol:'先从原件摘录 flowSource，再写 flowManifest。对白要绑定真实触发，试玩后把 getFlowPlayback() 返回的记录交给 validate_and_analyze 的 flowPlayback。缺清单、缺原件或缺播放证据均不能宣称完整。空间由 Agent 理解否定、场景功能与边界，提交 semanticClassification.spaceSegments，逐段绑定相同 id。普通交互无需光圈，瞬时反馈 loop:false，并写 durationSec。',
+            verificationProtocol:'先按 interactionStandard 确认本体交互。先从原件摘录 flowSource，再写 flowManifest。对白要绑定真实触发，试玩后把 getFlowPlayback() 返回的记录交给 validate_and_analyze 的 flowPlayback。缺清单、缺原件或缺播放证据均不能宣称完整。空间由 Agent 理解否定、场景功能与边界，提交 semanticClassification.spaceSegments，逐段绑定相同 id。普通交互无需光圈，瞬时反馈 loop:false，并写 durationSec。',
             designProtocol: skillRoute.designProtocol, adventurePlan: skillRoute.adventurePlan,
             designIntent: intent,
             spaceSemantics: spaceSem,
@@ -2847,6 +2852,7 @@
         skills: [
           ...route.recommendedManuals.map(m => ({ id: m.id, source: 'workbench', path: m.path, reason: m.reason, applicability: 'recommended' })),
           ...route.recommendedSections.map(ref => ({ ...ref, applicability: 'recommended' })),
+          ...route.recommendedSpecSections.map(ref => ({ ...ref, applicability: 'recommended' })),
           ...route.recommendedUpstreamSkills.map(u => ({ id: u.id, source: 'upstream', reason: u.reason, applicability: u.source })),
         ],
         note: String(args.brief || args.designGoal || '').slice(0, 120),

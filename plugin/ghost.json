@@ -4,8 +4,8 @@
   "name": "Level Workbench",
   "description": "Design and playtest 3D levels with NPC guides and escorts, verbatim dialogue, quest navigation, procedural art and VFX. Export to offline HTML, Unity, UE or GLB.",
   "whenToUse": "暗黑式、暗黑破坏神类、Diablo-like、大菠萝、刷宝地牢等短提示可自主检索知识库并设计原创关卡。设计、生成或修改 3D 白盒关卡，NPC 带路、掉队等待、跟随和护送，流程文档逐项还原、原文对白、边走边说，MMO 主线任务指引与动态虚线导航，室内外和自然地形，斜俯视 ARPG 或第一人称试玩，程序化美术、特效、过场演出与节奏分析，导入预检、局部修复及离线 HTML、Unity、UE、GLB 导出。 SBS 表格对白还原、主线任务文字、全屏/闲话/飘窗对白、叙事 POI 与一句话自主设计。",
-  "version": "2.5.0",
-  "releaseNotes": "v2.5.0 新增主线任务栏与战斗按钮，逐句显示全屏、闲话及飘窗对白。支持按 SBS 表格核对演出样式，也能根据一句话查读知识并自主设计。",
+  "version": "2.5.1",
+  "releaseNotes": "制作任务时优先提示如何将对话和指引绑定到角色。交互预检会指出代替人物的标记与目标冲突。验收需要新版试玩记录中的实际按键目标，已有地图保留原状。",
   "minCindyVersion": "0.1.169",
   "entry": "main.js",
   "launch": "on-demand",
@@ -184,7 +184,7 @@
     },
     {
       "name": "plan_design_intent",
-      "description": "SBS 表用 sbsTable，按 narrativePlan.sbs 逐句核对。短提示须查读路由知识，自主补全叙事、任务文字与场景。 先按语义提交 semanticClassification.spaceSegments，原件另存 flowSource。普通交互避免循环光圈。新关卡第一步传原话。读 MANUAL.md，主动用 query_knowledge_skills 查读技法。暗黑式等短提示按 adventurePlan 自主设计玩法、回报与指引。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 返回 npcBehaviorCapability、spaceSemantics（自动识别流程各段室内/户外属性：户外自由地块 vs 室内 Room，含 meta.spacePlan 绑定与接缝可达规则）；③ capabilityCatalog（直接由运行时校验规则生成的合法 triggerType/动作 type、必填参数、引用要求与可用示例）；④ artVfxPlan（空间氛围/玩法反馈/剧情表现/视觉引导四类视觉编排建议与安静段落豁免），并在 skillRoute.localManualReads.sections 自动精读 NPC 行为契约、室内外空间规范、地形字段与视觉编排规范。复杂任务仍需评估知识充分性并用 query_knowledge_skills 补查。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
+      "description": "开工先用 interactionStandard 确定 F 目标和指引。SBS 表用 sbsTable，按 narrativePlan.sbs 逐句核对。短提示须查读路由知识，自主补全叙事、任务文字与场景。 先按语义提交 semanticClassification.spaceSegments，原件另存 flowSource。普通交互避免循环光圈。新关卡第一步传原话。读 MANUAL.md，主动用 query_knowledge_skills 查读技法。暗黑式等短提示按 adventurePlan 自主设计玩法、回报与指引。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 返回 npcBehaviorCapability、spaceSemantics（自动识别流程各段室内/户外属性：户外自由地块 vs 室内 Room，含 meta.spacePlan 绑定与接缝可达规则）；③ capabilityCatalog（直接由运行时校验规则生成的合法 triggerType/动作 type、必填参数、引用要求与可用示例）；④ artVfxPlan（空间氛围/玩法反馈/剧情表现/视觉引导四类视觉编排建议与安静段落豁免），并在 skillRoute.localManualReads.sections 自动精读 NPC 行为契约、室内外空间规范、地形字段与视觉编排规范。复杂任务仍需评估知识充分性并用 query_knowledge_skills 补查。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -557,7 +557,7 @@
     },
     {
       "name": "create_or_update_map",
-      "description": "按 MANUAL.md 自主补齐设计空白。用 appliedSkills 说明实际查读的知识如何影响地图 ID，检查 adventureReview.gaps。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 创建或保存标准 AI_MAP_SPEC v1 地图（含通用 NPC faction/behavior、npc_* 触发器与 set/start/pause/resume_npc_behavior 动作、storyNodes 真实 NPC 目标、meta.spacePlan 室内外双向空间绑定）。户外流程必须用 terrain.surfaces，室内段必须真 indoor Room+顶盖+门洞且接缝可达；任务完成按 NPC 真实到达判定，玩家先跑终点不算。保存前自动预检：失败返回 preflight.fieldErrors（suggestion 与 correctExample）及 surgicalPatch——只改出错字段局部重试，勿重写整张地图。支持 preflightOnly:true 只预检不保存。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
+      "description": "预检会检查当面交谈是否绑到角色本体。按 MANUAL.md 自主补齐设计空白。用 appliedSkills 说明实际查读的知识如何影响地图 ID，检查 adventureReview.gaps。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 创建或保存标准 AI_MAP_SPEC v1 地图（含通用 NPC faction/behavior、npc_* 触发器与 set/start/pause/resume_npc_behavior 动作、storyNodes 真实 NPC 目标、meta.spacePlan 室内外双向空间绑定）。户外流程必须用 terrain.surfaces，室内段必须真 indoor Room+顶盖+门洞且接缝可达；任务完成按 NPC 真实到达判定，玩家先跑终点不算。保存前自动预检：失败返回 preflight.fieldErrors（suggestion 与 correctExample）及 surgicalPatch——只改出错字段局部重试，勿重写整张地图。支持 preflightOnly:true 只预检不保存。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -743,7 +743,7 @@
     },
     {
       "name": "validate_and_analyze",
-      "description": "须检查 flowAudit.status。未提供原文、清单或实播证据均不可宣称完整。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 执行结构校验、触发器/事件/引用/state 校验、NPC 行为校验（faction/mode/参数、路点可行走、多层 A* 路线可达、门控恢复开启路径）、双向室内外空间语义硬校验（meta.spacePlan / designIntent.spaceSemantics 段→真实 spaceId 绑定、户外禁 Room、室内禁被地形吞且必须真 Room、相邻段接缝寻路可达）、动态可达与任务前后依赖分析，以及视觉表现完整度 visualCompleteness（含 requirementTable 美术/特效需求表与 budget）。失败时 preflight 提供字段级 correctExample 与 surgicalPatch 供只改出错字段局部修复。节奏与热力读取实际数据：友方 NPC 不计入战斗热力与敌人波次；pacingSummary.npcCompanionSummary 与 stages[].companionMeta 提供按 NPC 路线长度/速度/停留计算的估计时长（动态等待标 durationEstimated:true）。默认附 npcSummary、spacePlanSummary、capabilityIndex；includeCapabilityCatalog:true 附完整能力目录。",
+      "description": "检查 flowAudit.interactions 的本体命中、误绑与复核项，须检查 flowAudit.status。未提供原文、清单或实播证据均不可宣称完整。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 执行结构校验、触发器/事件/引用/state 校验、NPC 行为校验（faction/mode/参数、路点可行走、多层 A* 路线可达、门控恢复开启路径）、双向室内外空间语义硬校验（meta.spacePlan / designIntent.spaceSemantics 段→真实 spaceId 绑定、户外禁 Room、室内禁被地形吞且必须真 Room、相邻段接缝寻路可达）、动态可达与任务前后依赖分析，以及视觉表现完整度 visualCompleteness（含 requirementTable 美术/特效需求表与 budget）。失败时 preflight 提供字段级 correctExample 与 surgicalPatch 供只改出错字段局部修复。节奏与热力读取实际数据：友方 NPC 不计入战斗热力与敌人波次；pacingSummary.npcCompanionSummary 与 stages[].companionMeta 提供按 NPC 路线长度/速度/停留计算的估计时长（动态等待标 durationEstimated:true）。默认附 npcSummary、spacePlanSummary、capabilityIndex；includeCapabilityCatalog:true 附完整能力目录。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -795,7 +795,7 @@
           "flowPlayback": {
             "type": "object",
             "title": "试玩证据",
-            "description": "传入真实试玩 view3d.getFlowPlayback()，核对实际触发、逐句播放与结束记录。"
+            "description": "传入完整 view3d.getFlowPlayback()，包括 interactionHistory 的实选对象、规则及逐句播放记录。旧版交互证据需重新试玩。"
           }
         }
       }
