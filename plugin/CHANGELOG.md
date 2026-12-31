@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.4.1] - 2026-12-31
+
+- Track dialogue requirements, trigger provenance and runtime line completion separately. Missing manifests are unverified.
+- Route quest guidance to reachable interaction positions around solid props.
+- Accept explicit semantic space plans, exclude negated areas and validate each binding.
+- Honor one-shot VFX timing during play and offline export. Reserve looping effects for persistent cues.
+
 ## [2.4.0] - 2026-12-31
 
 - Route short genre briefs through the design manual and relevant craft chapters. Offer original gameplay decisions and report structural gaps without blocking intentional exceptions.

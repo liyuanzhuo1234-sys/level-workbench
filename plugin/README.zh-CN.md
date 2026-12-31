@@ -1,4 +1,4 @@
-# 白盒图台 Level Workbench v2.4.0
+# 白盒图台 Level Workbench v2.4.1
 
 新建关卡可以只给风格。Agent 会从[设计手册](manual/level-design/MANUAL.md)查找类型与技法知识，补全玩法与反馈。编辑器和离线 HTML 可分别切换主线指引和移动轨迹。常驻机关用 `states[].interactable` 控制交互，模型保持可见。
 

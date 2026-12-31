@@ -160,6 +160,37 @@ function applySurgicalPatch(mapData, sp) {
   return out;
 }
 
+function yardMap(){
+  const m=buildLevelB();
+  m.objects.find(o=>o.id==='o_yard_switch').solid=true;
+  m.storyNodes=[{id:'switchTest',title:'操作前院开关',step:1,branch:'main',position:[-7.5,-5.5,0],prereqs:[],
+    objectives:[{type:'activate_trigger',targetId:'o_yard_switch'}]}];
+  return m;
+}
+async function yardTest(v){
+  const results=[];
+  for(const [x,z] of [[-12,-5.5],[-3,-5.5],[-7.5,-10],[-7.5,-1]]){
+    v.resetPlaytest(true);v.teleportWalk(x,z);v.stepPlaytest(1/60);
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const q=v.getQuestGuide(), s=q?.stand;
+    if(!q?.reachable || q.goal.id!=='o_yard_switch' || !s)throw Error(JSON.stringify(q));
+    // The western start is behind the courtyard wall. Follow the planner through
+    // the open gate rather than steering a straight line into the wall.
+    const map=(window.__standalonePlaytest||window.__workbench).state.data;
+    const path=window.WorkbenchSpatial.findUnifiedMultiLayerNavPath(map,q.start,s,{overrides:v.playtestState.overrides,fromPlayer:true});
+    if(!path?.length)throw Error('no path to indicated position');
+    for(const target of path.slice(1)){
+      for(let i=0;i<400;i++){
+        const p=v.playerState,dx=target.x-p.x,dz=target.z-p.z,d=Math.hypot(dx,dz);
+        if(d<.065)break;
+        v.stepPlaytest(1/60,[dx/d,-dz/d]);
+        if(i===399)throw Error('path obstructed '+JSON.stringify({x,z,target,path,at:[p.x,p.z]}));
+      }
+    }
+    results.push([q.visible,v.tryWalkInteract(),v.playtestState.firedRules.includes('ev_toggle_yard_gate')]);
+  }
+  return results;
+}
 function burstMap(){
   const b=buildLevelB();
   b.doors=Array.from({length:8},(_,i)=>({...b.doors[0],id:'leaf'+i,width:1.3,points:[[0,-7.6+i*2],[0,-6.3+i*2]]}));
@@ -199,8 +230,17 @@ async function measureGuide(v){
   v.playDialogue('reply');v.advanceDialogue();v.advanceDialogue();v.stepPlaytest(1/60);
   await frame();
   const next=v.getQuestGuide();
+  const stands=[];
+  for(const [x,z] of [[14.5,-4.5],[22.5,-4.5],[18.5,-.5],[18.5,-8.5]]){
+    v.resetPlaytest(true);v.teleportWalk(x,z);
+    v.playDialogue('reply');v.advanceDialogue();v.advanceDialogue();v.stepPlaytest(1/60);await frame();
+    const q=v.getQuestGuide(), s=q?.stand;
+    if(!q?.reachable || !s)throw Error('no usable stand '+JSON.stringify(q));
+    v.teleportWalk(s.x,s.z);v.stepPlaytest(1/60);
+    stands.push([q.goal.id,Math.hypot(s.x-q.goal.x,s.z-q.goal.z),v.tryWalkInteract(),v.getFlowAudit().complete]);
+  }
   document.getElementById(sp?'btnGuide':'questGuideBtn').click();await frame();
-  return {routes:sp?.state.layers.routes,initial,moved,next,off:v.getQuestGuide()};
+  return {routes:sp?.state.layers.routes,initial,moved,next,stands,off:v.getQuestGuide()};
 }
 async function measureTrailAndProps(v){
   const frame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
@@ -216,7 +256,7 @@ async function measureTrailAndProps(v){
   const restored=v.getTrailDisplay();
   const rebuilt=before!==v.getSceneStats().fullBuilds;
   const seen=()=>v.visualAudit().filter(o=>o.id==='o_bridge_winch' && o.totalVertices>0).length;
-  v.resetPlaytest(true);v.teleportWalk(22,-4);await frame();
+  v.resetPlaytest(true);v.teleportWalk(17,-4);await frame();
   const dormant=seen(), premature=v.tryWalkInteract();
   v.playDialogue('reply');v.advanceDialogue();v.advanceDialogue();await frame();
   const ready=seen(), used=v.tryWalkInteract();await frame();
@@ -225,6 +265,10 @@ async function measureTrailAndProps(v){
 }
 async function extraChecks(ws,standalone,label,results){
   const run=fn=>ws.eval('('+fn.toString()+')(window.'+(standalone?'__standalonePlaytest':'__workbench')+'.view3d)');
+  if(label==='Y'){
+    const results=await run(yardTest);console.log('Solid yard switch from four sides',results);
+    assert(results.flat().every(Boolean));return;
+  }
   if(label==='D'){
     const a=await run(measureTrailAndProps);
     console.log('Trail & permanent prop',a);
@@ -239,6 +283,7 @@ async function extraChecks(ws,standalone,label,results){
     {
       const q=await run(measureGuide);
       console.log('Quest guidance',q);
+      assert(q.stands.every(([id,d,used,verified])=>id==='o_bridge_winch'&&d>.8&&d<=Math.max(2.4,dialogueMap().meta.player.interactionRange)&&used&&!verified),JSON.stringify(q));
       assert(!q.routes && q.initial?.visible && q.initial.goal.id==='npc_guide' && q.moved.start.x>.9 && q.next?.visible && q.next.goal.id==='o_bridge_winch' && !q.off);
     }
   }else{
@@ -256,12 +301,16 @@ function dialogueMap(){
     {id:'reply',advanceMode:'interact',lines:[{speaker:'我',text:'过桥？'},{speaker:'向导',text:'走！'}]}
   ];
   const wheel=m.objects.find(o=>o.id==='o_bridge_winch');
-  Object.assign(wheel,{initialState:'idle',states:[{id:'idle',present:true,interactable:false},{id:'ready',present:true,interactable:true}],
+  wheel.points=wheel.points.map(([x,z])=>[x-4,z]); // Clear four approaches, away from the chasm wall.
+  Object.assign(wheel,{solid:true,walkable:false,initialState:'idle',states:[{id:'idle',present:true,interactable:false},{id:'ready',present:true,interactable:true}],
     visual:{components:[{shape:'cylinder',radius:.5,height:1,offset:[0,.5,0],color:'#ad7635'}]}});
   m.events.push({id:'deactivate',triggerType:'interact',from:[wheel.id],triggerConfig:{repeatable:true},actions:[{type:'set_object_state',targetId:wheel.id,state:'idle'}]});
   m.events.push({id:'finished',from:['reply'],triggerType:'dialogue_complete',actions:[{type:'set_object_state',targetId:'o_bridge_winch',state:'ready'},{type:'set_object_state',targetId:'gate_ruins',state:'open'}]});
   m.storyNodes.unshift({...m.storyNodes[0],id:'talk',step:0,position:[0,0,0],objectives:[{type:'complete_dialogue',dialogueId:'reply'}]});
   m.storyNodes[1].guideTargetId='o_bridge_winch';
+  m.vfx=[...(m.vfx||[]),{id:'flash',kind:'ring_wave',name:'阀轮瞬时反馈',position:[18,-4,.1],active:false,loop:false,durationSec:.6,radius:1.3}];
+  m.events.at(-1).actions.push({type:'set_vfx',targetId:'flash',active:true});
+  m.meta.flowSource={text:lines.map(l=>l.text).join('\n'),items:[{id:'talk1',kind:'dialogue',triggerType:'interact',sourceId:'npc_guide',verbatimLines:clone(lines)}]};
   m.meta.flowManifest={items:[{id:'talk1',kind:'dialogue',status:'implemented',summary:'向导说话',verbatimLines:clone(lines),bindings:{dialogueIds:['intro']}}]};
   return m;
 }
@@ -308,7 +357,25 @@ async function checkFlow(brain,handleTool){
   const G=brain.WorkbenchGeometry, m=dialogueMap();
   const pf=G.preflightMapData(m);
   assert(pf.ok,JSON.stringify(pf.errors));
-  assert(pf.flowAudit.ok);
+  assert(pf.flowAudit.staticOk && !pf.flowAudit.complete && pf.flowAudit.status==='playback_required',JSON.stringify(pf.flowAudit));
+  const loose=clone(m);delete loose.meta.flowManifest;
+  assert(!G.auditFlowManifest(loose).complete && !G.auditFlowManifest(loose).structurallyValid);
+  delete loose.meta.flowSource;
+  assert.equal(G.auditFlowManifest(loose).status,'no_manifest');
+  assert(!G.auditFlowManifest(loose).complete);
+  const fake=clone(m);delete fake.dialogues[0].trigger;
+  assert(!G.preflightMapData(fake).ok && G.auditFlowManifest(fake).issues.some(x=>x.code==='flow-dialogue-unreachable'));
+  const altered=clone(m);altered.dialogues[0].lines[0].text=altered.meta.flowManifest.items[0].verbatimLines[0].text='删了';
+  assert(!G.auditFlowManifest(altered).structurallyValid);
+  const clean=G.parseSpaceSemanticsForBrief('不要森林或峡谷');
+  assert(!clean.hasOutdoorFlow && !clean.segments.length);
+  const mixed=G.parseSpaceSemanticsForBrief('不要森林或峡谷，改为花园庭院、雪山山脊、矿井');
+  assert.equal(mixed.segments.map(s=>s.semantics).join(','),'outdoor_terrain,outdoor_terrain,indoor_room');
+  const sc={spaceSegments:[{id:'one',label:'玻璃温室中的花园庭院',semantics:'indoor_room',rationale:'玻璃屋顶'}]};
+  const intent=(await handleTool('plan_design_intent',{brief:'进入花园庭院，远望森林',semanticClassification:sc})).result.spaceSemantics;
+  assert(intent.source==='agent' && intent.segments.length===1 && intent.hasExplicitInterior && !intent.hasOutdoorFlow);
+  const badSpace=clone(m);badSpace.meta.designIntent={spaceSemantics:intent};
+  assert(G.validateSpacePlanSemantics(badSpace).some(i=>i.code==='space-intent-mismatch'));
   for(const mutate of [
     x=>x.dialogues[0].lines[0].text='别急。',
     x=>x.dialogues[0].lines.pop(),
@@ -341,6 +408,7 @@ async function runDialogue(v){
   const before=x();
   v.tryWalkInteract();
   step(30);
+  if(v.getFlowAudit().complete)throw Error('unfinished playback counted');
   const hud=document.getElementById('walkDialogue')?.textContent;
   const delta=x()-before;
   step(55);
@@ -350,11 +418,14 @@ async function runDialogue(v){
   const early=v.getStorySnapshot().completed.includes('talk');
   v.tryWalkInteract();step(5);
   const p=v.playtestState;
-  return {hud,delta,first,second,early,done:v.getStorySnapshot().completed.includes('talk'),
+  const flash=v.getVfxState('flash'),audit=v.getFlowAudit();
+  step(55);
+  return {audit,flash,expired:v.getVfxState('flash'),hud,delta,first,second,early,done:v.getStorySnapshot().completed.includes('talk'),
     history:p.dialogueHistory,bridge:p.overrides.bridge_deck,gate:p.overrides.gate_ruins,fired:p.firedRules.includes('finished')};
 }
 
 function checkDialogue(out){
+  assert(out.audit.complete && out.audit.status==='verified' && out.flash.active && !out.expired.visible && !out.expired.active,JSON.stringify(out));
   assert(out.delta>.1 && out.first===0 && out.second===1 && !out.early && out.done && out.bridge==='repaired' && out.gate==='open' && out.fired,JSON.stringify(out));
   const lines=dialogueMap().dialogues.flatMap(d=>d.lines);
   assert(out.hud.includes(lines[1].text));
@@ -642,7 +713,7 @@ async function part2EditorBrowser() {
     }
     assert.deepEqual(results.A.isometric_arpg, results.A.first_person, 'Level A FPS & Isometric ARPG must share identical NPC rules and outcomes');
     assert.deepEqual(results.B.isometric_arpg, results.B.first_person, 'Level B FPS & Isometric ARPG must share identical NPC rules and outcomes');
-    for(const [label,m] of [['D',dialogueMap()],['P',burstMap()]]){
+    for(const [label,m] of [['Y',yardMap()],['D',dialogueMap()],['P',burstMap()]]){
       await loadEditorMap(env.ws,m,{key:'extra'+label});
       await extraChecks(env.ws,false,label,results);
     }
@@ -665,7 +736,7 @@ async function part3StandaloneOfflineHtml(editorResults) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lw-npc-accept-'));
   const chrome = await launchChrome();
   try {
-    for (const [label, mapData, scenarioFn] of [['A', buildLevelA(), runScenarioA], ['B', buildLevelB(), runScenarioB],['D',dialogueMap()],['P',burstMap()]]) {
+    for (const [label, mapData, scenarioFn] of [['A', buildLevelA(), runScenarioA], ['B', buildLevelB(), runScenarioB],['Y',yardMap()],['D',dialogueMap()],['P',burstMap()]]) {
       if(process.env.EXTRAS_ONLY && scenarioFn) continue;
       const html = exporter.buildStandaloneHtml({ mapData, ...rt });
       const filePath = path.join(tmpDir, `level_${label}_standalone.html`);
@@ -749,7 +820,7 @@ async function part3StandaloneOfflineHtml(editorResults) {
   const t0 = Date.now();
   if(process.env.EXTRAS_ONLY){
     const env=await openEditor(pluginDir),results={};
-    try{for(const [label,m] of [['D',dialogueMap()],['P',burstMap()]]){
+    try{for(const [label,m] of [['Y',yardMap()],['D',dialogueMap()],['P',burstMap()]]){
       await loadEditorMap(env.ws,m,{key:'extra'+label});
       await extraChecks(env.ws,false,label,results);
     }}finally{await env.close()}

@@ -274,6 +274,8 @@ NPC 与敌人统一存放在 `enemies[]`，复用同一移动与多层 A* 寻路
 
 ## 对白与主线指引
 
+收到流程先用 flowSource 独立保存原文要求，再生成 meta.flowManifest 和事件。flowSource.text 只放允许随地图交付的原文段落，items 每项记录 id、kind、required。对白另给 verbatimLines、已指定的 triggerType 和 sourceId。不要从成品反推原文。预检只证明静态连接。实际触发后调用 view3d.getFlowPlayback()，交给 validate_and_analyze 的 flowPlayback。核对 flowAudit.status 和 pending，只有 verified 代表提交的需求和实播记录一致。无清单、无原件、调试预览或未播完都不能声明完整。
+
 完整流程或原话须先逐项提取到 meta.flowManifest.items[]，每项 {id,kind:interaction|dialogue|cutscene|state_change|beat,summary,status:"implemented",bindings:{eventIds,dialogueIds,cutsceneIds,storyNodeIds,actionIds}}，只填写相关真实 ID 数组。对白逐句保留 verbatimLines:[{speaker,text}]，禁止缩写漏句。用 dialogues:[{id,lines:[{speaker,speakerId?,text,durationSec?}],advanceMode:"duration"或"interact",walkAndTalk,onCompleteActions,nextDialogueId?}] 和 play_dialogue(dialogueId)，dialogue_complete.from=[对白ID]，目标 complete_dialogue(dialogueId)。无法实现标 status:"missing" + missingReason，列出 flowAudit.missingRequired。主线任务/剧情/交互主动编排 storyNodes(branch:"main",step,prereqs,position,objectives)，HTML 默认隐藏路线并开启 meta.questGuide 动态寻路虚线，每步 guideTargetId 指向实际交互物/NPC/门，retryTargetId 指向失败救援点。用 upsertDialogues/upsertStoryNodes 局部修补。
 
 每个交互、对白、演出和状态变化分别登记。required 默认 true。interaction 绑定 interact 事件，dialogue 绑定 dialogueIds，演出绑定 cutsceneIds。每项原文与绑定序列按顺序、说话人与标点逐字比对。先保存原始清单，再生成运行时内容，禁止根据已生成的台词倒推清单。静态检查后试玩，每个必需事件核对 firedRules、dialogueHistory、任务状态和现场变化。

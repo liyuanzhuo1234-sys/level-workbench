@@ -4,6 +4,8 @@
 
 ## 1. Proactive Orchestration Principles
 
+普通交互或过任务节点无需总加光圈。优先改变物件状态与场景。必要的瞬时反馈使用 loop:false 和 durationSec，ring_wave 默认单次。仅有明确持续用途的标记才允许循环，并在交互、离开或任务结束时显式关闭。战斗预警保留正确时长。
+
 Designing a level means authoring **spatial atmosphere, gameplay feedback, narrative performance and visual guidance at the same time as terrain, enemies and routes** — never as an optional polish pass after greybox is declared "done".
 
 1. **Bind to real events or world state, never random decoration particles.** Every gameplay- or story-triggered effect must be started and stopped by the same declarative mechanism the player actually triggers (`events[]` / `links[]` actions, `storyNodes[].onEnterActions` / `onCompleteActions`, NPC stay actions, or cutscene `vfx` / `signal` tracks).

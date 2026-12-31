@@ -1,6 +1,6 @@
 {
   "name": "level-workbench-cindy-dev",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "private": true,
   "description": "Level Workbench Cindy plugin source & acceptance tests",
   "scripts": {

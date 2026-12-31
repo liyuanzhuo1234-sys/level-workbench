@@ -864,6 +864,9 @@
 
       const entry = { id: v.id, kind: v.kind || 'particles', group: grp, active, speed, radius, opacity, points: null, basePos: null, ringMesh: null, waveMesh: null };
 
+      entry.loop = v.loop === true || (v.loop !== false && v.kind !== 'ring_wave');
+      entry.duration = Number.isFinite(v.durationSec) && v.durationSec>0 ? v.durationSec : (entry.loop ? 1/(Math.max(.01,Math.abs(speed))*.65) : .85);
+      entry.age = 0;
       if (v.kind === 'magic_circle') {
         const tex = makeRuneTexture(THREE, v.color || '#4ff2da', v.secondaryColor || '#ffffff');
         const plane = new THREE.Mesh(
@@ -968,20 +971,24 @@
       dynamicBursts.push({ grp, ring, elapsed: 0, duration: 0.32 });
     }
 
-    function setActive(id, on) {
+    function setActive(id, on, age=0) {
       const e = emitters.get(id);
       if (!e) return;
-      e.active = Boolean(on);
+      e.age = Math.max(0,Number(age)||0);
+      e.active = Boolean(on) && (e.loop || e.age<e.duration);
       e.group.visible = e.active && (!whiteboxOnly || e.kind === 'telegraph');
     }
 
     function update(dt) {
       elapsed += dt;
       for (const e of emitters.values()) {
-        if (!e.active || !e.group.visible) continue;
+        if (!e.active) continue;
+        e.age += Math.max(0,dt);
+        if (!e.loop && e.age >= e.duration) { e.active = e.group.visible = false; continue; }
+        if (!e.group.visible) continue;
         if (e.ringMesh) e.ringMesh.rotation.z = elapsed * e.speed * 0.85;
         if (e.waveMesh) {
-          const cyc = (elapsed * e.speed * 0.65) % 1;
+          const cyc = (e.age / e.duration) % 1;
           e.waveMesh.scale.setScalar(0.25 + cyc * 1.15);
           e.waveMesh.material.opacity = (1 - cyc) * e.opacity;
         }

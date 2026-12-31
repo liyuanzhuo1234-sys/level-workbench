@@ -21,9 +21,23 @@ if (idx >= 0) {
 } else {
   nextCore = core.trimEnd() + eol + eol + sectionMarker + eol + normDirector + eol + eol;
 }
+// Compile the geometry contracts in their lexical scope, shared by editor, tools and offline export.
+for (const [file, name, after] of [
+  ['flow-audit', 'auditFlowManifest', 'validateDialogues'],
+  ['space-intent', 'parseSpaceSemanticsForBrief', 'resolveSpacePlanSegments'],
+  ['space-validation', 'validateSpacePlanSemantics', 'collectSpaceSemanticWarnings']
+]) {
+  const marker = '  function '+name+'(';
+  const start = nextCore.indexOf(marker), end = nextCore.indexOf('  function '+after+'(',start);
+  const source = fs.readFileSync(path.join(pluginDir,'lib',file+'.js'),'utf8').trimEnd();
+  if (start<0 || end<=start || !source.startsWith(marker) || nextCore.lastIndexOf(marker)!==start) throw Error('Invalid section '+file);
+  new Function(source);
+  nextCore = nextCore.slice(0,start) + source.split(/\r?\n/).join(eol) + eol + eol + nextCore.slice(end);
+}
+new Function(nextCore);
 const changed = nextCore !== core;
 if (process.argv.includes('--check')) {
-  if (changed) throw new Error('lib/core.js art-vfx-orchestration section out of sync with lib/art-vfx-orchestration.js — run node scripts/build-core.cjs');
+  if (changed) throw new Error('lib/core.js out of sync with module sources — run node scripts/build-core.cjs');
 } else if (changed) {
   fs.writeFileSync(corePath, nextCore, 'utf8');
 }

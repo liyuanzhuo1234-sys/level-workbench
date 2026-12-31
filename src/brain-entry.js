@@ -2253,11 +2253,11 @@
     const props = objects.filter(o=>sources.has(o.id));
     if (!props.length) gaps.push('检查核心机制是否有可操作的实体与事件反馈。');
     for (const o of props) if (!o.visual || o.states?.some?.(s=>s?.present===false)) gaps.push(o.id+' 检查实体模型及使用后状态，消耗品除外。');
-    if (!items('art').length || !items('vfx').length) gaps.push('检查地标、危险预警与状态反馈的美术和特效。');
+    if ((!items('art').length && !objects.some(o=>o.visual?.components?.length)) || !items('vfx').length) gaps.push('检查地标、危险预警与状态反馈的美术和特效。');
     return { structuralOnly:true, gaps, main:main.length, hostiles:foes.length, propIds:props.map(o=>o.id) };
   }
 
-  const DESIGN_PROTOCOL = '先读 level-design/MANUAL.md 的自主设计与知识检索。根据本次任务选类型、空间和玩法知识，主动用 query_knowledge_skills 查读影响设计的章节。保持原文和硬约束，自主设计未指定的玩法、空间、可选回报和主线指引。用 appliedSkills 写明读到的原则如何改变具体 ID。';
+  const DESIGN_PROTOCOL = '空间先做语义判断，分清否定、仅作远景和实际经过的区域，主动提交 semanticClassification.spaceSegments。先读 level-design/MANUAL.md 的自主设计与知识检索。根据本次任务选类型、空间和玩法知识，主动用 query_knowledge_skills 查读影响设计的章节。保持原文和硬约束，自主设计未指定的玩法、空间、可选回报和主线指引。用 appliedSkills 写明读到的原则如何改变具体 ID。';
   function designIntentFor(src, brief) {
     const cue = [brief,src.brief,src.goal,src.subgenre,src.genre].filter(Boolean).join(' ');
     const adventure = src.adventure?.style==='loot-arpg' ? src.adventure : inferAdventure(cue);
@@ -2342,7 +2342,8 @@
         };
         const intent = designIntentFor(mergedInput, args.brief || '');
         const spaceSem = G.parseSpaceSemanticsForBrief ? G.parseSpaceSemanticsForBrief(args.brief || intent.goal || '', sc) : null;
-        if (spaceSem && (spaceSem.segments.length || spaceSem.hasExplicitInterior)) intent.spaceSemantics = spaceSem;
+        if (spaceSem && (spaceSem.source==='agent' || spaceSem.segments.length || spaceSem.hasExplicitInterior)) intent.spaceSemantics = spaceSem;
+        if(args.flowSource) intent.flowSource=cloneJson(args.flowSource);
         const stage = ['plan', 'build', 'patch', 'critic', 'review'].includes(args.stage) ? args.stage : 'plan';
         const npcBriefHit = /带路|引路|向导|跟随|跟着|护送|保护.*(?:抵达|到)|村民|让他等我|掉队|npc|companion|escort/i.test(args.brief || '');
         const skillRoute = designRoute({
@@ -2385,6 +2386,7 @@
         return {
           ok: true,
           result: {
+            verificationProtocol:'先从原件摘录 flowSource，再写 flowManifest。对白要绑定真实触发，试玩后把 getFlowPlayback() 返回的记录交给 validate_and_analyze 的 flowPlayback。缺清单、缺原件或缺播放证据均不能宣称完整。空间由 Agent 理解否定、场景功能与边界，提交 semanticClassification.spaceSegments，逐段绑定相同 id。普通交互无需光圈，瞬时反馈 loop:false，并写 durationSec。',
             designProtocol: skillRoute.designProtocol, adventurePlan: skillRoute.adventurePlan,
             designIntent: intent,
             spaceSemantics: spaceSem,
@@ -3051,6 +3053,9 @@
         }
 
         let expanded = G.expandRelativeLayout(args.mapJson);
+        const planned=sessionId ? sessionIntents.bySession[sessionId] : null;
+        const original=args.flowSource || existingEntry?.data?.meta?.flowSource || (!existingEntry && planned?.flowSource);
+        if(original)expanded.meta={...expanded.meta,flowSource:cloneJson(original)};
         const persistenceWarnings = [];
         const inheritedIntent = args.designIntent || expanded.meta?.designIntent || (sessionId ? sessionIntents.bySession[sessionId] : null) || null;
         const normalizedApplied = Array.isArray(args.appliedSkills)
@@ -3064,6 +3069,9 @@
         if (inheritedIntent || normalizedApplied.length || (!existingEntry && lootStyle(expanded.meta?.title))) {
           const normIntent = designIntentFor(inheritedIntent || {}, expanded.meta?.title || safeKey);
           if (!existingEntry) applyAdventureDefaults(expanded,normIntent);
+          if (!existingEntry && planned?.spaceSemantics?.source==='agent') normIntent.spaceSemantics=cloneJson(planned.spaceSemantics);
+          if (existingEntry?.data?.meta?.designIntent?.spaceSemantics?.source==='agent' && !args.designIntent?.spaceSemantics)
+            normIntent.spaceSemantics=existingEntry.data.meta.designIntent.spaceSemantics;
           if (normalizedApplied.length) {
             normIntent.appliedSkills = [...(normIntent.appliedSkills || []), ...normalizedApplied].slice(-20);
           }
@@ -3328,6 +3336,7 @@
 
         const mergeMode = args.mergeMode === 'replace' ? 'replace' : 'merge';
         const applied = G.applyAiPatch(entry.data, patchPayload, { autoSnap: args.autoSnap !== false, mergeMode });
+        if (entry.data.meta?.flowSource) applied.data.meta.flowSource=cloneJson(entry.data.meta.flowSource);
         const analysis = analyzeMap(applied.data, true, { compact: true, includeCriticPacket: true });
         const schemaAndTriggerErrors = [...analysis.validation.errors, ...(G.validateTriggerRules ? G.validateTriggerRules(applied.data) : [])];
         const patchPreflight = G.preflightMapData ? G.preflightMapData(applied.data, { mapKey: targetKey }) : null;
@@ -3460,6 +3469,8 @@
         return { ok: false, errorCode: 'INVALID_PARAMS', message: "Provide either 'key' or 'mapJson' to validate." };
       }
       const overrideIntent = args.designIntent || (resolvedKey ? sessionIntents.byMap[resolvedKey] : null) || null;
+      const evidenceSource=args.flowSource || data.meta?.flowSource || (!resolvedKey && sessionId && sessionIntents.bySession[sessionId]?.flowSource);
+      if(evidenceSource)data={...data,meta:{...data.meta,flowSource:evidenceSource}};
       const analysis = analyzeMap(data, args.wallOcclusion !== false, {
         overrideIntent,
         compact: args.compact === true,
@@ -3467,6 +3478,7 @@
         playtestTrace: Array.isArray(args.playtestTrace) || (args.playtestTrace && Array.isArray(args.playtestTrace.samples)) ? args.playtestTrace : null,
       });
       const pf = G.preflightMapData ? G.preflightMapData(data, { mapKey: resolvedKey || data?.meta?.title || 'inline-map' }) : null;
+      analysis.flowAudit=G.auditFlowManifest(data,{playback:args.flowPlayback});
       analysis.preflight = pf ? (pf.ok ? { ok: true, counts: pf.counts, repairInstruction: pf.repairInstruction } : pf) : null;
       analysis.capabilityIndex = {
         triggerTypes: (G.TRIGGER_TYPES || []).map(t => t.id),

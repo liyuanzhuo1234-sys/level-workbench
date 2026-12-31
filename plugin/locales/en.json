@@ -10,7 +10,7 @@
   },
   "tools": {
     "plan_design_intent": {
-      "description": "Start every new design here with the original brief. Read level-design/MANUAL.md, follow skillRoute.localManualReads and query_knowledge_skills for relevant chapters. For Diablo-like or loot ARPG cues, adventurePlan fills gaps with original encounters, choices, rewards and dynamic quest guidance. Respect explicit limits. Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Returns design intent, NPC behaviors, spaceSemantics, runtime capabilityCatalog and artVfxPlan. Keep permanent props present. Use states[].interactable:false.",
+      "description": "Plan spaces via semanticClassification.spaceSegments. Supply flowSource before authoring. Avoid ambient rings for routine events. Start every new design here with the original brief. Read level-design/MANUAL.md, follow skillRoute.localManualReads and query_knowledge_skills for relevant chapters. For Diablo-like or loot ARPG cues, adventurePlan fills gaps with original encounters, choices, rewards and dynamic quest guidance. Respect explicit limits. Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Returns design intent, NPC behaviors, spaceSemantics, runtime capabilityCatalog and artVfxPlan. Keep permanent props present. Use states[].interactable:false.",
       "parameters": {
         "/properties/brief": {
           "title": "Design Brief",
@@ -39,6 +39,14 @@
         "/properties/includeUpstreamDigests": {
           "title": "Include Upstream Digests",
           "description": "Auto-attach compact digests & heading TOCs for routed upstream skills (default true)."
+        },
+        "/properties/flowSource": {
+          "title": "Original flow requirements",
+          "description": "Before generation extract {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}. Include only original passages needed to verify dialogue."
+        },
+        "/properties/semanticClassification": {
+          "title": "Semantic plan",
+          "description": "Interpret required locations in context, exclude negated or distant references. Supply spaceSegments:[{id,label,semantics:outdoor_terrain|indoor_room,rationale}] in visit order. "
         }
       }
     },
@@ -140,6 +148,10 @@
         "/properties/limit": {
           "title": "Audit Limit",
           "description": "Max audit entries (1-100)."
+        },
+        "/properties/semanticClassification": {
+          "title": "Semantic plan",
+          "description": "Interpret required locations in context, exclude negated or distant references. Supply spaceSegments:[{id,label,semantics:outdoor_terrain|indoor_room,rationale}] in visit order. "
         }
       }
     },
@@ -245,6 +257,10 @@
         "/properties/preflightOnly": {
           "title": "Preflight only",
           "description": "Only run full preflight and return preflight + surgicalPatch without saving."
+        },
+        "/properties/flowSource": {
+          "title": "Original flow requirements",
+          "description": "Before generation extract {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}. Include only original passages needed to verify dialogue."
         }
       }
     },
@@ -306,7 +322,7 @@
       }
     },
     "validate_and_analyze": {
-      "description": "Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Runs schema, event/action/reference/state checks, NPC behavior/route reachability/gate-opener checks, bidirectional indoor/outdoor space semantics & seam reachability hard checks, dynamic reachability, and visualCompleteness (art/VFX requirementTable & budget). preflight includes correctExample and surgicalPatch for surgical field-only fixes. Pacing/heat exclude friendly NPCs; npcCompanionSummary marks estimated durations.",
+      "description": "Check flowAudit.status. Static success is not playback. Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Runs schema, event/action/reference/state checks, NPC behavior/route reachability/gate-opener checks, bidirectional indoor/outdoor space semantics & seam reachability hard checks, dynamic reachability, and visualCompleteness (art/VFX requirementTable & budget). preflight includes correctExample and surgicalPatch for surgical field-only fixes. Pacing/heat exclude friendly NPCs; npcCompanionSummary marks estimated durations.",
       "parameters": {
         "/properties/key": {
           "title": "Map Key",
@@ -335,6 +351,14 @@
         "/properties/includeCapabilityCatalog": {
           "title": "Include capability catalog",
           "description": "Include full runtime trigger/action capability catalog and examples."
+        },
+        "/properties/flowSource": {
+          "title": "Original flow requirements",
+          "description": "Before generation extract {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}. Include only original passages needed to verify dialogue."
+        },
+        "/properties/flowPlayback": {
+          "title": "Playtest evidence",
+          "description": "Pass actual view3d.getFlowPlayback() output. Static checks alone cannot verify completion."
         }
       }
     },

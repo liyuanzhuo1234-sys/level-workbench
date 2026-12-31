@@ -13,7 +13,7 @@
       "description": "将框选区修改提案送到画布校验和预览，仅用于带票据的局部提案任务，不保存地图。"
     },
     "plan_design_intent": {
-      "description": "新关卡第一步传原话。读 MANUAL.md，主动用 query_knowledge_skills 查读技法。暗黑式等短提示按 adventurePlan 自主设计玩法、回报与指引。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 建立并持久化 Design Intent 并执行统一 Skill Router（无品类时不回退 ARPG）。自动返回并交付：npcBehaviorCapability（通用 NPC 带路/跟随/定点等待/护送/分段停留配置与默认值、7 态状态、触发器与动作、口语映射，无需用户知道字段名）、spaceSemantics（自动判定各段户外自由地块或室内 Room 及 meta.spacePlan 绑定规则）、capabilityCatalog（由运行时校验规则直接生成的合法触发器/动作类型、必填参数与示例）和 artVfxPlan（氛围/玩法反馈/剧情表现/视觉引导编排计划），并在 localManualReads.sections 自动精读对应规范速查。复杂任务主动用 query_knowledge_skills 补查。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
+      "description": "先按语义提交 semanticClassification.spaceSegments，原件另存 flowSource。普通交互避免循环光圈。新关卡第一步传原话。读 MANUAL.md，主动用 query_knowledge_skills 查读技法。暗黑式等短提示按 adventurePlan 自主设计玩法、回报与指引。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 建立并持久化 Design Intent 并执行统一 Skill Router（无品类时不回退 ARPG）。自动返回并交付：npcBehaviorCapability（通用 NPC 带路/跟随/定点等待/护送/分段停留配置与默认值、7 态状态、触发器与动作、口语映射，无需用户知道字段名）、spaceSemantics（自动判定各段户外自由地块或室内 Room 及 meta.spacePlan 绑定规则）、capabilityCatalog（由运行时校验规则直接生成的合法触发器/动作类型、必填参数与示例）和 artVfxPlan（氛围/玩法反馈/剧情表现/视觉引导编排计划），并在 localManualReads.sections 自动精读对应规范速查。复杂任务主动用 query_knowledge_skills 补查。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
       "parameters": {
         "/properties/brief": {
           "title": "设计需求摘要",
@@ -44,7 +44,11 @@
           "description": "路由时为命中的 1–4 项上游游戏开发技能附带可执行摘要与章节目录（默认 true）。"
         },
         "/properties/semanticClassification": {
-          "description": "当前 Agent 的结构化语义分类 { primaryGenre, secondaryGenres[], coreMechanics[], focusAreas[], requestedUpstreamSkills[], reasoning }。规划室内外空间语义与玩法路由时请尽量提供（如 primaryGenre:\"isometric-arpg\", coreMechanics:[\"npc_escort\",\"companion_guide\"]）。"
+          "description": "结合上下文判断实际经过的空间，排除否定、比喻、远景。提交 spaceSegments:[{id,label,semantics:outdoor_terrain|indoor_room,rationale}]，按顺序绑定 meta.spacePlan。 当前 Agent 的结构化语义分类 { primaryGenre, secondaryGenres[], coreMechanics[], focusAreas[], requestedUpstreamSkills[], reasoning }。规划室内外空间语义与玩法路由时请尽量提供（如 primaryGenre:\"isometric-arpg\", coreMechanics:[\"npc_escort\",\"companion_guide\"]）。"
+        },
+        "/properties/flowSource": {
+          "title": "原始文档需求",
+          "description": "建图前由原文独立摘录 {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}。text 只含可随图保存的原文片段。对白逐字保留，指定触发时提供类型和来源。"
         }
       }
     },
@@ -146,6 +150,10 @@
         "/properties/limit": {
           "title": "日志条数上限",
           "description": "audit 模式返回条数上限（1–100）。"
+        },
+        "/properties/semanticClassification": {
+          "title": "语义计划",
+          "description": "结合上下文判断实际经过的空间，排除否定、比喻、远景。提交 spaceSegments:[{id,label,semantics:outdoor_terrain|indoor_room,rationale}]，按顺序绑定 meta.spacePlan。 "
         }
       }
     },
@@ -251,6 +259,10 @@
         "/properties/preflightOnly": {
           "title": "仅预检不保存",
           "description": "传 true 只执行完整预检并返回 preflight 与 surgicalPatch，不写入地图库。"
+        },
+        "/properties/flowSource": {
+          "title": "原始文档需求",
+          "description": "建图前由原文独立摘录 {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}。text 只含可随图保存的原文片段。对白逐字保留，指定触发时提供类型和来源。"
         }
       }
     },
@@ -312,7 +324,7 @@
       }
     },
     "validate_and_analyze": {
-      "description": "收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 执行结构/事件/引用/state 校验、NPC 行为与路线可达/门控恢复检查、双向室内外空间语义硬校验（spaceId 绑定、户外禁 Room、室内禁被吞、接缝寻路可达）、动态可达与视觉表现完整度 visualCompleteness（含美术/特效需求表 requirementTable 与预算）。错误附 preflight.correctExample 与 surgicalPatch 支持只改出错字段修复；节奏与热力排除友方 NPC，pacingSummary.npcCompanionSummary 提供标注为估计值的 NPC 同行时长估计。",
+      "description": "须检查 flowAudit.status。未提供原文、清单或实播证据均不可宣称完整。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 执行结构/事件/引用/state 校验、NPC 行为与路线可达/门控恢复检查、双向室内外空间语义硬校验（spaceId 绑定、户外禁 Room、室内禁被吞、接缝寻路可达）、动态可达与视觉表现完整度 visualCompleteness（含美术/特效需求表 requirementTable 与预算）。错误附 preflight.correctExample 与 surgicalPatch 支持只改出错字段修复；节奏与热力排除友方 NPC，pacingSummary.npcCompanionSummary 提供标注为估计值的 NPC 同行时长估计。",
       "parameters": {
         "/properties/key": {
           "title": "地图标识",
@@ -341,6 +353,14 @@
         "/properties/includeCapabilityCatalog": {
           "title": "附带能力目录",
           "description": "传 true 强制附带运行时能力目录（合法触发器/动作、参数与示例）。"
+        },
+        "/properties/flowSource": {
+          "title": "原始文档需求",
+          "description": "建图前由原文独立摘录 {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}。text 只含可随图保存的原文片段。对白逐字保留，指定触发时提供类型和来源。"
+        },
+        "/properties/flowPlayback": {
+          "title": "试玩证据",
+          "description": "传入真实试玩 view3d.getFlowPlayback()，核对实际触发、逐句播放与结束记录。"
         }
       }
     },

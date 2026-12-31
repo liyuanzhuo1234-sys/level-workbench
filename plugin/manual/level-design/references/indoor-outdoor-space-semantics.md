@@ -2,6 +2,8 @@
 
 ## 速查清单（必读硬约束）
 
+先按原文的叙述对象、动作、否定与转折判断玩家实际经过何处，区分远景、拒绝项和真正场景。用 semanticClassification.spaceSegments 提交有序数组，每段写 id、label、semantics、rationale。花园庭院可为露天地形，也可为有顶温室。封闭矿井用室内空间，露天采坑用自由地形。词表只提供候选，明确语义计划优先。用同一 id 在 meta.spacePlan.segments 绑定真实 spaceId，禁止省去计划段或改换空间类型。
+
 - **双向铁律**：森林/山谷/峡谷/河岸/荒野/露天遗迹/户外道路战斗区必须用自由地块 `terrain.surfaces`(`walkable:true`)，严禁 Room（无顶 Room、`wallHeight:0`、隐藏墙、全开边 Room 均违规）。明确建筑内部（神殿内殿/神殿内部/主殿/地下室/地宫/封闭神殿）必须用真实 Room：`spaceType:"indoor"`、`roofCoverage:"covered"`、`wallHeight>0` 完整围墙、`objects` 中 `kind:"roof"`（或上层楼板）覆盖 ≥60% 且 `baseHeight` ≥ 门高。室内段绑地形面、户外段绑 Room 均报硬错误。
 - **绑定真实空间 ID**：在 `meta.spacePlan.segments` 按流程顺序写 `[{"id":"seg_forest","label":"森林","semantics":"outdoor_terrain","spaceId":"ts_forest"},{"id":"seg_temple","label":"神殿内殿","semantics":"indoor_room","spaceId":"r_temple"}]`（spaceId 必须是该段真实 `terrain.surfaces[].id` 或 `rooms[].id`）。meta.spacePlan.segments 非空时以它为准，否则看 meta.designIntent.spaceSemantics.segments；有 segments 时每段都要有 spaceId。
 - **接缝可达硬校验**：相邻段在统一多层寻路下必须连通。门 doors 中点落在 Room 边线上（容差 0.08m，floorId 匹配）、width≥1.8、可开启（initial:open 或有玩家可达开门规则）；地形面延伸到门槛，室外地面高差 ≤0.45m；屋顶 baseHeight ≥ 门高不挡门洞。

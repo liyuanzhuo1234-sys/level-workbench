@@ -64,7 +64,7 @@
     const src = rawMap && typeof rawMap === 'object' ? rawMap : {};
     const clean = {
       schemaVersion: src.schemaVersion ?? 1,
-      meta: pickKeys(src.meta, ['title', 'subtitle', 'units', 'bounds', 'player', 'camera', 'combat', 'pacing', 'flowManifest', 'spacePlan','questGuide']) || {},
+      meta: pickKeys(src.meta, ['title', 'subtitle', 'units', 'bounds', 'player', 'camera', 'combat', 'pacing', 'flowManifest', 'flowSource', 'spacePlan','questGuide']) || {},
       floors: (src.floors || []).map(f => pickKeys(f, ['id', 'name', 'elevation', 'height'])).filter(Boolean),
       rooms: (src.rooms || []).map(r => pickKeys(r, [
         'id', 'name', 'floorId', 'kind', 'spaceType', 'roofCoverage', 'wallHeight', 'ceilingHeight',
@@ -122,7 +122,7 @@
       }),
       vfx: (src.vfx || []).map(v => pickKeys(v, [
         'id', 'name', 'kind', 'position', 'radius', 'count', 'color', 'secondaryColor',
-        'size', 'speed', 'opacity', 'loop', 'active', 'groundSnap', 'intentCategory', 'purpose', 'assetHint',
+        'size', 'speed', 'opacity', 'loop', 'durationSec', 'active', 'groundSnap', 'intentCategory', 'purpose', 'assetHint',
       ])).filter(Boolean),
       storyNodes: (src.storyNodes || []).map(n => pickKeys(n, includeReviewMemos
         ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius','guideTargetId','retryTargetId', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'onFailActions', 'failOnNpcFail', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag', 'review']

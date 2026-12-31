@@ -7170,14 +7170,83 @@
   const flowArray = a => Array.isArray(a) ? a : [];
   const dialogueList = data => Array.isArray(data?.dialogues) ? data.dialogues.filter(Boolean) : [];
   const hasText = s => typeof s === 'string' && s.trim().length > 0;
-  function auditFlowManifest(data) {
+  function auditFlowManifest(data, opts={}) {
     const manifest = data.meta?.flowManifest;
     const items = Array.isArray(manifest?.items) ? manifest.items : [];
     const issues = [], missingRequired = [], seen = new Set();
     let implementedCount = 0;
-    if (manifest===undefined) return {ok:true, structurallyValid:true, complete:true,total:0,implementedCount,missingRequired,issues};
+    const source = opts.source || data.meta?.flowSource;
+    const requirements = flowArray(source?.items);
+    const playback = opts.playback;
+    const evidence = [], pending = [];
+    const sourceProvided = requirements.length>0;
+    const error = (itemId,code,msg)=>issues.push({itemId,code,msg});
+    if (source && !sourceProvided) error('flowSource','flow-source-empty','原始需求清单为空');
+    for(const req of requirements) {
+      if (!req?.id || requirements.filter(x=>x?.id===req.id).length!==1) {
+        error('flowSource','flow-source-invalid','原始需求必须有唯一 ID');continue;
+      }
+      const mapped=items.find(it=>it?.id===req.id);
+      if (!mapped && req.required!==false) {
+        missingRequired.push({id:req.id,summary:req.summary,missingReason:'原始需求没有对应流程项'});
+        error(req.id,'flow-source-unmapped','未在流程清单中找到原始需求 '+req.id);
+      } else if(mapped && (mapped.kind!==req.kind || (req.required!==false && mapped.required===false))) {
+        error(req.id,'flow-source-changed','不允许修改原始类别或降级为可选');
+      }
+    }
+    if(manifest===undefined) return {ok:false,structurallyValid:!issues.length,complete:false,status:'no_manifest',
+      sourceProvided,total:0,implementedCount,missingRequired,issues,evidence,pending:['缺少流程清单，未验证']};
     const events = [...flowArray(data.events),...flowArray(data.links)].filter(Boolean);
     const dialogues = dialogueList(data);
+    // Derive live entry points from exactly the rules the player can fire. A completion
+    // callback alone cannot root a dialogue chain. Keep the parent for runtime replay.
+    const incoming=new Map(), roots=new Set(), chains=[];
+    const edge=(id,origin,parent=null,triggerType='',from=[])=>{
+      if(!id)return;
+      const path={origin,parent,triggerType,from};
+      if(!incoming.has(id))incoming.set(id,[]);
+      incoming.get(id).push(path);
+      if(parent)chains.push([parent,id]);else roots.add(id);
+    };
+    const fromActions=(acts,...context)=>{
+      for(const a of flowArray(acts)) if(a?.type==='play_dialogue')edge(a.dialogueId,...context);
+    };
+    const srcIds=new Set(['objects','rooms','enemies','storyNodes','doors','cutscenes','dialogues','vfx','art'].flatMap(k=>flowArray(data[k]).map(x=>x?.id)).concat(flowArray(data.terrain?.surfaces).map(x=>x?.id)));
+    for(const r of collectTriggerRules(data)){
+      if(!TRIGGER_TYPE_MAP.has(r.triggerType)||!r.from.every(id=>srcIds.has(id)))continue;
+      if(r.triggerType==='dialogue_complete') {
+        for(const id of r.from)fromActions(r.actions,r.id,id,r.triggerType,r.from);
+      } else fromActions(r.actions,r.id,null,r.triggerType,r.from);
+    }
+    for(const d of dialogues){
+      edge(d.nextDialogueId,'@after/'+d.id,d.id);
+      fromActions(d.onCompleteActions,'@after/'+d.id,d.id);
+    }
+    for(const n of flowArray(data.storyNodes))for(const k of ['onEnterActions','onCompleteActions','onFailActions'])
+      fromActions(n?.[k],'@story/'+n?.id+'/'+k,null,k,[n?.id]);
+    for(const n of flowArray(data.enemies))for(const p of flowArray(n?.behavior?.routePoints))
+      fromActions(p?.stay?.onArriveActions,'@stay/'+n.id,null,'npc_stay',[n.id]);
+    for(const c of flowArray(data.cutscenes))for(const t of flowArray(c?.tracks))
+      if(t?.type==='signal')fromActions(t.actions,'cs_sig_'+c.id,null,'cutscene',[c.id]);
+    for(let i=0;i<dialogues.length;i++)for(const [parent,id] of chains)if(roots.has(parent))roots.add(id);
+    const history=flowArray(playback?.dialogueHistory);
+    const fired=new Set(flowArray(playback?.firedRules));
+    function played(id,before,via,seen=new Set()){
+      if(seen.has(id))return false;
+      const d=dialogues.find(x=>x.id===id), lines=flowArray(d?.lines);
+      if(!lines.length)return false;
+      for(let i=0;i+lines.length<=before;i++){
+        const h=history[i], path=via.find(p=>p.origin===h?.origin);
+        if(!path || !h || h.origin==='@preview' || (!path.origin.startsWith('@after/') && !fired.has(path.origin) && !flowArray(playback?.actionOrigins).includes(path.origin)))continue;
+        if(!lines.every((l,j)=>{
+          const r=history[i+j];
+          return r && r.origin===h.origin && r.dialogueId===id && r.index===j && r.speaker===l.speaker && r.text===l.text &&
+            Number.isFinite(r.startT) && Number.isFinite(r.endT) && r.endT>=r.startT && (!j || r.startT>=history[i+j-1].endT);
+        }))continue;
+        if(!path.parent || played(path.parent,i,incoming.get(path.parent)||[],new Set([...seen,id])))return i+lines.length;
+      }
+      return false;
+    }
     const entities = { eventIds: events, dialogueIds: dialogues, cutsceneIds: data.cutscenes,
       storyNodeIds: data.storyNodes, objectIds: data.objects, npcIds: data.enemies, doorIds: data.doors,
       actionIds: [...events.flatMap(e=>flowArray(e.actions)), ...dialogues.flatMap(d=>flowArray(d.onCompleteActions)),
@@ -7225,11 +7294,53 @@
             issue('flow-verbatim-mismatch','第 '+(i+1)+' 句不一致，原文 '+JSON.stringify(raw)+'，运行时 '+JSON.stringify(line));
         }
       }
+      const req=requirements.find(r=>r?.id===id);
+      if(item.kind==='dialogue'){
+        const expected=flowArray(req?.verbatimLines);
+        const str=l=>typeof l==='string'?l:l?.text;
+        if(req && (!expected.length || expected.length!==lines.length || expected.some((l,j)=>str(l)!==lines[j]?.text ||
+          (l?.speaker!==undefined && l.speaker!==lines[j]?.speaker))))
+          issue('flow-source-mismatch','运行时台词与原始文档清单不符');
+        if(req && typeof source.text==='string'){
+          let pos=0;
+          for(const l of expected){
+            const at=source.text.indexOf(str(l),pos);
+            if(at<0) issue('flow-source-text-mismatch','未在原文中按序找到台词');
+            else pos=at+str(l).length;
+          }
+        }
+        if(!bound.dialogueIds?.length)issue('flow-dialogue-required','对白必须绑定实际播放序列 dialogueIds');
+        let end=0;
+        for(const d of bound.dialogueIds||[]){
+          const paths=(incoming.get(d.id)||[]).filter(p=>(!p.parent||roots.has(p.parent)) &&
+            (!bound.eventIds?.length || bound.eventIds.some(e=>e.id===p.origin)) &&
+            (!req?.triggerType || req.triggerType===p.triggerType) &&
+            (!req?.sourceId || p.from.includes(req.sourceId)));
+          if(!paths.length)issue('flow-dialogue-unreachable',d.id+' 没有连接到指定触发入口，手动预览不算实际触发');
+          const result=played(d.id,history.length,paths);
+          const verified=!!result && result>end;
+          if(!verified && item.required!==false)pending.push(id+'/'+d.id);
+          if(result)end=result;
+          evidence.push({itemId:id,dialogueId:d.id,origins:paths.map(p=>p.origin),played:verified});
+        }
+      }else if(item.required!==false){
+        const ids=(bound.eventIds||[]).map(e=>e.id);
+        const checks=[
+          ...ids.map(x=>fired.has(x)),
+          ...(bound.storyNodeIds||[]).map(n=>flowArray(playback?.completed).includes(n.id)),
+          ...(bound.cutsceneIds||[]).map(c=>flowArray(playback?.completedCutscenes).includes(c.id)),
+          ...(bound.actionIds||[]).map(a=>flowArray(playback?.actionIds).includes(a.id))
+        ];
+        if(!checks.length || !checks.every(Boolean))pending.push(id);
+      }
       if (issues.length===start) implementedCount++;
     }
     const structurallyValid = issues.every(i=>i.code==='flow-missing');
-    const complete = structurallyValid && !missingRequired.length;
-    return {ok:complete, structurallyValid, complete, total:items.length, implementedCount, missingRequired, issues};
+    const staticOk = structurallyValid && !missingRequired.length;
+    const sourceVerified=sourceProvided && staticOk && requirements.some(r=>r?.required!==false) && (!requirements.some(r=>r?.kind==='dialogue') || hasText(source?.text)) && items.every(i=>i?.required===false || requirements.some(r=>r?.id===i?.id));
+    const complete=sourceVerified && !!playback && !pending.length;
+    const status=!staticOk?'invalid_or_missing':!sourceVerified?'source_unverified':!playback?'playback_required':pending.length?'playback_incomplete':'verified';
+    return {ok:complete, structurallyValid, staticOk, complete, sourceProvided,sourceVerified,status,total:items.length, implementedCount, missingRequired, issues,evidence,pending};
   }
 
   function validateDialogues(data) {
@@ -7532,11 +7643,19 @@
 
   // Extract ordered spatial flow segments from natural language for Design Intent planning.
   function parseSpaceSemanticsForBrief(brief, semanticClassification = null) {
-    const text = String(brief || '');
+    const original = String(brief || '');
+    const excluded = [];
+    const text = original.replace(/(?:不要|不需要|不用|不含|排除|避开|取消|去掉|禁止|没有|勿加|不做|不建|不经过|不设置|不包括|无需|\b(?:no|without|avoid|exclude)\b)[^。；，,;.!！？?\n]*?(?=但|改为|换成|而是|只要|保留|改成|改用|改做|[。；，,;.!！？?\n]|$)/gi, clause=>{
+      excluded.push(clause);return ' ';
+    });
+    const supplied = semanticClassification?.spaceSegments ?? semanticClassification?.spacePlan?.segments;
+    const agentPlan = Array.isArray(supplied);
     const scText = semanticClassification && typeof semanticClassification === 'object'
       ? [...(semanticClassification.focusAreas || []), ...(semanticClassification.coreMechanics || [])].join(' ')
       : '';
     const patterns = [
+      { re:/花园庭院|露天庭院|庭院花园|花园|庭院|雪山山脊|山脊|雪山|露天矿井|露天矿场|露天矿坑|garden courtyard|snowy ridge/gi,sem:'outdoor_terrain',label:m=>m,slug:'landscape' },
+      { re:/地下矿井|矿井|矿洞|矿道|井下巷道|mine shaft|underground mine/gi,sem:'indoor_room',label:m=>m,slug:'mine' },
       { re: /露天遗迹|露天神殿|露天废墟/g, sem: 'outdoor_terrain', label: m => m, slug: 'open_ruins' },
       { re: /森林|密林|树林|林地/g, sem: 'outdoor_terrain', label: m => m, slug: 'forest', canonical: 'forest' },
       { re: /峡谷|裂谷|山谷|河谷|溪谷/g, sem: 'outdoor_terrain', label: m => m, slug: 'canyon', canonical: m => /山谷/.test(m) ? 'valley' : 'canyon' },
@@ -7612,15 +7731,26 @@
     }
     segments.forEach(s => { delete s._canonical; });
 
+    if (agentPlan) {
+      segments.length=0;
+      for(const [idx,s] of supplied.entries()){
+        const label=String(s?.label || s?.name || '').trim();
+        if(label && excluded.some(chunk=>chunk.includes(label)) && !text.includes(label)) continue;
+        const semantics=normalizeSpaceSemanticsKind(s?.semantics || s?.kind);
+        segments.push({id:s?.id || 'segment_'+(idx+1), label, semantics:semantics||'invalid',
+          expectedSpace:semantics==='outdoor_terrain'?'terrain_surface':'room',
+          spaceId:s?.spaceId||null, rationale:String(s?.rationale||'')});
+      }
+    }
     const hasOutdoor = segments.some(s => s.semantics === 'outdoor_terrain');
     const hasIndoor = segments.some(s => s.semantics === 'indoor_room');
     const isDiabloLike = /(暗黑|黑暗奇幻|dark[- ]?fantasy|diablo|arpg|slate|圣殿|神殿|峡谷)/i.test(text);
     return {
-      version: 1,
+      version: 2, source:agentPlan?'agent':'suggestion', excluded,
       indoorOutdoorMix: hasOutdoor && hasIndoor,
       hasOutdoorFlow: hasOutdoor,
       hasExplicitInterior: hasIndoor,
-      outdoorSemantics: hasOutdoor || isDiabloLike ? 'free_terrain' : null,
+      outdoorSemantics: hasOutdoor || (isDiabloLike && !agentPlan && !excluded.length) ? 'free_terrain' : null,
       segments,
       hardRule: {
         outdoor: '户外流程段（森林/山谷/峡谷/河岸/荒野/露天遗迹/道路与战斗区）必须使用自由地块 terrain.surfaces（walkable:true），严禁使用 Room（包括 spaceType:outdoor、无顶 roofCoverage:open、wallHeight:0 或隐藏墙 Room）替代。',
@@ -7628,9 +7758,9 @@
         seam: '室内外交错时每一段都必须绑定真实空间 ID：在地图 meta.spacePlan.segments[] 写入 { id, label, semantics:"outdoor_terrain"|"indoor_room", spaceId }，使 spaceId 等于该段真实 terrain.surfaces[].id 或 rooms[].id；相邻段（尤其室内外接缝）之间必须物理连通（门中点贴在 Room 外墙边上，地形面延伸或衔接至门口，高差≤0.45m，或坡道/楼梯/桥梁连通）。',
         compatibility: '旧地图（未声明 meta.spacePlan 且 meta.designIntent.spaceSemantics 无 segments）不会触发新硬约束，也不会被自动重构；不设 meta.allowOutdoorRooms 时不得通过无顶 Room 绕过。',
       },
-      guidance: segments.length
+      guidance: (agentPlan?'按 Agent 语义计划核对真实空间。':'以下仅为候选。请按原文语境、否定和过渡关系判断空间，用 semanticClassification.spaceSegments 提交实际计划。') + (segments.length
         ? `识别到 ${segments.length} 个流程空间段：${segments.map(s => `${s.label}→${s.semantics === 'outdoor_terrain' ? '自由地块 terrain.surfaces' : '室内 Room'}`).join('，')}。建图时同步填写 meta.spacePlan.segments 绑定每段真实 spaceId，并保证接缝可达；validate_and_analyze 会做双向硬校验（户外禁 Room、室内禁被地形吞掉、spaceId 必须真实存在、接缝寻路必须可达）。`
-        : '按设计语义判定每段室内外属性：自然户外使用 terrain.surfaces，明确建筑内部使用 Room，并在 meta.spacePlan.segments 中绑定真实空间 ID。',
+        : '按设计语义判定每段室内外属性：自然户外使用 terrain.surfaces，明确建筑内部使用 Room，并在 meta.spacePlan.segments 中绑定真实空间 ID。'),
     };
   }
 
@@ -7949,8 +8079,21 @@
   function validateSpacePlanSemantics(data, opts = {}) {
     const errors = [];
     if (!data || typeof data !== 'object') return errors;
-    if (data.meta?.allowOutdoorRooms === true && !opts.force) return errors;
+    const contract=data.meta?.designIntent?.spaceSemantics;
+    if (data.meta?.allowOutdoorRooms === true && !opts.force && contract?.source!=='agent') return errors;
     const segments = resolveSpacePlanSegments(data);
+    if(contract?.source==='agent' && Array.isArray(contract.segments)) {
+      const bound=data.meta?.spacePlan?.segments || (Array.isArray(data.meta?.spacePlan)?data.meta.spacePlan:[]);
+      const seen=new Set();
+      for(const s of contract.segments){
+        const mapped=Array.isArray(bound)?bound.filter(b=>b?.id===s?.id):[];
+        if(!s?.label || !s.id || seen.has(s.id) || mapped.length!==1 || !normalizeSpaceSemanticsKind(s.semantics) ||
+          normalizeSpaceSemanticsKind(mapped[0].semantics)!==normalizeSpaceSemanticsKind(s.semantics) ||
+          (s.spaceId && mapped[0].spaceId!==s.spaceId))
+          errors.push({code:'space-intent-mismatch',id:s?.id||'spacePlan',msg:'空间计划未按原语义逐段绑定 '+(s?.label||s?.id||'')});
+        seen.add(s?.id);
+      }
+    }
     const rooms = data.rooms || [];
     const surfaces = data.terrain?.surfaces || [];
     const roomById = new Map(rooms.map(r => [r.id, r]));
@@ -8085,6 +8228,7 @@
   }
 
   // Non-blocking warnings for legacy maps that look like outdoor flow built from Rooms.
+
   function collectSpaceSemanticWarnings(data) {
     const warnings = [];
     if (!data || data.meta?.allowOutdoorRooms === true) return warnings;
@@ -21690,7 +21834,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         intentCategory: 'gameplay_feedback',
         scenario: '机关启动 / 拉杆激活',
         vfxKind: 'magic_circle',
-        params: { radius: 2.8, count: 36, color: '#39f0d8', speed: 1.4, loop: true, active: false },
+        params: { radius: 2.8, count: 36, color: '#39f0d8', speed: 1.4, loop: false, durationSec:1.2, active: false },
         binding: { triggerType: 'interact（绑定 events[] 中同一规则）', onAction: { type: 'set_vfx', active: true }, endBinding: '短时演出 vfx 轨道 endT 关闭 + 末尾 signal set_vfx false' },
         formalAssetNeed: { assetType: '机关启动符文序列帧 + 齿轮/石块震动反馈材质', description: '高亮边缘光与清晰扩散波，持续 0.8-2s 后回落为低亮度常亮指示。', priority: 'medium' },
       },
@@ -21699,7 +21843,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         scenario: '区域解锁 / 封印解除（空间状态改变）',
         vfxKind: 'ring_wave',
         artKind: 'altar',
-        params: { radius: 4.5, color: '#ffd166', secondaryColor: '#ffffff', speed: 1.8, active: false },
+        params: { radius: 4.5, color: '#ffd166', secondaryColor: '#ffffff', speed: 1.8, loop:false, durationSec:.85, active: false },
         binding: { triggerType: 'unlock_node / set_door / set_object_state 同一触发事件', onAction: { type: 'set_vfx', active: true }, artRevealAction: { type: 'set_art_visible', visible: true }, offAction: { type: 'set_vfx', active: false } },
         formalAssetNeed: { assetType: '解锁冲击波扩散贴图 + 封印符文碎裂特效贴图', description: '强调「由锁定变为可通行」的方向性外扩波纹与颜色从紫转金。', priority: 'high' },
       },
@@ -21707,7 +21851,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         intentCategory: 'gameplay_feedback',
         scenario: '攻击 / 陷阱预警与目标状态变化',
         vfxKind: 'ring_wave',
-        params: { radius: 3.4, color: '#ff5a3c', count: 24, active: false },
+        params: { radius: 3.4, color: '#ff5a3c', count: 24, loop:false, durationSec:.85, active: false },
         extraAction: { type: 'damage_area', at: '[x, z]', radius: 3, telegraphSec: 1.0, damage: 18 },
         binding: { triggerType: 'boss_phase / enter_zone / 攻击计时触发', note: '优先使用 damage_area 内置红圈预警（纯白盒模式也可见），ring_wave 作辅助扩散层' },
         formalAssetNeed: { assetType: '地面危险预警贴花（外圈刻度+内圈填充进度）+ 爆发冲击帧动画', description: 'Primary Read 最高对比层级，预警时长严格等于 telegraphSec。', priority: 'high' },
@@ -21729,7 +21873,7 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         scenario: '封印解除 / 环境变化 / 关键道具出现',
         vfxKind: 'ring_wave',
         artKind: 'crystal',
-        params: { radius: 4.2, color: '#ffd166', active: false },
+        params: { radius: 4.2, color: '#ffd166', loop:false, durationSec:.85, active: false },
         artParams: { kind: 'crystal', visible: false, components: [{ shape: 'crystal_spire', height: 2.6, radius: 0.5 }], animation: { type: 'bob', speed: 1.5, amplitude: 0.18 } },
         cutsceneTrack: { type: 'signal', t: 1.0, onceOnSkip: true, actions: [{ type: 'set_art_visible', visible: true }] },
         binding: { triggerType: 'play_cutscene（信号轨道控制道具出现，正式事件持久化世界状态）', note: 'previewOnly 预览默认跳过 signal 以保持状态纯净，因此同时配置 vfx 轨道保证预览可见' },
@@ -21896,7 +22040,8 @@ function buildOfflineDraftFromBriefCore(rawBrief, opts = {}) {
         size: 0.24,
         speed: style.speed,
         opacity: style.opacity,
-        loop: true,
+        loop: row.category==='space_atmosphere' || row.category==='visual_guidance',
+        ...(['gameplay_feedback','story_performance'].includes(row.category)?{durationSec:style.kind==='ring_wave' ? .85 : 1.5}:{}),
         active: false,
         seed: 100 + (parseInt(keyHash.slice(0, 4), 36) % 900),
         intentCategory: row.category,

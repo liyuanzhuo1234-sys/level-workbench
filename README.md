@@ -2,7 +2,7 @@
 
 [2.0.1 返修与验收记录](tests/acceptance-2.0.1.md) · [变更记录](plugin/CHANGELOG.md)
 
-**原作 [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) 的作者是关卡形态要乐奈。** 本仓库收录基于原作改编的 Cindy 插件 v2.4.0 和独立的引擎导入器源码。
+**原作 [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) 的作者是关卡形态要乐奈。** 本仓库收录基于原作改编的 Cindy 插件 v2.4.1 和独立的引擎导入器源码。
 
 Required Notice: Copyright 2026 关卡形态要乐奈 (lchm2th@foxmail.com)
 

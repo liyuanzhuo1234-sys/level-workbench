@@ -2666,9 +2666,9 @@
     }
 
     let dialogueHud;
-    function showLine(d, index) {
+    function showLine(d, index, origin) {
       const p = gl.playtest, l = d.lines[index];
-      const history = {dialogueId:d.id,index,speaker:l.speaker,text:l.text,startT:p.dialogueTime,endT:null};
+      const history = {dialogueId:d.id,index,origin,speaker:l.speaker,text:l.text,startT:p.dialogueTime,endT:null};
       p.dialogueHistory.push(history);
       p.activeDialogue = {...history,speakerId:l.speakerId,walkAndTalk:d.walkAndTalk===true,
         advanceMode:d.advanceMode || 'duration',durationSec:l.durationSec ?? Math.min(12,2.5+l.text.length*.08)};
@@ -2683,12 +2683,12 @@
       dialogueHud.textContent=l.speaker+'：'+l.text+(d.advanceMode==='interact'?'   [F ▸]':'');
       dialogueHud.scrollTop=0;
     }
-    function playDialogue(id) {
+    function playDialogue(id, origin='@preview') {
       const d = state.data?.dialogues?.find(x=>x.id===id);
       if (!d?.lines?.length) return false;
       const p=gl.playtest;
-      if (p.activeDialogue) p.dialogueQueue.push(d);
-      else showLine(d,0);
+      if (p.activeDialogue) p.dialogueQueue.push({d,origin});
+      else showLine(d,0,origin);
       return true;
     }
     function advanceDialogue() {
@@ -2696,17 +2696,17 @@
       if (!a) return false;
       const d=state.data.dialogues.find(x=>x.id===a.dialogueId);
       p.dialogueHistory[p.dialogueHistory.length-1].endT=p.dialogueTime;
-      if (a.index+1<d.lines.length) showLine(d,a.index+1);
+      if (a.index+1<d.lines.length) showLine(d,a.index+1,a.origin);
       else {
         p.completedDialogues.add(d.id);
         p.activated.add(d.id);
-        executeCutsceneActions(d.onCompleteActions);
+        executeCutsceneActions(d.onCompleteActions,'@after/'+d.id);
         for (const r of G.collectTriggerRules(state.data))
           if (r.triggerType==='dialogue_complete' && r.from.includes(d.id)) checkRuleConditionAndFire(r);
-        if (d.nextDialogueId) playDialogue(d.nextDialogueId);
+        if (d.nextDialogueId) playDialogue(d.nextDialogueId,'@after/'+d.id);
         p.activeDialogue=null;
         dialogueHud.hidden=true;
-        if (p.dialogueQueue.length) showLine(p.dialogueQueue.shift(),0);
+        if (p.dialogueQueue.length) {const q=p.dialogueQueue.shift(); showLine(q.d,0,q.origin);}
       }
       return true;
     }
@@ -2724,7 +2724,7 @@
       if (!force && gl.playtest.mapSig === sig) return;
       gl.playtest.mapSig = sig;
       questCache=questInfo=null;
-      Object.assign(gl.playtest,{activeDialogue:null, dialogueHistory:[], dialogueQueue:[], completedDialogues:new Set(),dialogueTime:0});
+      Object.assign(gl.playtest,{activeDialogue:null, actionOrigins:new Set(), actionIds:new Set(), dialogueHistory:[], dialogueQueue:[], completedDialogues:new Set(),dialogueTime:0});
       if (dialogueHud) dialogueHud.hidden=true;
       gl.playtest._npcSpCache = null;
       gl.playtest._npcSpCacheKey = '';
@@ -3414,7 +3414,10 @@
 
       // 2. Scripted event actions (not run on plate revert)
       if (!revert) {
+        const origin=rule.triggerType==='npc_stay'?'@stay/'+rule.from[0]:rule.id;
+        gl.playtest.actionOrigins?.add(origin);
         for (const act of rule.actions || []) {
+          if(act.id)gl.playtest.actionIds?.add(act.id);
           if (act.type === 'move_npc') {
             const npc = gl.playtest.npcs.get(act.targetId);
             const room = act.toRoomId ? (data.rooms || []).find(r => r.id === act.toRoomId) : null;
@@ -3497,7 +3500,7 @@
               msgs.push(`🌀 已传送至 ${room?.name || '目标点'}`);
             }
           } else if (act.type === 'play_dialogue') {
-            playDialogue(act.dialogueId);
+            playDialogue(act.dialogueId,origin);
           } else if (act.type === 'show_message') {
             msgs.push(`📢 ${act.text || rule.name}`);
           } else if (act.type === 'play_cutscene') {
@@ -3624,10 +3627,10 @@
       return true;
     }
 
-    function findBestWalkInteraction() {
+    function findBestWalkInteraction(at=null) {
       const data = state.data;
       if (!data) return null;
-      const px = gl.cam.x, pz = -gl.cam.z, py = gl.walkState.footY;
+      const px = at?.x ?? gl.cam.x, pz = at?.z ?? -gl.cam.z, py = at?.y ?? gl.walkState.footY;
       const interactR = Math.max(2.4, Number(data.meta?.player?.interactionRange) || 2.0);
       const killR = 3.2;
       const rules = G.collectTriggerRules ? G.collectTriggerRules(data) : [];
@@ -6442,9 +6445,9 @@
     }
 
     // === Procedural Real-Time Cutscene Sequencer ===
-    function executeCutsceneActions(actions) {
+    function executeCutsceneActions(actions, origin) {
       if (!Array.isArray(actions) || !actions.length) return;
-      executeRuleNow({ id: `cs_sig_${gl.cutscene.id}`, name: gl.cutscene.data?.name || '演出事件', triggerType: 'cutscene', actions }, { revert: false });
+      executeRuleNow({ id: origin || `cs_sig_${gl.cutscene.id}`, name: gl.cutscene.data?.name || '演出事件', triggerType: 'cutscene', actions }, { revert: false });
     }
 
     function captureCutsceneSnapshot() {
@@ -6460,7 +6463,7 @@
       }
       const vfx = new Map();
       if (gl.vfxRuntime?.emitters) {
-        for (const e of gl.vfxRuntime.emitters.values()) vfx.set(e.id, Boolean(e.active));
+        for (const e of gl.vfxRuntime.emitters.values()) vfx.set(e.id, {on:Boolean(e.active),age:e.age});
       }
       const lights = new Map();
       if (gl.artRuntime?.lights) {
@@ -6494,7 +6497,7 @@
         }
       }
       if (gl.vfxRuntime?.setActive) {
-        for (const [id, act] of snap.vfx.entries()) gl.vfxRuntime.setActive(id, act);
+        for (const [id, act] of snap.vfx.entries()) gl.vfxRuntime.setActive(id, act.on,act.age);
       }
       if (gl.artRuntime?.lights) {
         for (const [id, intensity] of snap.lights.entries()) {
@@ -6560,7 +6563,7 @@
         }
       }
       for (const vs of ev.vfxStates || []) {
-        gl.vfxRuntime?.setActive(vs.targetId, vs.active);
+        gl.vfxRuntime?.setActive(vs.targetId, vs.active,vs.t);
       }
       for (const lt of ev.lights || []) {
         const lEntry = gl.artRuntime?.lights?.find(x => x.id === lt.targetId);
@@ -6795,7 +6798,7 @@
               gl.story.failNotified.add(node.id);
               showPlaytestBanner(`✖ 任务失败：${node.title || node.id}${failedByNpc.failedReason ? '（' + failedByNpc.failedReason + '）' : ''}`, true);
             }
-            if (Array.isArray(node.onFailActions) && node.onFailActions.length) executeCutsceneActions(node.onFailActions);
+            if (Array.isArray(node.onFailActions) && node.onFailActions.length) executeCutsceneActions(node.onFailActions,'@story/'+node.id+'/onFailActions');
             changed = true;
           }
         }
@@ -6803,7 +6806,7 @@
         const mk = gl.storyMarkers.get(node.id);
         if (mk) {
           mk.children[1].rotation.y += dt * 1.6;
-          mk.visible = !gl.story.completed.has(node.id) && !gl.story.failed.has(node.id);
+          mk.visible = prereqsOk && !gl.story.completed.has(node.id) && !gl.story.failed.has(node.id);
         }
         if (gl.story.failed.has(node.id) || !prereqsOk) continue;
 
@@ -6817,7 +6820,7 @@
             gl.story.activeNodeId = node.id;
             changed = true;
             showPlaytestBanner(`📍 任务节点 ${node.step || ''}: ${node.title || node.id}`, false);
-            if (Array.isArray(node.onEnterActions) && node.onEnterActions.length) executeCutsceneActions(node.onEnterActions);
+            if (Array.isArray(node.onEnterActions) && node.onEnterActions.length) executeCutsceneActions(node.onEnterActions,'@story/'+node.id+'/onEnterActions');
             const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
             for (const r of rules) if (r.triggerType === 'node_enter' && (r.from || []).includes(node.id)) executeRuleNow(r);
           }
@@ -6832,7 +6835,7 @@
             gl.story.completed.add(node.id);
             changed = true;
             showPlaytestBanner(`✓ 完成节点：${node.title || node.id}`, false);
-            if (Array.isArray(node.onCompleteActions) && node.onCompleteActions.length) executeCutsceneActions(node.onCompleteActions);
+            if (Array.isArray(node.onCompleteActions) && node.onCompleteActions.length) executeCutsceneActions(node.onCompleteActions,'@story/'+node.id+'/onCompleteActions');
             const rules = G.collectTriggerRules ? G.collectTriggerRules(state.data) : [];
             for (const r of rules) if (r.triggerType === 'node_complete' && (r.from || []).includes(node.id)) executeRuleNow(r);
             if (gl.story.activeNodeId === node.id) {
@@ -7153,6 +7156,33 @@
       const pos=node.position;
       return pos && {id:node.id,nodeId:node.id,x:pos[0],z:pos[1],y:pos[2]||0};
     }
+    function findQuestPath(start,goal,overrides) {
+      const S=window.WorkbenchSpatial, data=state.data;
+      const options={overrides,fromPlayer:true};
+      const obj=data.objects?.find(x=>x.id===goal.id);
+      if(!obj)return S.findUnifiedMultiLayerNavPath(data,start,goal,options);
+      const rt=G.resolveRuntimeObject(data,obj,{overrides,liveCrates:gl.playtest.crates});
+      if(!rt?.solid || !rt.present || rt.interactable===false)
+        return S.findUnifiedMultiLayerNavPath(data,start,goal,options);
+      const reach=Math.max(2.4,Number(data.meta?.player?.interactionRange)||2);
+      const graph=S.buildSpatialNavGraph(data,options);
+      const blockers=S.collectUnifiedBlockers(data,goal.y,{overrides,ignoreCrateId:goal.id,liveCrates:gl.playtest.crates});
+      const angle=Math.atan2(start.z-goal.z,start.x-goal.x);
+      // Search from the player's side first, then around the entire footprint. Use
+      // the same candidate selection as F, including competing interactables.
+      for(const r of [reach-.22,reach*.68,reach-.025,reach*.42]){
+        for(let i=0;i<16;i++){
+          const a=angle+(i%2?-1:1)*Math.ceil(i/2)*Math.PI/8;
+          const x=goal.x+r*Math.cos(a),z=goal.z+r*Math.sin(a);
+          if(S.segmentBlocked(x,z,goal.x,goal.z,blockers,.03))continue;
+          const path=S.findUnifiedMultiLayerNavPath(data,start,{x,z,y:goal.y},{...options,graph});
+          const end=path?.[path.length-1];
+          if(!end || Math.abs(end.y-goal.y)>2.2 || findBestWalkInteraction(end)?.entityId!==goal.id)continue;
+          return path;
+        }
+      }
+      return null;
+    }
     function updateQuestLine(now=performance.now()) {
       if (!ctx.questGuide) return;
       if (questLine?.parent!==gl.scene) { questCache=null; questLine=null; }
@@ -7168,7 +7198,7 @@
       if (!questCache || questCache.key!==key || moved(questCache.start,start)>2 ||
         (now-questCache.t>=280 && (moved(questCache.goal,goal)>.3 || moved(questCache.start,start)>.35))) {
         const spatial=window.WorkbenchSpatial;
-        const raw=spatial.findUnifiedMultiLayerNavPath(state.data,start,goal,{overrides,fromPlayer:true});
+        const raw=findQuestPath(start,goal,overrides);
         // Drape long straight paths over uneven terrain instead of drawing through a hill.
         const path=raw?.length ? [start] : null;
         if (path) {
@@ -7184,11 +7214,13 @@
             path.push(b);
           }
         }
-        questCache={key,goal,start,t:now,path};
+        questCache={key,goal,start,t:now,path,stand:path?.[path.length-1]};
       }
       const path=questCache.path;
-      questInfo={goal,start,reachable:!!path,visible:false};
-      if (!path?.length || moved(goal,start)<.55) {
+      const stand=questCache.stand;
+      const approach=stand && moved(stand,questCache.goal)>.1;
+      questInfo={goal,start,stand,reachable:!!path,visible:false};
+      if (!path?.length || moved(approach?stand:goal,start)<.55) {
         if (questLine) questLine.visible=false;
         return;
       }
@@ -7210,7 +7242,7 @@
       }
       let prev=start, d=-((now*.0015)%.81);
       for (let i=0;i<n;i++) {
-        const pt=i===0?start:i===n-1 && moved(goal,questCache.goal)<.5?goal:path[i];
+        const pt=i===0?start:i===n-1 && !approach && moved(goal,questCache.goal)<.5?goal:path[i];
         d+=moved(pt,prev);
         geo.attributes.position.setXYZ(i,pt.x,pt.y+.15,-pt.z);
         geo.attributes.lineDistance.setX(i,d);
@@ -8683,6 +8715,14 @@
           return {...sceneStats, dirty:worldDirty, closedLeaves:gl.pickables.filter(o=>o.userData.doorLeaf && o.visible).map(o=>o.userData.id)};
         },
         playDialogue, advanceDialogue,
+        getFlowPlayback() {
+          const p=gl.playtest;
+          return {dialogueHistory:(p.dialogueHistory||[]).map(l=>({...l})), firedRules:[...p.firedRules],
+            actionOrigins:[...(p.actionOrigins||[])],actionIds:[...(p.actionIds||[])],completed:[...gl.story.completed],
+            completedCutscenes:[...(gl.cutscene.playedOnce||[])]};
+        },
+        getFlowAudit(){return G.auditFlowManifest(state.data,{playback:this.getFlowPlayback()});},
+        getVfxState(id){const e=gl.vfxRuntime?.emitters.get(id);return e && {active:e.active, visible:e.group.visible, age:e.age, loop:e.loop};},
         get playtestState() {
           return {
             activeDialogue:gl.playtest.activeDialogue ? {...gl.playtest.activeDialogue} : null,

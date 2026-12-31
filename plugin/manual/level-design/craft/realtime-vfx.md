@@ -2,6 +2,8 @@
 
 Load when authoring magic circles, converging particles, embers, mist/fog volumes, shockwave rings, energy beams, weapon slash arcs, or combat telegraph warning zones.
 
+普通交互或过任务节点无需总加光圈。优先改变物件状态与场景。必要的瞬时反馈使用 loop:false 和 durationSec，ring_wave 默认单次。仅有明确持续用途的标记才允许循环，并在交互、离开或任务结束时显式关闭。战斗预警保留正确时长。
+
 ## 1. Provenance & Evidence Scope
 - **Primary full-text studied**:
   - Blizzard *Diablo IV Quarterly Update — December 2021* (`Daniel Briggs`, Lead VFX Artist): "Gameplay First" philosophy, primary/secondary/tertiary visual read hierarchy, animated damage payloads aligned to VFX frames, artistic lighting contrast overrides over strict PBR so combat cues stay legible in both daylight and darkness.
