@@ -1,7 +1,7 @@
 {
   "name": "白盒图台",
   "description": "用自然语言设计、编辑并试玩 3D 白盒关卡，支持 NPC 带路护送、逐句对白、主线导航和离线 HTML 导出。",
-  "whenToUse": "暗黑式、暗黑破坏神类、Diablo-like、大菠萝、刷宝地牢等短提示可自主检索知识库并设计原创关卡。设计、生成或修改 3D 白盒关卡，NPC 带路、掉队等待、跟随和护送，流程文档逐项还原、原文对白、边走边说，MMO 主线任务指引与动态虚线导航，室内外和自然地形，斜俯视 ARPG 或第一人称试玩，程序化美术、特效、过场演出与节奏分析，导入预检、局部修复及离线 HTML、Unity、UE、GLB 导出。",
+  "whenToUse": "暗黑式、暗黑破坏神类、Diablo-like、大菠萝、刷宝地牢等短提示可自主检索知识库并设计原创关卡。设计、生成或修改 3D 白盒关卡，NPC 带路、掉队等待、跟随和护送，流程文档逐项还原、原文对白、边走边说，MMO 主线任务指引与动态虚线导航，室内外和自然地形，斜俯视 ARPG 或第一人称试玩，程序化美术、特效、过场演出与节奏分析，导入预检、局部修复及离线 HTML、Unity、UE、GLB 导出。 SBS 表格对白还原、主线任务文字、全屏/闲话/飘窗对白、叙事 POI 与一句话自主设计。",
   "mainView": {
     "title": "白盒图台"
   },
@@ -13,7 +13,7 @@
       "description": "将框选区修改提案送到画布校验和预览，仅用于带票据的局部提案任务，不保存地图。"
     },
     "plan_design_intent": {
-      "description": "先按语义提交 semanticClassification.spaceSegments，原件另存 flowSource。普通交互避免循环光圈。新关卡第一步传原话。读 MANUAL.md，主动用 query_knowledge_skills 查读技法。暗黑式等短提示按 adventurePlan 自主设计玩法、回报与指引。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 建立并持久化 Design Intent 并执行统一 Skill Router（无品类时不回退 ARPG）。自动返回并交付：npcBehaviorCapability（通用 NPC 带路/跟随/定点等待/护送/分段停留配置与默认值、7 态状态、触发器与动作、口语映射，无需用户知道字段名）、spaceSemantics（自动判定各段户外自由地块或室内 Room 及 meta.spacePlan 绑定规则）、capabilityCatalog（由运行时校验规则直接生成的合法触发器/动作类型、必填参数与示例）和 artVfxPlan（氛围/玩法反馈/剧情表现/视觉引导编排计划），并在 localManualReads.sections 自动精读对应规范速查。复杂任务主动用 query_knowledge_skills 补查。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
+      "description": "SBS 表用 sbsTable，按 narrativePlan.sbs 逐句核对。短提示须查读路由知识，自主补全叙事、任务文字与场景。 先按语义提交 semanticClassification.spaceSegments，原件另存 flowSource。普通交互避免循环光圈。新关卡第一步传原话。读 MANUAL.md，主动用 query_knowledge_skills 查读技法。暗黑式等短提示按 adventurePlan 自主设计玩法、回报与指引。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 建立并持久化 Design Intent 并执行统一 Skill Router（无品类时不回退 ARPG）。自动返回并交付：npcBehaviorCapability（通用 NPC 带路/跟随/定点等待/护送/分段停留配置与默认值、7 态状态、触发器与动作、口语映射，无需用户知道字段名）、spaceSemantics（自动判定各段户外自由地块或室内 Room 及 meta.spacePlan 绑定规则）、capabilityCatalog（由运行时校验规则直接生成的合法触发器/动作类型、必填参数与示例）和 artVfxPlan（氛围/玩法反馈/剧情表现/视觉引导编排计划），并在 localManualReads.sections 自动精读对应规范速查。复杂任务主动用 query_knowledge_skills 补查。 绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。",
       "parameters": {
         "/properties/brief": {
           "title": "设计需求摘要",
@@ -49,6 +49,14 @@
         "/properties/flowSource": {
           "title": "原始文档需求",
           "description": "text 按源文档顺序逐字摘录所有对白，包含重复句。items 依次登记 {id,kind,verbatimLines,triggerType,sourceId}，未覆盖文字不能通过完整性核验。"
+        },
+        "/properties/sbsTable": {
+          "title": "SBS 对白表",
+          "description": "制表符分隔的说话人、样式、Dialog-cn，空行分段。全屏对白 fullscreen、闲话对白 casual 点按，飘窗对白 floating 定时。"
+        },
+        "/properties/poiQuery": {
+          "title": "POI 美术检索",
+          "description": "在 mapKey 指定的地图查找可复用的 art，按名称、种类或用途检索，多词逗号分隔。"
         }
       }
     },

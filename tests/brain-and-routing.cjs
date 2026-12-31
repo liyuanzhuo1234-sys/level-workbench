@@ -80,11 +80,22 @@ const readPlugin = name => fs.readFileSync(path.join(rootDir, 'plugin', name), '
 
   // === 2. Full Cindy Tool Lifecycle: Create 3 Distinct Maps -> Patch Art/VFX/Cutscene -> Save/Reload -> Export HTML/Unity/UE/GLB/JSON ===
   const { LevelPipeline: L } = brain;
+  const sbsTable='Character Speaking\t\tDialog-cn\n守卫\t飘窗对白\t看，两盏灯。\n旅人\t闲话对白\t"灯下\n有人。"\n/\t/\t/\n旅人\t全屏对白\t这扇门，交给我。';
+  const plan=await handleTool('plan_design_intent',{brief:'按 SBS 设计副本',sbsTable});
+  assert(plan.ok,plan.message);
+  const np=plan.result.narrativePlan;
+  assert.equal(np.mode,'document');
+  assert.equal(np.sbs.dialogues.length,2);
+  assert.equal(np.sbs.dialogues[0].lines[1].text,'灯下\n有人。');
+  assert.equal(np.sbs.dialogues.flatMap(d=>d.lines.map(l=>l.style)).join(','),'floating,casual,fullscreen');
+  assert.equal((await handleTool('plan_design_intent',{brief:'SBS',sbsTable:sbsTable.replace('闲话对白','未知样式')})).errorCode,'SBS_INVALID');
+  assert.equal((await handleTool('plan_design_intent',{brief:'SBS',sbsTable,flowSource:{items:[]}})).errorCode,'SBS_SOURCE_MISMATCH');
   // No design checklist supplied by the caller.
   const session_context = {session_id:'isolated-short-brief'};
   for (const brief of ['暗黑式','暗黑破坏神','暗黑IV','大菠萝','Diablo-like','D2R','刷宝地牢','loot ARPG']) {
     const {result:r} = await handleTool('plan_design_intent',{brief,session_context});
     assert.equal(r.designIntent.genre,'isometric-arpg',brief);
+    assert.equal(r.narrativePlan.mode,'autonomous');
     assert(r.adventurePlan?.guide && r.adventurePlan.combat && r.adventurePlan.branch,brief+' '+r.skillRoute.taskScope);
     const read = r.skillRoute.localManualReads.sections.filter(s=>s.returnedChars>0).map(s=>s.id);
     for(const path of ['MANUAL.md','genres/isometric-arpg.md','craft/interactive-cinematics.md']) assert(read.includes('level-design/'+path),brief+JSON.stringify(read));
@@ -104,6 +115,22 @@ const readPlugin = name => fs.readFileSync(path.join(rootDir, 'plugin', name), '
   delete testDraft.meta.questGuide;
   const blank=await handleTool('create_or_update_map',{key:'style-only',mapJson:testDraft,openCanvas:false,session_context});
   assert(blank.ok && blank.result.adventureReview?.gaps.length,JSON.stringify(blank).slice(0,200));
+  const docCtx={session_id:'sbs-import'};
+  const fragment='守卫\t飘窗对白\t看，两盏灯。';
+  const sheet=(await handleTool('plan_design_intent',{brief:'按文档制作',sbsTable:fragment,session_context:docCtx})).result.narrativePlan.sbs;
+  const merged=JSON.parse(JSON.stringify(testDraft));
+  merged.dialogues=sheet.dialogues;
+  merged.dialogues[0].trigger={type:'interact',sourceId:merged.objects[0].id};
+  merged.meta.flowManifest=sheet.flowManifest;
+  merged.meta.flowSource=sheet.flowSource;
+  merged.meta.flowManifest.items.push({id:'extra',kind:'beat',summary:'保留原文之外的场景要求',status:'implemented',bindings:{objectIds:[merged.objects[0].id]}});
+  merged.meta.flowSource.items.push({id:'extra',kind:'beat'});
+  const imported=await handleTool('create_or_update_map',{key:'sbs-import',mapJson:merged,session_context:docCtx,openCanvas:false});
+  assert(imported.ok,JSON.stringify(imported).slice(0,500));
+  assert.equal((await handleTool('get_map',{key:'sbs-import',includeJson:true})).result.mapJson.meta.flowSource.items.length,2);
+  const artSearch=await handleTool('plan_design_intent',{mapKey:'style-only',poiQuery:'灯',brief:'检索灯具'});
+  assert(artSearch.ok);
+  assert.equal((await handleTool('get_map',{key:'style-only'})).result.revision,blank.result.revision);
   const stored=(await handleTool('get_map',{key:'style-only',includeJson:true})).result.mapJson.meta;
   assert(stored.questGuide===true && stored.combat.enabled && stored.camera.defaultPlayMode==='isometric_arpg');
   const explicit=await handleTool('create_or_update_map',{key:'style-overrides',mapJson:{...testDraft,meta:{...testDraft.meta,camera:{defaultPlayMode:'first_person'},combat:{enabled:false},questGuide:false}},openCanvas:false,session_context});

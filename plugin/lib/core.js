@@ -7284,6 +7284,7 @@
         if(!lines.every((l,j)=>{
           const r=history[i+j];
           return r && r.origin===h.origin && r.dialogueId===id && r.index===j && r.speaker===l.speaker && r.text===l.text &&
+            (!l.style || (r.style===l.style && r.advanceMode===(l.style==='floating'?'duration':'interact'))) &&
             Number.isFinite(r.startT) && Number.isFinite(r.endT) && r.endT>=r.startT && (!j || r.startT>=history[i+j-1].endT);
         }))continue;
         if(!path.parent || played(path.parent,i,incoming.get(path.parent)||[],new Set([...seen,id]))){
@@ -7336,16 +7337,21 @@
         if (!expected.length) issue('flow-verbatim-required','须提供原文 verbatimLines');
         for (let i=0;i<Math.max(expected.length,lines.length);i++) {
           const raw=expected[i], line=lines[i], text=typeof raw==='string'?raw:raw?.text;
+          if(raw?.style!==undefined && raw.style!==line?.style)issue('flow-style-mismatch','第 '+(i+1)+' 句对白样式不一致');
           if (!hasText(text) || line?.text!==text || (raw?.speaker!==undefined && raw.speaker!==line?.speaker))
             issue('flow-verbatim-mismatch','第 '+(i+1)+' 句不一致，原文 '+JSON.stringify(raw)+'，运行时 '+JSON.stringify(line));
         }
       }
       const req=requirements.find(r=>r?.id===id);
+      for(const key of ['guideText','retryText']){
+        if(req?.[key]!==undefined && !bound.storyNodeIds?.some(n=>n[key]===req[key]))
+          issue('flow-guidance-mismatch',key+' 与文档指定任务文字不符或未绑定剧情节点');
+      }
       if(item.kind==='dialogue'){
         const expected=flowArray(req?.verbatimLines);
         const str=l=>typeof l==='string'?l:l?.text;
         if(req && (!expected.length || expected.length!==lines.length || expected.some((l,j)=>str(l)!==lines[j]?.text ||
-          (l?.speaker!==undefined && l.speaker!==lines[j]?.speaker))))
+          (l?.style!==undefined && l.style!==lines[j]?.style) || (l?.speaker!==undefined && l.speaker!==lines[j]?.speaker))))
           issue('flow-source-mismatch','运行时台词与原始文档清单不符');
 
         if(!bound.dialogueIds?.length)issue('flow-dialogue-required','对白必须绑定实际播放序列 dialogueIds');
@@ -7396,6 +7402,7 @@
       byId.set(id,d); edges.set(id,[]);
       if (!Array.isArray(d.lines)||!d.lines.length) err(id,'lines 不能为空');
       else d.lines.forEach((l,i)=>{
+        if (l?.style!==undefined && !['fullscreen','casual','floating'].includes(l.style)) err(id,'第 '+(i+1)+' 句 style 只支持 fullscreen、casual、floating','dialogue-style-invalid');
         if (!hasText(l?.speaker)||!hasText(l?.text)|| (l.speakerId!==undefined && !maps.enemyIds.has(l.speakerId)) ||
           (l.durationSec!==undefined && !(Number.isFinite(l.durationSec)&&l.durationSec>0))) err(id,'第 '+(i+1)+' 句说话人、台词、NPC 或时长无效');
       });
@@ -7414,6 +7421,7 @@
     for (const node of data.storyNodes||[]) {
       for(const o of flowArray(node.objectives)) if(o?.type==='complete_dialogue'&&!byId.has(o.dialogueId)) err(node.id,'目标对白不存在');
       for (const k of ['onEnterActions','onCompleteActions','onFailActions']) checkPlay(node.id,node[k]);
+      for (const str of [node.guideText,node.retryText,...flowArray(node.objectives).map(o=>o?.guideText)]) if(str!==undefined && !hasText(str)) err(node.id,'任务指引须为非空文本','guide-text-invalid');
       for (const key of ['guideTargetId','retryTargetId']) if(node[key]!==undefined && ![...(data.enemies||[]),...(data.objects||[]),...(data.doors||[])].some(x=>x.id===node[key])) err(node.id,key+' 不存在','guide-target-invalid');
     }
     for(const cs of data.cutscenes||[]) for(const t of flowArray(cs.tracks)) checkPlay(cs.id,t.actions);

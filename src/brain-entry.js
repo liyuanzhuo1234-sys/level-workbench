@@ -2146,7 +2146,8 @@
       ctxLines.push('RULE TAXONOMY: (1) Hard Constraints (schema/events/deadlocks/reachability) MUST be fixed (<=3 passes). (2) Design Heuristics depend on genre & intent—NEVER treat late climax, safe opening, cover, or material branch loot as universal law. (3) Creative Intent overrides heuristics when justified via acceptedHeuristics.');
       ctxLines.push('ARCHITECTURE: every room declares spaceType (indoor/outdoor/semi_outdoor) + roofCoverage (open/covered/partial); roofs are objects kind "roof" (or upper-floor slabs); wallHeight is the room default and edgeOverrides set per-edge wall/low_wall/railing/open; facades use windows[] (static, never change collision). Never wall every room the same way — see spec-and-patch.md §4b.');
       ctxLines.push('BIDIRECTIONAL INDOOR/OUTDOOR RULE (mandatory for dark-fantasy/diablo flow): outdoor flow (forest/森林, canyon/峡谷, valley, riverbank, wilderness, open ruins) MUST use free landform terrain.surfaces (walkable:true), NEVER rooms (no roofless wallHeight:0 or open-edge Room bypasses). Explicit building interiors (神殿内殿/神殿内部/主殿/地下室/地宫) MUST be real Room with spaceType:"indoor", roofCoverage:"covered" + objects kind:"roof" (baseHeight above door height), full walls, and perimeter doors[]; an indoor segment must NEVER be swallowed by terrain-only landforms. Bind each design-stage flow segment to a real spaceId in meta.spacePlan.segments[{id,label,semantics,spaceId}] and ensure adjacent segments are physically nav-reachable (door midpoint on room edge, outdoor terrain reaching threshold, height diff <=0.45m). validate_and_analyze enforces this bidirectionally; legacy maps without spacePlan/spaceSemantics stay untouched.');
-      ctxLines.push('完整流程或原话须先逐项提取到 meta.flowManifest.items[]，每项 {id,kind:interaction|dialogue|cutscene|state_change|beat,summary,status:"implemented",bindings:{eventIds,dialogueIds,cutsceneIds,storyNodeIds,actionIds}}，只填写相关真实 ID 数组。对白逐句保留 verbatimLines:[{speaker,text}]，禁止缩写漏句。用 dialogues:[{id,lines:[{speaker,speakerId?,text,durationSec?}],advanceMode:"duration"或"interact",walkAndTalk,onCompleteActions,nextDialogueId?}] 和 play_dialogue(dialogueId)，dialogue_complete.from=[对白ID]，目标 complete_dialogue(dialogueId)。无法实现标 status:"missing" + missingReason，列出 flowAudit.missingRequired。主线任务/剧情/交互主动编排 storyNodes(branch:"main",step,prereqs,position,objectives)，HTML 默认隐藏路线并开启 meta.questGuide 动态寻路虚线，每步 guideTargetId 指向实际交互物/NPC/门，retryTargetId 指向失败救援点。用 upsertDialogues/upsertStoryNodes 局部修补。');
+      ctxLines.push(NARRATIVE_GUIDE);
+      ctxLines.push('完整流程或原话须先逐项提取到 meta.flowManifest.items[]，每项 {id,kind:interaction|dialogue|cutscene|state_change|beat,summary,status:"implemented",bindings:{eventIds,dialogueIds,cutsceneIds,storyNodeIds,actionIds}}，只填写相关真实 ID 数组。对白逐句保留 verbatimLines:[{speaker,text}]，禁止缩写漏句。用 dialogues:[{id,lines:[{speaker,speakerId?,text,style?,durationSec?}],advanceMode:"duration"或"interact",walkAndTalk,onCompleteActions,nextDialogueId?}] 和 play_dialogue(dialogueId)，dialogue_complete.from=[对白ID]，目标 complete_dialogue(dialogueId)。无法实现标 status:"missing" + missingReason，列出 flowAudit.missingRequired。主线任务/剧情/交互主动编排 storyNodes(branch:"main",step,prereqs,position,objectives)，HTML 默认隐藏路线并开启 meta.questGuide 动态寻路虚线，每步 guideTargetId 指向实际交互物/NPC/门，retryTargetId 指向失败救援点。用 upsertDialogues/upsertStoryNodes 局部修补。');
       ctxLines.push('绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。');
       ctxLines.push('NPC GUIDE / FOLLOW / ESCORT (built-in general capability, never external scripts): NPCs live in enemies[] with faction ("friendly" never chases/attacks player, never enters enemy waves/heat/kill_all, offers F interact when bound to an interact event; "neutral"; "hostile" default) + behavior { mode:"idle"|"lead"(alias guide)|"follow"|"wait"|"escort"|"patrol", routePoints/routeId/toPoint/toRoomId, speed, followDistance(2.6), waitDistance(10), resumeDistance, arriveRadius(1.2), timeoutSec, lagTimeoutSec, onPlayerLag:"wait", onUnreachable:"wait", damageable, failOnDeath, failOnHpPercent, nextMode }. Runtime aiState: idle/moving/following/waiting/blocked/arrived/failed. Orchestrate via events[] using triggers npc_arrived (actual NPC position only — player arriving early NEVER completes escort), npc_follow_range_enter/leave, npc_behavior_complete, npc_blocked, npc_escort_failed, npc_behavior_failed and actions set_npc_behavior / start_npc_behavior / pause_npc_behavior / resume_npc_behavior / damage_npc plus show_message, play_cutscene, set_door, set_object_state, complete_node, unlock_node, spawn_npc. Waypoint stay { durationSec, message, cutsceneId, waitFor, onArriveActions } supports mid-route dialogue/cutscene/mechanism-wait segments. Story completion uses storyNodes[].objectives types npc_arrived / escort_complete / npc_behavior_complete / npc_alive and failure uses failOnNpcFail + onFailActions. plan_design_intent returns npcBehaviorCapability and auto-reads level-design/references/npc-behavior-orchestration.md.');
       ctxLines.push('CAPABILITY CATALOG & SURGICAL PREFLIGHT REPAIR: action types are ONLY those in plan_design_intent.capabilityCatalog.allActionTypes — NEVER use set_state (use set_object_state with targetId + a real state id from that object states[], or set_door with targetId + state), never open_door, never kill as an action. Validate references (targetId/nodeId/cutsceneId exist, state exists in obj.states). On validation/import failure, fix ONLY the failing fields using preflight.fieldErrors[].correctExample and preflight.surgicalPatch via apply_patch({ mergeMode:"merge", autoSnap:false, patch: ... }) — NEVER regenerate the whole map. import_map and create_or_update_map preflight before formal import and give correct examples directly in errors.');
@@ -2209,6 +2210,73 @@
     const guide = !/(?:关掉|关闭|不显示|无|不需要|禁用|不要|不做|不加)(?:任何|主线|任务|动态|虚线|主线任务)*(?:虚线|指引|导航|引导线|引导)|(?:导航|指引|虚线)(?:关闭|关掉)|(?:no|without) (?:quest |path )?(?:guidance|guide|navigation)/i.test(s);
     const branch = !/纯线性|单线|无岔路|无支线|不要(?:分支|支线|岔路)|strictly linear|no branches/i.test(s);
     return { style:'loot-arpg', camera:/第一人称|first[ -]person/i.test(s)?'first_person':'isometric_arpg', combat, guide, branch };
+  }
+
+  // Spreadsheet E/F/G or a tab-separated extract. Retain punctuation, spaces and multi-line cells.
+  function compileSbs(table){
+    if(typeof table!=='string'||!table.trim())throw Error('SBS 表为空');
+    const grid=[];
+    let row=[],cell='',quoted=false;
+    for(let i=0;i<table.length;i++){
+      const c=table[i];
+      if(quoted){
+        if(c!=='"')cell+=c;
+        else if(table[i+1]==='"'){cell+='"';i++;}
+        else quoted=false;
+      }else if(c==='"'&&!cell)quoted=true;
+      else if(c==='\t'){row.push(cell);cell='';}
+      else if(c==='\n'||c==='\r'){
+        if(c==='\r'&&table[i+1]==='\n')i++;
+        grid.push([...row,cell]);row=[];cell='';
+      }else cell+=c;
+    }
+    if(quoted)throw Error('SBS 引号未闭合');
+    if(row.length||cell)grid.push([...row,cell]);
+    const types=new Map([['全屏对白','fullscreen'],['闲话对白','casual'],['飘窗对白','floating'],['fullscreen','fullscreen'],['casual','casual'],['floating','floating']]);
+    const dialogues=[],items=[],text=[],skippedRows=[];
+    let who=0,style=1,what=2,current;
+    for(const [i,cols] of grid.entries()){
+      const names=cols.map(c=>c.trim().toLowerCase());
+      const header=names.findIndex(c=>/^(character speaking|character speakin|说话人|角色|speaker)$/.test(c));
+      const dialog=names.findIndex(c=>/^(dialog-cn|对白内容|台词|对白文本|text)$/.test(c));
+      if(header>=0 && dialog>=0){
+        who=header;what=dialog;style=names.findIndex(c=>/^(样式|对白样式|对白类型|类型|style)$/.test(c));
+        if(style<0)style=dialog-1;
+        current=null;continue;
+      }
+      const speaker=cols[who]?.trim(),kind=cols[style]?.trim(),line=cols[what]??'';
+      if([speaker,kind,line.trim()].every(x=>!x||x==='/')){
+        skippedRows.push(i+1);current=null;continue;
+      }
+      if(!speaker||speaker==='/'||!types.has(kind)||!line.trim()||line.trim()==='/')
+        throw Error('SBS 第 '+(i+1)+' 行缺说话人、原文或样式不明确。请保留整行，核对全屏对白、闲话对白、飘窗对白。');
+      if(!current){
+        const id='sbs_'+(dialogues.length+1);
+        current={id,lines:[]};dialogues.push(current);
+        items.push({id,kind:'dialogue',verbatimLines:[],sourceRows:[]});
+      }
+      const l={speaker,text:line,style:types.get(kind)};
+      current.lines.push(l);text.push(line);
+      items[items.length-1].verbatimLines.push({...l});
+      items[items.length-1].sourceRows.push(i+1);
+    }
+    if(!items.length)throw Error('SBS 未找到对白行');
+    return {dialogues,flowSource:{text:text.join('\n'),items},skippedRows,
+      flowManifest:{items:items.map(({id,verbatimLines})=>({id,kind:'dialogue',summary:'SBS '+id,status:'implemented',verbatimLines,bindings:{dialogueIds:[id]}}))},
+      next:'按原表事件边界核对分组。每组必须增加真实 trigger 或 play_dialogue 事件，补 speakerId、引导文字、任务条件及所有非对白要求。当前结果仅是草稿，未绑定或未播放不能算完成。'};
+  }
+
+  const NARRATIVE_GUIDE='先判断输入。SBS、流程表或逐句文档按原件还原，提取说话人、样式、原文、触发、指引、演出与状态。读取表格后给 plan_design_intent 的 sbsTable 传 TSV 三列，空行分组。保留原句和顺序。只有一句话就主动查类型、空间、叙事和玩法手册，设计因果、目标、可交互实体、失败补救、重点 POI 与阶段回报。任务用 storyNodes[].guideText、objectives[].guideText 和 retryText，虚线和文本同步。文档指定任务文字时，flowSource.items 同步登记 guideText 或 retryText，绑定 storyNodeIds。dialogues[].lines[].style 为 fullscreen 全屏或 casual 闲话点按推进，floating 飘窗定时消失。原表样式写入两份 verbatimLines，核对真实触发和播放。';
+  function planNarrative(args,intent,map,sbs){
+    const doc=!!(sbs||args.flowSource||/SBS|流程文档|按表格|任务文档|原文对白|逐字|按文档|按原表|照文档|按附件|根据附件|照着表|according to (the )?(document|spreadsheet)/i.test(args.brief||''));
+    const query=String(args.poiQuery||'').trim();
+    const terms=query.toLowerCase().split(/[,，、\s]+/).filter(Boolean);
+    const matches=terms.length ? (map?.art||[]).filter(a=>terms.some(t=>[a.name,a.kind,a.assetHint,a.visualIntent].join(' ').toLowerCase().includes(t))).slice(0,8).map(a=>({id:a.id,name:a.name,kind:a.kind,components:a.components?.length||0})):[];
+    return {mode:doc?'document':'autonomous',guidance:NARRATIVE_GUIDE,
+      decisions:doc?['按原件逐项建立清单，分开记录对白原句和演出要求。标明待核实的空列与行号。','硬约束逐项绑定，空白处才自主设计。保留指定指引文本。']:['依据已读章节提出一个原创空间地标与核心机制。设计可观察的前后变化。','用行动短句说明每步，条件变化同步刷新。按节奏选择是否需要对白，尊重无对白或无引导要求。'],
+      ...(sbs?{sbs}:{}),
+      poi:{scope:'同时传 mapKey 和 poiQuery 时只读检索指定地图里的白盒 art，不向参考地图写入设计意图。按名称、类型和用途传 poiQuery。未提供授权资源时用原创组件占位并列出缺口。',matches,
+        direction:'入口先看见主体，侧路揭示原因，交互改变环境。准备主体、照明、事件前后两态，使用 set_art_visible 与短时反馈，重置后复原。'}};
   }
 
   function planAdventure(intent) {
@@ -2278,7 +2346,7 @@
     route.adventurePlan = planAdventure(intent);
     if (route.adventurePlan) {
       add('level-design/genres/isometric-arpg.md','暗黑式自主设计',1500,'从风格补全原创玩法与节奏');
-      if (intent.adventure.guide) add('level-design/craft/interactive-cinematics.md','对白与主线指引',1100,'按可达目标动态指引');
+      if (intent.adventure.guide) add('level-design/craft/interactive-cinematics.md','文档还原与自主设计',1350,'按可达目标动态指引');
       add('level-design/references/art-vfx-orchestration.md','1. Proactive Orchestration Principles',900,'主动设计视觉反馈');
     }
     route.recommendedSpecSections = [...refs,...(route.recommendedSpecSections || [])];
@@ -2343,7 +2411,19 @@
         const intent = designIntentFor(mergedInput, args.brief || '');
         const spaceSem = G.parseSpaceSemanticsForBrief ? G.parseSpaceSemanticsForBrief(args.brief || intent.goal || '', sc) : null;
         if (spaceSem && (spaceSem.source==='agent' || spaceSem.segments.length || spaceSem.hasExplicitInterior)) intent.spaceSemantics = spaceSem;
-        if(args.flowSource) intent.flowSource=cloneJson(args.flowSource);
+        let sbs;
+        const table=args.sbsTable ?? (/character speakin[^\n]*\t[^\n]*dialog-cn/i.test(args.brief||'') ? args.brief : undefined);
+        if(table!==undefined){
+          try{sbs=compileSbs(table);}
+          catch(e){return {ok:false,errorCode:'SBS_INVALID',message:e.message};}
+        }
+        if(args.flowSource || sbs) intent.flowSource=cloneJson(args.flowSource || sbs.flowSource);
+        if(sbs && args.flowSource){
+          const lines=(Array.isArray(intent.flowSource.items)?intent.flowSource.items:[]).flatMap(x=>x?.verbatimLines||[]);
+          const rows=sbs.dialogues.flatMap(d=>d.lines);
+          if(lines.length!==rows.length || rows.some((l,i)=>l.speaker!==lines[i]?.speaker||l.style!==lines[i]?.style||l.text!==lines[i]?.text))
+            return {ok:false,errorCode:'SBS_SOURCE_MISMATCH',message:'原件登记的说话人、样式、台词或顺序与 SBS 不符。核对原表后再生成。'};
+        }
         const stage = ['plan', 'build', 'patch', 'critic', 'review'].includes(args.stage) ? args.stage : 'plan';
         const npcBriefHit = /带路|引路|向导|跟随|跟着|护送|保护.*(?:抵达|到)|村民|让他等我|掉队|npc|companion|escort/i.test(args.brief || '');
         const skillRoute = designRoute({
@@ -2353,10 +2433,16 @@
           brief: args.brief || intent.goal,
         }, { stage, maxCraft: npcBriefHit ? 3 : 2, deepResearch: Boolean(args.deepResearch) });
         const boundMapForCatalog = args.mapKey ? resolveMap(sanitizeKey(args.mapKey))?.data || null : null;
+        const narrativePlan=planNarrative(args,intent,boundMapForCatalog,sbs);
+        if(sbs || args.flowSource || args.poiQuery || skillRoute.taskScope==='full_level_design' || /对白|剧情|SBS|指引|POI|dialogue/i.test(args.brief||'')){
+          const path='level-design/craft/interactive-cinematics.md';
+          skillRoute.recommendedSpecSections=[{id:path,path,section:'文档还原与自主设计',maxChars:1350,reason:'任务文字、逐句样式与场景叙事'},...(skillRoute.recommendedSpecSections||[]).filter(r=>r.path!==path||r.section!=='文档还原与自主设计')];
+        }
         const savedAt = new Date().toISOString();
         const record = { ...intent, updatedAt: savedAt };
         if (sessionId) sessionIntents.bySession[sessionId] = record;
-        const targetKey = args.mapKey ? sanitizeKey(args.mapKey) : null;
+        // A reference map selected for art search is never a write destination.
+        const targetKey = args.mapKey && !args.poiQuery ? sanitizeKey(args.mapKey) : null;
         const persistenceWarnings = [];
         if (targetKey) {
           sessionIntents.byMap[targetKey] = record;
@@ -2386,6 +2472,7 @@
         return {
           ok: true,
           result: {
+            narrativePlan,
             verificationProtocol:'先从原件摘录 flowSource，再写 flowManifest。对白要绑定真实触发，试玩后把 getFlowPlayback() 返回的记录交给 validate_and_analyze 的 flowPlayback。缺清单、缺原件或缺播放证据均不能宣称完整。空间由 Agent 理解否定、场景功能与边界，提交 semanticClassification.spaceSegments，逐段绑定相同 id。普通交互无需光圈，瞬时反馈 loop:false，并写 durationSec。',
             designProtocol: skillRoute.designProtocol, adventurePlan: skillRoute.adventurePlan,
             designIntent: intent,
@@ -2395,7 +2482,7 @@
               catch (_) { return null; }
             })(),
             interactionStateRule:'绞盘、祭坛、泉水等常驻机关必须有 objects 实体和 visual 模型。休眠或使用后用 states[].interactable:false 禁用交互，present 保持 true。只关闭提示特效，重新可用时设 interactable:true。仅确需移除的物件用 present:false。',
-            flowContract:'完整流程或原话须先逐项提取到 meta.flowManifest.items[]，每项 {id,kind:interaction|dialogue|cutscene|state_change|beat,summary,status:"implemented",bindings:{eventIds,dialogueIds,cutsceneIds,storyNodeIds,actionIds}}，只填写相关真实 ID 数组。对白逐句保留 verbatimLines:[{speaker,text}]，禁止缩写漏句。用 dialogues:[{id,lines:[{speaker,speakerId?,text,durationSec?}],advanceMode:"duration"或"interact",walkAndTalk,onCompleteActions,nextDialogueId?}] 和 play_dialogue(dialogueId)，dialogue_complete.from=[对白ID]，目标 complete_dialogue(dialogueId)。无法实现标 status:"missing" + missingReason，列出 flowAudit.missingRequired。主线任务/剧情/交互主动编排 storyNodes(branch:"main",step,prereqs,position,objectives)，HTML 默认隐藏路线并开启 meta.questGuide 动态寻路虚线，每步 guideTargetId 指向实际交互物/NPC/门，retryTargetId 指向失败救援点。用 upsertDialogues/upsertStoryNodes 局部修补。',
+            flowContract:'完整流程或原话须先逐项提取到 meta.flowManifest.items[]，每项 {id,kind:interaction|dialogue|cutscene|state_change|beat,summary,status:"implemented",bindings:{eventIds,dialogueIds,cutsceneIds,storyNodeIds,actionIds}}，只填写相关真实 ID 数组。对白逐句保留 verbatimLines:[{speaker,text}]，禁止缩写漏句。用 dialogues:[{id,lines:[{speaker,speakerId?,text,style?,durationSec?}],advanceMode:"duration"或"interact",walkAndTalk,onCompleteActions,nextDialogueId?}] 和 play_dialogue(dialogueId)，dialogue_complete.from=[对白ID]，目标 complete_dialogue(dialogueId)。无法实现标 status:"missing" + missingReason，列出 flowAudit.missingRequired。主线任务/剧情/交互主动编排 storyNodes(branch:"main",step,prereqs,position,objectives)，HTML 默认隐藏路线并开启 meta.questGuide 动态寻路虚线，每步 guideTargetId 指向实际交互物/NPC/门，retryTargetId 指向失败救援点。用 upsertDialogues/upsertStoryNodes 局部修补。',
             npcBehaviorCapability: {
               summary: 'NPC 引导/跟随/定点等待/护送/分段行动已作为通用底层能力内建：所有 NPC 放在 enemies[]，用 faction(friendly/neutral/hostile) + behavior 配置，与旧敌人共用同一寻路、碰撞与事件体系；无需也不要另写独立脚本。',
               factions: G.NPC_FACTIONS,
@@ -2807,7 +2894,7 @@
         return { ok: false, errorCode: 'MAP_NOT_FOUND', message: `Map '${args.key}' not found. Call list_maps first.` };
       }
       const mode = ['light_self_review', 'independent_agent', 'deep_review'].includes(args.mode) ? args.mode : 'light_self_review';
-      const overrideIntent = args.designIntent || sessionIntents.byMap[entry.key] || null;
+      const overrideIntent = args.designIntent || entry.data?.meta?.designIntent || sessionIntents.byMap[entry.key] || null;
       const analysis = analyzeMap(entry.data, true, { overrideIntent, compact: true, includeCriticPacket: true });
       const playtestLog = Array.isArray(args.playtestLog) ? args.playtestLog.slice(-50) : [];
       const auditSummary = summarizeSkillAudit(20);
@@ -3054,7 +3141,21 @@
 
         let expanded = G.expandRelativeLayout(args.mapJson);
         const planned=sessionId ? sessionIntents.bySession[sessionId] : null;
-        const original=args.flowSource || existingEntry?.data?.meta?.flowSource || (!existingEntry && planned?.flowSource);
+        let original=args.flowSource || existingEntry?.data?.meta?.flowSource || (!existingEntry && planned?.flowSource);
+        // A sheet can supply dialogue before the agent binds the remaining document rows.
+        // Preserve the authoritative lines and keep additional requirements on import.
+        const supplied=expanded.meta?.flowSource;
+        if(!existingEntry && !args.flowSource && original && supplied){
+          if(original.text!==supplied.text)
+            return {ok:false,errorCode:'FLOW_SOURCE_CONFLICT',message:'导入原文与本次规划不一致，请核对并显式提交完整 flowSource。'};
+          const rows=Array.isArray(supplied.items)?supplied.items:[];
+          const plannedRows=Array.isArray(original.items)?original.items:[];
+          const plannedIds=new Set(plannedRows.map(r=>r?.id));
+          original={...supplied,...original,items:[
+            ...plannedRows.map(r=>({...rows.find(x=>x?.id===r?.id),...r})),
+            ...rows.filter(r=>!plannedIds.has(r?.id))
+          ]};
+        }
         if(original)expanded.meta={...expanded.meta,flowSource:cloneJson(original)};
         const persistenceWarnings = [];
         const inheritedIntent = args.designIntent || expanded.meta?.designIntent || (sessionId ? sessionIntents.bySession[sessionId] : null) || null;
@@ -3468,7 +3569,7 @@
       } else {
         return { ok: false, errorCode: 'INVALID_PARAMS', message: "Provide either 'key' or 'mapJson' to validate." };
       }
-      const overrideIntent = args.designIntent || (resolvedKey ? sessionIntents.byMap[resolvedKey] : null) || null;
+      const overrideIntent = args.designIntent || data.meta?.designIntent || (resolvedKey ? sessionIntents.byMap[resolvedKey] : null) || null;
       const evidenceSource=args.flowSource || data.meta?.flowSource || (!resolvedKey && sessionId && sessionIntents.bySession[sessionId]?.flowSource);
       if(evidenceSource)data={...data,meta:{...data.meta,flowSource:evidenceSource}};
       const analysis = analyzeMap(data, args.wallOcclusion !== false, {

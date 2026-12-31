@@ -2235,6 +2235,15 @@
     }
 
     const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    // Avoid reparsing identical HTML on every physics step.
+    function setHudMarkup(el,markup){
+      if(el._walkMarkup===markup)return;
+      el._walkMarkup=markup;
+      el.innerHTML=markup;
+    }
+    function hudFlag(el,key,value){
+      if(el[key]!==value)el[key]=value;
+    }
     function updateWalkHud() {
       const hintEl = $('gl3dHint');
       if (!hintEl || !isWalk() || !state.data) return;
@@ -2250,7 +2259,7 @@
       const room = (state.data.rooms || []).find(r => (!curFloor || r.floorId === curFloor.id) && r.points?.length >= 3 && G.pointInPolygon([px, pz], r.points));
       if (gl.walkState.ladder) {
         const lad = gl.walkState.ladder;
-        hintEl.innerHTML = `<b>爬梯中 · ${esc(lad.name)}</b> · Y=${py.toFixed(2)}m（${lad.bottomY.toFixed(1)}→${lad.topY.toFixed(1)}m）· <b>W/S</b> 上下攀爬 · <b>Space / E</b> 脱离`;
+        setHudMarkup(hintEl,`<b>爬梯中 · ${esc(lad.name)}</b> · Y=${py.toFixed(2)}m（${lad.bottomY.toFixed(1)}→${lad.topY.toFixed(1)}m）· <b>W/S</b> 上下攀爬 · <b>Space / E</b> 脱离`);
         return;
       }
       const floorTxt = curFloor ? (curFloor.name || curFloor.id) : '1F';
@@ -2261,7 +2270,7 @@
       const autoTxt = gl.walkState.navPath ? ' · <b>自动寻路中</b>' : '';
       const climbHint = pm.climb.enabled ? ' · <b>E</b> 攀爬' : '';
       const jumpHint = pm.jump.enabled ? ' · <b>Space</b> 跳跃' : '';
-      hintEl.innerHTML = `<b>${esc(floorTxt)}</b> · ${esc(roomTxt)} · Y=${py.toFixed(2)}m${carryTxt}${autoTxt} · <b>WASD</b> 移动 · <b>F</b> 交互 · <b>G</b> 搬运箱子${climbHint}${jumpHint}`;
+      setHudMarkup(hintEl,`<b>${esc(floorTxt)}</b> · ${esc(roomTxt)} · Y=${py.toFixed(2)}m${carryTxt}${autoTxt} · <b>WASD</b> 移动 · <b>F</b> 交互 · <b>G</b> 搬运箱子${climbHint}${jumpHint}`);
     }
 
     function stepWalkCapsule(dxWorld, dzWorld) {
@@ -2665,22 +2674,110 @@
       gl.playtest.lastNow = 0;
     }
 
-    let dialogueHud;
-    function showLine(d, index, origin) {
-      const p = gl.playtest, l = d.lines[index];
-      const history = {dialogueId:d.id,index,origin,speaker:l.speaker,text:l.text,startT:p.dialogueTime,endT:null};
-      p.dialogueHistory.push(history);
-      p.activeDialogue = {...history,speakerId:l.speakerId,walkAndTalk:d.walkAndTalk===true,
-        advanceMode:d.advanceMode || 'duration',durationSec:l.durationSec ?? Math.min(12,2.5+l.text.length*.08)};
-      if (!dialogueHud) {
-        dialogueHud = document.createElement('div');
-        dialogueHud.id = 'walkDialogue';
-        dialogueHud.setAttribute('aria-live','polite');
-        dialogueHud.style.cssText = 'position:absolute;bottom:16%;left:50%;transform:translateX(-50%);width:min(72%,680px);box-sizing:border-box;max-height:44%;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;text-align:center;font:500 17px/1.6 system-ui;background:#10171dec;border:1px solid #c3ac7a88;color:white;border-radius:8px;padding:12px 18px;z-index:18';
-        $('gl3d').appendChild(dialogueHud);
+    let dialogueHud,taskHud,actionsHud,speechObserver,scrollRange=0;
+    function initAdventureHud(){
+      if(dialogueHud?.isConnected)return;
+      const host=$('gl3d');
+      const style=document.createElement('style');
+      style.textContent="#gl3d:not(.wb-gl){position:relative}\n#gl3d .lw-rpg{font:14px/1.55 system-ui,sans-serif;color:#ffebbf;box-sizing:border-box;position:absolute;z-index:12;cursor:default}\n#gl3d .lw-rpg[hidden],#ngAtkBtn,#ngDodgeBtn,#btnAtk,#btnDodge{display:none!important}\n#gl3d.lw-playing{container-type:inline-size}\n#walkTask{top:60px;left:14px;width:min(360px,52%);padding:10px 26px 12px 50px;background:linear-gradient(100deg,#1a0e0afd,#221710ed 65%,#1b130dcc 91%,transparent);border-left:3px solid #db962d;box-shadow:inset 0 1px #ebbe603d,inset 0 -1px #ebbe603d;text-shadow:0 2px 3px #000;pointer-events:none;overflow-wrap:anywhere}\n#walkTask svg{position:absolute;left:11px;top:16px;width:28px;color:#ffb74f;filter:drop-shadow(0 0 5px #ec780056)}\n#walkTask small{display:block;color:#e3b673;font-size:12px;letter-spacing:.06em}\n#walkTask strong{display:block;font-size:16px;font-weight:600}\n#walkTask[data-retry=true]{border-color:#f06f4e}\n#walkTask[data-retry=true] small{color:#ffad94}\n#gl3d .lw-actions{bottom:16px;right:18px;display:flex;gap:9px;align-items:end}\n#gl3d .lw-actions button{position:relative;display:grid;place-content:center;justify-items:center;width:62px;height:62px;border:2px solid #261b0d;box-shadow:0 0 0 1px #d6aa63,inset 0 0 0 1px #c89a53,inset 0 -6px 11px #100906ba,0 4px 10px #000b;background:radial-gradient(ellipse at 55% 25%,#796243,#332218 61%,#211510);border-radius:50%;color:#ffe5ab;font:600 11px/1.3 system-ui;padding:0;text-shadow:0 1px 3px #000;cursor:pointer;touch-action:manipulation}\n#gl3d .lw-actions button[data-key=J]{width:78px;height:78px;background:radial-gradient(ellipse at 45% 35%,#dd8b23,#834412 53%,#281610);color:#fff1c2}\n#gl3d .lw-actions button[data-key=K]{background:radial-gradient(ellipse at 45% 35%,#54738b,#233d55 56%,#111720);color:#dcf3ff}\n#gl3d .lw-actions button:disabled{filter:grayscale(.85) brightness(.7);cursor:default}\n#gl3d .lw-actions button:enabled:hover{filter:brightness(1.3)}\n#gl3d .lw-actions button:active{transform:scale(.94)}\n#gl3d .lw-actions svg{width:25px;height:25px;filter:drop-shadow(0 2px 2px #0008)}\n#gl3d .lw-actions [data-key=J] svg{width:34px;height:34px}\n#gl3d #walkDialogue{left:50%;transform:translateX(-50%);bottom:17%;width:min(610px,76%);color:#ffeac0;text-align:left;display:flex;gap:15px;align-items:start;max-height:60%;overflow:auto;overscroll-behavior:contain;padding:16px 21px;background:linear-gradient(100deg,#110f0efc,#211b16ef);border:1px solid #aa8449;border-radius:2px;box-shadow:0 5px 25px #0008,inset 0 0 0 3px #1c1711aa;z-index:24;cursor:pointer;touch-action:manipulation}\n#walkDialogue .lw-face{display:grid;place-items:center;flex:0 0 60px;height:68px;font:700 32px Georgia,serif;color:#e1b570;border:1px solid #96784d;outline:1px solid #9271415e;outline-offset:-5px;background:radial-gradient(ellipse,#59432a,#170e07);text-shadow:0 2px 4px #0b0804}\n#walkDialogue .lw-speech{flex:1;min-width:0;overflow-wrap:anywhere}\n#walkDialogue strong{display:block;font:700 17px/1.5 system-ui;color:#f2bf74}\n#walkDialogue .lw-line{font:500 16px/1.55 system-ui;white-space:pre-wrap}\n#walkDialogue small{display:block;text-align:right;font-size:12px;opacity:.85;margin-top:6px}\n#gl3d #walkDialogue[data-style=fullscreen]{width:min(94%,1000px);bottom:5%;min-height:24%;padding:22px;color:#402917;background:linear-gradient(96deg,#b99563,#efdcaf 19%,#e1c9a0 80%,#bd9969);border:4px double #54371a;box-shadow:0 0 0 100vmax #06040373,inset 0 0 26px #56340d8a}\n#walkDialogue[data-style=fullscreen] strong{color:#6a3919;font-size:19px}\n#gl3d #walkDialogue[data-style=floating]{pointer-events:none;cursor:default;bottom:24%;max-height:64%;border-color:#c5a46852;background:linear-gradient(90deg,#100e0dec,#100e0dbf 80%,#100e0d70);box-shadow:0 4px 12px #0004}\n#gl3d.lw-playing:has(#walkDialogue[data-style=fullscreen]:not([hidden])) .lw-actions,#gl3d.lw-playing:has(#walkDialogue:not([hidden])) ~ #gl3dPrompt,#gl3d.lw-playing:has(#walkDialogue[data-style=fullscreen]:not([hidden])) ~ #gl3dHint{visibility:hidden}\n#gl3d.lw-playing ~ #gl3dHint{max-width:calc(100% - 265px);box-sizing:border-box}\n#gl3d.lw-playing:has(~ #nodeDrawer:not([hidden])) #walkTask{display:none}\n@container (max-width:680px){\n#walkTask{left:6px;padding:7px 8px 7px 30px;width:51%;top:55px}\n#walkTask svg{left:5px;width:20px}\n#walkTask strong{font-size:13px}\n#gl3d .lw-actions{right:8px;bottom:9px;gap:7px}\n#gl3d .lw-actions button{width:48px;height:48px;font-size:10px}\n#gl3d .lw-actions button[data-key=J]{width:56px;height:56px}\n#gl3d #walkDialogue{padding:10px;gap:9px;width:95%;bottom:72px}\n#walkDialogue .lw-face{flex-basis:36px;height:46px;font-size:21px}\n#walkDialogue .lw-line{font-size:14px}\n}";
+      host.appendChild(style);
+      const layer=(id,extra='')=>{
+        const el=document.createElement('div');
+        el.id=id;el.className='lw-rpg '+extra;el.hidden=true;
+        for(const type of ['pointerdown','pointerup','pointermove','click','dblclick','wheel','contextmenu'])
+          el.addEventListener(type,e=>e.stopPropagation());
+        host.appendChild(el);return el;
+      };
+      const icon=path=>'<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>';
+      taskHud=layer('walkTask');
+      taskHud.setAttribute('aria-live','polite');
+      taskHud.innerHTML=icon('M16 1 28 15 16 31 4 15Z M16 7 20 18 16 15 12 18Z M16 20v4')+'<small></small><strong></strong>';
+      actionsHud=layer('walkActions','lw-actions');
+      for(const [key,label,path,act] of [
+        ['F','交互','M9 16v-6a2 2 0 0 1 4 0v5-10a2 2 0 0 1 4 0v10-8a2 2 0 0 1 4 0v9-5a2 2 0 0 1 4 0v10l-4 7h-9L3 17q1-4 6 1Z',tryWalkInteract],
+        ['K','闪避','M3 9h11L7 16h6L3 26l21-13h-8l9-8H13 M18 23l10-6',performPlayerDodge],
+        ['J','攻击','M9 19 23 4l6-1-1 6-15 14ZM5 15l12 12M10 22l-6 6M2 26l4 4M12 20l12-12',performPlayerAttack]
+      ]){
+        const b=document.createElement('button');
+        b.type='button';b.dataset.key=key;b.title=label+' ('+key+')';
+        b.innerHTML=icon(path)+'<span>'+label+' '+key+'</span>';
+        b.onclick=()=>{if(isWalk()){act();host.focus({preventScroll:true});request();}};
+        actionsHud.appendChild(b);
       }
+      dialogueHud=layer('walkDialogue');
+      dialogueHud.setAttribute('aria-live','polite');
+      dialogueHud.innerHTML='<span class="lw-face" aria-hidden="true"></span><div class="lw-speech"><strong></strong><div class="lw-line"></div><small></small></div>';
+      // Measure overflow after layout, only when the panel or its content changes size.
+      speechObserver?.disconnect();
+      speechObserver=new ResizeObserver(()=>{
+        scrollRange=Math.max(0,dialogueHud.scrollHeight-dialogueHud.clientHeight);
+      });
+      speechObserver.observe(dialogueHud);
+      speechObserver.observe(dialogueHud.querySelector('.lw-speech'));
+      dialogueHud.onclick=()=>{
+        if(isWalk() && gl.playtest.activeDialogue?.advanceMode==='interact'){advanceDialogue();request();}
+      };
+      dialogueHud.onkeydown=e=>{
+        if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();if(!e.repeat)dialogueHud.click();}
+      };
+    }
+    function updateAdventureHud(node){
+      const walk=isWalk() && !!state.data;
+      if(!walk && !taskHud)return;
+      initAdventureHud();
+      const host=$('gl3d'),p=gl.playtest;
+      host.classList.toggle('lw-playing',walk);
+      hudFlag(dialogueHud,'hidden',!walk || !p.activeDialogue);
+      hudFlag(actionsHud,'hidden',!walk || !!gl.cutscene.active);
+      hudFlag(taskHud,'hidden',!node);
+      if(!walk)return;
+      const buttons=actionsHud.children;
+      hudFlag(buttons[0],'disabled',!(p.activeDialogue?.advanceMode==='interact'||p.activePrompt?.keycap==='F'));
+      hudFlag(buttons[2],'disabled',gl.player.attackCooldown>0);
+      hudFlag(buttons[1],'disabled',gl.player.dodgeCooldown>0);
+      const a=p.activeDialogue;
+      if(scrollRange && a?.style==='floating')
+        dialogueHud.scrollTop=scrollRange*Math.max(0,Math.min(1,((p.dialogueTime-a.startT)/a.durationSec-.15)/.7));
+      if(taskHud.hidden)return;
+      const failed=gl.story.failed.has(node.id);
+      let o,total=0,done=0;
+      for(const obj of node.objectives||[]){
+        if(obj.type==='npc_alive')continue;
+        total++;
+        if(evaluateStoryObjectiveRuntime(obj,node))done++;else o??=obj;
+      }
+      const ids=o?.targetIds;
+      let completed=0;
+      if(ids?.length>1)for(const id of ids)if(o.type==='kill_enemies'?!p.npcs.get(id)?.alive:p.activated.has(id))completed++;
+      const count=ids?.length>1 ? completed+' / '+ids.length : total>1 ? done+' / '+total : '';
+      const prev=taskHud._task;
+      if(prev && prev.node===node && prev.failed===failed && prev.objective===o && prev.count===count)return;
+      taskHud._task={node,failed,objective:o,count};
+      const title=node.title||node.name||'继续探索';
+      const message=failed?(node.retryText || (node.retryTargetId?'前往'+(state.data.objects?.find(x=>x.id===node.retryTargetId)?.name||'救援点')+'，重新尝试':'任务失败，请重试')):(o?.guideText||node.guideText||title);
+      const caption=[failed?'救援':'主线',message!==title?title:'',failed?'':count].filter(Boolean).join('  ·  ');
+      if(taskHud.children[1].textContent!==caption)taskHud.children[1].textContent=caption;
+      if(taskHud.lastElementChild.textContent!==message)taskHud.lastElementChild.textContent=message;
+      if(taskHud.dataset.node!==node.id)taskHud.dataset.node=node.id;
+      if(taskHud.dataset.retry!==String(failed))taskHud.dataset.retry=String(failed);
+    }
+    function showLine(d, index, origin) {
+      const p=gl.playtest,l=d.lines[index];
+      const style=l.style || (d.advanceMode==='interact'?'casual':'floating');
+      const click=style!=='floating',advanceMode=click?'interact':'duration';
+      const history={dialogueId:d.id,index,origin,speaker:l.speaker,text:l.text,style,advanceMode,startT:p.dialogueTime,endT:null};
+      p.dialogueHistory.push(history);
+      p.activeDialogue={...history,speakerId:l.speakerId,walkAndTalk:d.walkAndTalk ?? (l.style==='floating'),
+        durationSec:l.durationSec ?? Math.min(40,2.5+l.text.length*.105)};
+      initAdventureHud();
       dialogueHud.hidden=false;
-      dialogueHud.textContent=l.speaker+'：'+l.text+(d.advanceMode==='interact'?'   [F ▸]':'');
+      dialogueHud.dataset.style=style;
+      dialogueHud.setAttribute('role',click?'button':'status');
+      dialogueHud.tabIndex=click?0:-1;
+      dialogueHud.querySelector('.lw-face').textContent=Array.from(l.speaker.trim())[0]||'?';
+      dialogueHud.querySelector('strong').textContent=l.speaker;
+      dialogueHud.querySelector('.lw-line').textContent=l.text;
+      dialogueHud.querySelector('small').textContent=click?'点击继续  ·  F  ▸':'';
       dialogueHud.scrollTop=0;
     }
     function playDialogue(id, origin='@preview') {
@@ -5991,16 +6088,16 @@
       const promptEl = $('gl3dPrompt');
       if (promptEl) {
         if (!prompt) {
-          promptEl.hidden = true;
+          hudFlag(promptEl,'hidden',true);
         } else {
-          promptEl.hidden = false;
+          hudFlag(promptEl,'hidden',false);
           promptEl.classList.toggle('is-kill', prompt.kind === 'kill');
           promptEl.classList.toggle('is-stealth', prompt.kind === 'stealth');
           if (prompt.progress01 !== undefined) {
             const pct = Math.max(0, Math.min(100, Math.round(prompt.progress01 * 100)));
-            promptEl.innerHTML = `<span>${esc(prompt.label)}</span><div class="wb-gl-prog"><i style="width:${pct}%"></i></div>`;
+            setHudMarkup(promptEl,`<span>${esc(prompt.label)}</span><div class="wb-gl-prog"><i style="width:${pct}%"></i></div>`);
           } else {
-            promptEl.innerHTML = `<span><span class="wb-keycap">${esc(prompt.keycap)}</span>${esc(prompt.label)}</span>`;
+            setHudMarkup(promptEl,`<span><span class="wb-keycap">${esc(prompt.keycap)}</span>${esc(prompt.label)}</span>`);
           }
         }
       }
@@ -7123,11 +7220,24 @@
 
     // Navigation is a play-mode overlay, independent of authored route layers.
     let questLine, questCache, questInfo;
-    function questTarget() {
+    function readingTaskDialogue(node){
+      const active=gl.playtest.activeDialogue;
+      return !!active && (active.style==='fullscreen' || node.objectives?.some(o=>o.type==='complete_dialogue' && (o.dialogueId===active.dialogueId || !gl.playtest.completedDialogues.has(o.dialogueId) && active.speakerId && node.guideTargetId===active.speakerId)));
+    }
+    function currentMainTask(){
+      if(!isWalk() || gl.cutscene.active || !state.data)return null;
+      const done=gl.story.completed;
+      let next=null;
+      outer:for(const n of state.data.storyNodes||[]){
+        if(n.branch==='side'||done.has(n.id)||(next && (next.step||0)<=(n.step||0)))continue;
+        if(n.prereqs)for(const id of n.prereqs)if(!done.has(id))continue outer;
+        next=n;
+      }
+      return next && !readingTaskDialogue(next)?next:null;
+    }
+    function questTarget(node){
+      if(!node)return null;
       const data=state.data, p=gl.playtest, s=gl.story;
-      const node=(data.storyNodes||[]).filter(n=>n.branch!=='side' && !s.completed.has(n.id) &&
-        (n.prereqs||[]).every(id=>s.completed.has(id))).sort((a,b)=>(a.step||0)-(b.step||0))[0];
-      if (!node) return null;
       let id=node.guideTargetId;
       if (s.failed.has(node.id)) {
         id=node.retryTargetId;
@@ -7174,10 +7284,10 @@
       }};
       return S.findUnifiedMultiLayerNavPath(data,start,goal,options);
     }
-    function updateQuestLine(now=performance.now()) {
+    function updateQuestLine(now=performance.now(),node=currentMainTask()) {
       if (!ctx.questGuide) return;
       if (questLine && questLine.parent!==gl.scene) { questCache=null; questLine=null; }
-      const goal=isWalk() && ctx.questGuide() && !gl.cutscene.active && questTarget();
+      const goal=isWalk() && ctx.questGuide() && !gl.cutscene.active && questTarget(node);
       if (!goal) {
         if (questLine) questLine.visible=false;
         questCache=questInfo=null;
@@ -7271,7 +7381,9 @@
         drawMini();
         return;
       }
-      updateQuestLine(now);
+      const activeTask=currentMainTask();
+      updateAdventureHud(activeTask);
+      updateQuestLine(now,activeTask);
       applyCamera();
       updateDetailVisibility();
       // Labels keep a constant screen size; larger rooms win when labels collide (same rule as 2D).
@@ -7940,7 +8052,7 @@
       if (resetBtn) resetBtn.hidden = !isWalk();
       syncGlToolClasses();
       if (isWalk()) updateWalkHud();
-      else $('gl3dHint').innerHTML = (state.tool && EDIT_HINTS_3D[state.tool]) || HINTS[gl.view] || HINTS.persp;
+      else setHudMarkup($('gl3dHint'),(state.tool && EDIT_HINTS_3D[state.tool]) || HINTS[gl.view] || HINTS.persp);
     }
 
     /* Keyboard flight. WASD / QE / Z C only while the right button is held (UE);
@@ -8329,7 +8441,7 @@
         if (isWalk()) {
           if (event.code === 'KeyF') {
             event.preventDefault();
-            tryWalkInteract();
+            if(!event.repeat)tryWalkInteract();
             return;
           }
           if (event.code === 'KeyG') {

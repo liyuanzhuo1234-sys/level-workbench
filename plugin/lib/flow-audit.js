@@ -112,6 +112,7 @@
         if(!lines.every((l,j)=>{
           const r=history[i+j];
           return r && r.origin===h.origin && r.dialogueId===id && r.index===j && r.speaker===l.speaker && r.text===l.text &&
+            (!l.style || (r.style===l.style && r.advanceMode===(l.style==='floating'?'duration':'interact'))) &&
             Number.isFinite(r.startT) && Number.isFinite(r.endT) && r.endT>=r.startT && (!j || r.startT>=history[i+j-1].endT);
         }))continue;
         if(!path.parent || played(path.parent,i,incoming.get(path.parent)||[],new Set([...seen,id]))){
@@ -164,16 +165,21 @@
         if (!expected.length) issue('flow-verbatim-required','须提供原文 verbatimLines');
         for (let i=0;i<Math.max(expected.length,lines.length);i++) {
           const raw=expected[i], line=lines[i], text=typeof raw==='string'?raw:raw?.text;
+          if(raw?.style!==undefined && raw.style!==line?.style)issue('flow-style-mismatch','第 '+(i+1)+' 句对白样式不一致');
           if (!hasText(text) || line?.text!==text || (raw?.speaker!==undefined && raw.speaker!==line?.speaker))
             issue('flow-verbatim-mismatch','第 '+(i+1)+' 句不一致，原文 '+JSON.stringify(raw)+'，运行时 '+JSON.stringify(line));
         }
       }
       const req=requirements.find(r=>r?.id===id);
+      for(const key of ['guideText','retryText']){
+        if(req?.[key]!==undefined && !bound.storyNodeIds?.some(n=>n[key]===req[key]))
+          issue('flow-guidance-mismatch',key+' 与文档指定任务文字不符或未绑定剧情节点');
+      }
       if(item.kind==='dialogue'){
         const expected=flowArray(req?.verbatimLines);
         const str=l=>typeof l==='string'?l:l?.text;
         if(req && (!expected.length || expected.length!==lines.length || expected.some((l,j)=>str(l)!==lines[j]?.text ||
-          (l?.speaker!==undefined && l.speaker!==lines[j]?.speaker))))
+          (l?.style!==undefined && l.style!==lines[j]?.style) || (l?.speaker!==undefined && l.speaker!==lines[j]?.speaker))))
           issue('flow-source-mismatch','运行时台词与原始文档清单不符');
 
         if(!bound.dialogueIds?.length)issue('flow-dialogue-required','对白必须绑定实际播放序列 dialogueIds');

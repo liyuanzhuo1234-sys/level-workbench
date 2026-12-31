@@ -125,8 +125,8 @@
         'size', 'speed', 'opacity', 'loop', 'durationSec', 'active', 'groundSnap', 'intentCategory',
       ])).filter(Boolean),
       storyNodes: (src.storyNodes || []).map(n => pickKeys(n, includeReviewMemos
-        ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius','guideTargetId','retryTargetId', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'onFailActions', 'failOnNpcFail', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag', 'review']
-        : ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius','guideTargetId','retryTargetId', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'onFailActions', 'failOnNpcFail', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag']
+        ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius','guideTargetId','retryTargetId','guideText','retryText', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'onFailActions', 'failOnNpcFail', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag', 'review']
+        : ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius','guideTargetId','retryTargetId','guideText','retryText', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'onFailActions', 'failOnNpcFail', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag']
       )).filter(Boolean),
       cutscenes: (src.cutscenes || []).map(cs => pickKeys(cs, [
         'id', 'name', 'duration', 'skippable', 'once', 'returnControl', 'tracks',
@@ -135,7 +135,7 @@
     if (!clean.terrain) delete clean.terrain;
     // Only ship executable dialogue fields, never the author's nested annotations.
     for(const d of clean.dialogues) if(Array.isArray(d?.lines))
-      d.lines=d.lines.map(l=>pickKeys(l,['speaker','speakerId','text','durationSec']));
+      d.lines=d.lines.map(l=>pickKeys(l,['speaker','speakerId','text','style','durationSec']));
     const auditKeys=['flowSource','flowManifest','flowAudit','flowPlayback','spacePlan','reviewNotes','designNotes','designIntent','verbatimLines','assetHint','internalNotes'];
     const stripPrivate=value=>{
       if(!value || typeof value!=='object')return;
@@ -480,7 +480,7 @@ button.primary{background:linear-gradient(105deg,#f3d28e,#c99852);color:#1d150c;
     view3dCtrl.setView('walk');
     syncButtons();
     renderNodes();
-    if ((MAP_DATA.storyNodes || []).length) $('nodeDrawer').hidden = false;
+    $('nodeDrawer').hidden = true;
   });
 })();
 </script>

@@ -185,7 +185,11 @@ async function blockedQuest(v){
     v.tryWalkInteract();await frame();
     const shut=v.getQuestGuide(), cost=time, first=calls;
     if(v.playtestState.overrides.d_west_outdoor!=='closed')throw Error('door never closed');
-    calls=time=0;await frame();
+    let hudWrites=0;
+    const observer=new MutationObserver(records=>hudWrites+=records.length);
+    for(const id of ['walkTask','walkActions','walkDialogue'])observer.observe(document.getElementById(id),{childList:true,attributes:true,subtree:true,characterData:true});
+    calls=time=0;await frame();await frame();
+    hudWrites+=observer.takeRecords().length;observer.disconnect();
     const idle=calls;
     for(const [x,z] of [[2,2],[5,-1],[2,-3]]){
       v.teleportWalk(x,z);v.stepPlaytest(1/60);await frame();
@@ -195,7 +199,7 @@ async function blockedQuest(v){
     const open=v.getQuestGuide();
     v.teleportWalk(-7.5,-4.1);v.stepPlaytest(1/60);await frame();
     const ready=v.getQuestGuide();
-    return {cost,first,idle,walkingMs,before:before?.reachable,shut:shut?.reachable,searches:moved?.regionSearches,
+    return {cost,first,idle,hudWrites,walkingMs,before:before?.reachable,shut:shut?.reachable,searches:moved?.regionSearches,
       reused:moved?.reusedMiss,open:open?.reachable,inRange:ready?.inRange,visible:ready?.visible,
       used:v.tryWalkInteract()&&v.playtestState.firedRules.includes('ev_toggle_yard_gate')};
   }finally{sp.findUnifiedMultiLayerNavPath=old;}
@@ -302,7 +306,7 @@ async function extraChecks(ws,standalone,label,results){
     const results=await run(yardTest);console.log('Solid yard switch from four sides',results);
     assert(results.flat().every(Boolean));
     const b=await run(blockedQuest);console.log('Closed door quest',b);
-    assert(b.first===1 && b.idle===0 && b.searches===1 && b.reused && b.cost<200 && b.walkingMs<250,JSON.stringify(b));
+    assert(b.first===1 && b.idle===0 && b.hudWrites===0 && b.searches===1 && b.reused && b.cost<200 && b.walkingMs<250,JSON.stringify(b));
     assert(b.before && !b.shut && b.open && b.inRange && !b.visible && b.used,JSON.stringify(b));return;
   }
   if(label==='D'){
@@ -332,9 +336,10 @@ async function extraChecks(ws,standalone,label,results){
 function dialogueMap(){
   const m=buildLevelA();
   const lines=['别急，前面的路我熟，跟紧我就行。','第二句含空格  与引号“原文”，不得删去任何一个字。'.repeat(5),'到桥头再停。'].map(text=>({speaker:'向导',speakerId:'npc_guide',text,durationSec:.4}));
+  for(const l of lines)l.style='floating';
   m.dialogues=[
     {id:'intro',lines,walkAndTalk:true,advanceMode:'duration',trigger:{type:'interact',sourceId:'npc_guide'},onCompleteActions:[{type:'set_object_state',targetId:'bridge_deck',state:'repaired'},{type:'play_dialogue',dialogueId:'reply'}]},
-    {id:'reply',advanceMode:'interact',lines:[{speaker:'我',text:'过桥？'},{speaker:'向导',text:'走！'}]}
+    {id:'reply',advanceMode:'interact',lines:[{speaker:'我',text:'过桥？',style:'fullscreen'},{speaker:'向导',text:'走！',style:'casual'}]}
   ];
   const wheel=m.objects.find(o=>o.id==='o_bridge_winch');
   wheel.points=wheel.points.map(([x,z])=>[x-4,z]); // Clear four approaches, away from the chasm wall.
@@ -342,7 +347,7 @@ function dialogueMap(){
     visual:{components:[{shape:'cylinder',radius:.5,height:1,offset:[0,.5,0],color:'#ad7635'}]}});
   m.events.push({id:'deactivate',triggerType:'interact',from:[wheel.id],triggerConfig:{repeatable:true},actions:[{type:'set_object_state',targetId:wheel.id,state:'idle'}]});
   m.events.push({id:'finished',from:['reply'],triggerType:'dialogue_complete',actions:[{type:'set_object_state',targetId:'o_bridge_winch',state:'ready'},{type:'set_object_state',targetId:'gate_ruins',state:'open'}]});
-  m.storyNodes.unshift({...m.storyNodes[0],id:'talk',step:0,position:[0,0,0],objectives:[{type:'complete_dialogue',dialogueId:'reply'}]});
+  m.storyNodes.unshift({...m.storyNodes[0],id:'talk',step:0,guideText:'询问向导如何过桥',position:[0,0,0],objectives:[{type:'complete_dialogue',dialogueId:'reply'}]});
   m.storyNodes[1].guideTargetId='o_bridge_winch';
   m.vfx=[...(m.vfx||[]),{id:'flash',kind:'ring_wave',name:'阀轮瞬时反馈',position:[18,-4,.1],active:false,loop:false,durationSec:.6,radius:1.3}];
   m.events.at(-1).actions.push({type:'set_vfx',targetId:'flash',active:true});
@@ -398,14 +403,25 @@ async function checkFlow(brain,handleTool){
   sample.dialogues[0].lines=[line];
   sample.meta.flowManifest.items[0].verbatimLines=[line];
   sample.meta.flowSource.items[0].verbatimLines=[line];
-  const playback={firedRules:['@dialogue/intro'],dialogueHistory:[{...line,index:0,dialogueId:'intro',origin:'@dialogue/intro',startT:0,endT:1}]};
+  const playback={firedRules:['@dialogue/intro'],dialogueHistory:[{...line,advanceMode:'duration',index:0,dialogueId:'intro',origin:'@dialogue/intro',startT:0,endT:1}]};
   sample.meta.flowSource.text='向导：“'+line.text+'”';
   assert(G.auditFlowManifest(sample,{playback}).complete);
+  const wrong=clone(playback);wrong.dialogueHistory[0].style='casual';
+  assert(!G.auditFlowManifest(sample,{playback:wrong}).complete);
+  const wrongMap=clone(sample);wrongMap.dialogues[0].lines[0].style='fullscreen';
+  assert(!G.auditFlowManifest(wrongMap,{playback}).staticOk);
+  wrongMap.dialogues[0].lines[0].style='unknown';
+  assert(!G.preflightMapData(wrongMap).ok);
   for(const text of [line.text+'\n'+second,second+line.text,line.text+line.text,'向导：“'+line.text+'”\n向导：“'+second+'”',line.text+' '+second]){
     sample.meta.flowSource.text=text;
     const report=G.auditFlowManifest(sample,{playback});
     assert(!report.complete && report.missingRequired.length && report.issues.some(i=>i.code==='flow-source-uncovered'));
   }
+  const cue=clone(m);cue.meta.flowSource.items[0].guideText='询问向导如何过桥';
+  cue.meta.flowManifest.items[0].bindings.storyNodeIds=['talk'];
+  assert(G.auditFlowManifest(cue).staticOk);
+  cue.storyNodes[0].guideText='去探路';
+  assert(G.auditFlowManifest(cue).issues.some(i=>i.code==='flow-guidance-mismatch'));
   const loose=clone(m);delete loose.meta.flowManifest;
   assert(!G.auditFlowManifest(loose).complete && !G.auditFlowManifest(loose).structurallyValid);
   delete loose.meta.flowSource;
@@ -453,18 +469,29 @@ async function runDialogue(v){
   const step=n=>{while(n-->0)v.stepPlaytest(1/60)};
   v.resetPlaytest(true);v.teleportWalk(0,0);
   const x=()=>v.playtestState.npcs.find(n=>n.id==='npc_guide').x;
+  const ui=id=>document.getElementById(id);
+  const frame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  await frame();
+  if(ui('walkTask')?.hidden || !ui('walkTask')?.textContent.includes('询问向导如何过桥') || ui('walkActions')?.children.length!==3)throw Error('Missing HUD '+ui('walkTask')?.outerHTML);
   const before=x();
   v.tryWalkInteract();
+  if(ui('walkDialogue').dataset.style!=='floating')throw Error('SBS floating');
+  ui('walkDialogue').click();
+  if(v.playtestState.activeDialogue.index!==0)throw Error('floating advanced on click');
   step(30);
   if(v.getFlowAudit().complete)throw Error('unfinished playback counted');
   const hud=document.getElementById('walkDialogue')?.textContent;
   const delta=x()-before;
   step(55);
   const first=v.playtestState.activeDialogue?.index;
-  v.tryWalkInteract();step(5);
+  step(60);
+  if(ui('walkDialogue').dataset.style!=='fullscreen'||v.playtestState.activeDialogue.index!==0)throw Error('SBS fullscreen');
+  ui('walkDialogue').click();step(5);
+  if(ui('walkDialogue').dataset.style!=='casual')throw Error('SBS casual');
   const second=v.playtestState.activeDialogue?.index;
   const early=v.getStorySnapshot().completed.includes('talk');
-  v.tryWalkInteract();step(5);
+  ui('walkDialogue').click();step(5);
+  if(!ui('walkDialogue').hidden)throw Error('dialogue stayed visible');
   const p=v.playtestState;
   const flash=v.getVfxState('flash'),audit=v.getFlowAudit();
   step(55);
@@ -480,6 +507,7 @@ function checkDialogue(out,standalone){
   const lines=dialogueMap().dialogues.flatMap(d=>d.lines);
   assert(out.hud.includes(lines[1].text));
   assert.deepEqual(out.history.map(l=>[l.speaker,l.text]),lines.map(l=>[l.speaker,l.text]));
+  assert.deepEqual(out.history.map(l=>l.style),lines.map(l=>l.style));
   assert(out.history.every(l=>l.endT>l.startT));
   return out.history;
 }

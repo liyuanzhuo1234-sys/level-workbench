@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.5.0] - 2026-12-31
+
+- Added live objective text, combat controls, per-line dialogue presentation and style verification in editor and offline play.
+- Routed short briefs to design references and added SBS TSV parsing and selected-map POI art search.
+
 ## [2.4.2] - 2026-12-31
 
 - Search the reachable interaction area once, reuse exhausted regions behind locked doors and hide guidance when F already selects the target.

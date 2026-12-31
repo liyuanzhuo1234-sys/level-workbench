@@ -2,11 +2,29 @@
 
 [2.0.1 返修与验收记录](tests/acceptance-2.0.1.md) · [变更记录](plugin/CHANGELOG.md)
 
-**原作 [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) 的作者是关卡形态要乐奈。** 本仓库收录基于原作改编的 Cindy 插件 v2.4.2 和独立的引擎导入器源码。
+**原作 [BlockoutBench](https://github.com/BlockoutBench/BlockoutBench) 的作者是关卡形态要乐奈。** 本仓库收录基于原作改编的 Cindy 插件 v2.5.0 和独立的引擎导入器源码。
 
 Required Notice: Copyright 2026 关卡形态要乐奈 (lchm2th@foxmail.com)
 
 图台以原作的 AI_MAP_SPEC v1 为基底，升级为通用 AI 驱动三维关卡、自由地形、暗黑式斜俯视/第一人称双视角玩法、程序化美术与实时特效、多轨过场演出、策划审核及离线 HTML 试玩原型工作台，并保留全部原有建筑、潜行、解谜、压板/推箱、动态可达性分析和 79 项上游游戏开发技能。详见[改动记录](plugin/CHANGELOG.md)。
+
+## v2.5.0 · 文档还原与自主设计
+
+在 Cindy 里直接说“用白盒图台做一关暗黑式的”，或附上 SBS 说“按这份文档做成可玩的副本”。前者让 Agent 主动选择关卡设计知识、补全玩法和叙事。后者以原表为准，空白处再发挥。详见[任务与对白手册](plugin/manual/level-design/craft/interactive-cinematics.md)。
+
+Agent 读表后可以把三列制表符文本传给 `plan_design_intent.sbsTable`。下面的示例可直接复制，空行或三列斜线分隔不同触发组。
+
+```tsv
+Character Speaking	对白样式	Dialog-cn
+老林	闲话对白	听见了吗？山谷里只剩一声钟了。
+旅人	全屏对白	钟响三次，才有人接应。前两声是谁敲的？
+老林	飘窗对白	看路边的灯。它亮起来，我们就出发。
+```
+
+- `narrativePlan.sbs` 提供对白、源行记录和流程清单草稿。Agent 按其余列核对触发、角色 ID 和指引，补齐绑定后预检并试玩。这个接口直接解析 TSV，Excel 文件需要 Agent 先读取并展开对应列。
+- 全屏、闲话点按或 F 推进。飘窗按时消失。任务栏按当前目标和失败补救更新，J 攻击、K 闪避、F 交互。右下角按钮调用相同操作。
+- `mapKey` 与 `poiQuery` 用于检索当前授权地图的白盒美术。没有资源时，使用程序化组件并说明缺口。
+- 普通 HTML 只供试玩。完整原文、审查清单和地图 JSON 留在内部。用原件与实际播放记录核验，缺少原件时不可声称完全还原。
 
 ## v2.4.0 · 从一句话到可玩的任务
 

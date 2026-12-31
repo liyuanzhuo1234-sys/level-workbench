@@ -1,5 +1,13 @@
 # Craft Module: Interactive Narrative, Quest Flows & Real-Time Cutscenes
 
+## 文档还原与自主设计
+
+先选工作方式，明确约束优先。不要要求用户填写图台字段。
+
+- **有标准文档**。读取原表（含合并单元格、备注和事件列）。逐项记录地点、触发、指引、演出、状态和所有分支。把 Character Speaking、样式、Dialog-cn 三列按原顺序传给 plan_design_intent.sbsTable（制表符分列，空行或全 / 分组，支持带表头的完整 TSV）。保留重复句、标点、单元格内换行和说话人。不要丢弃解析失败行。核对 narrativePlan.sbs.flowSource.items[].sourceRows，遇到错位或语义不明回看原件。文档指定任务文字时在 flowSource.items 写入 guideText 或 retryText 并在清单绑定 storyNodeIds。与非对白清单合并后同时提交完整 flowSource 和 sbsTable。分组只是初稿，按事件补上真实触发、speakerId 及目标。全屏对白 fullscreen、闲话对白 casual 按点击或 F 推进，飘窗对白 floating 按 durationSec 自动消失。样式逐句写入 lines 与两份 verbatimLines，不能以统一推进模式替代。先静态校验再拿实际播放记录逐行比对。
+- **只有一句话**。从类型、空间、动作和情绪推断，主动读取图台路由返回的知识，缺的用 query_knowledge_skills 补查。把每条原则落到具体 ID。设计原创地标、目标、可选路线、失败补救、结果和一次可读的环境变化。尊重明确排除项，无需用户逐条指定。用短句说明动作、对象和地点。storyNodes[].guideText 和 objectives[].guideText 随阶段推进，retryText 对应 retryTargetId。虚线与文字指向同一实体。多目标要实测计数。按节奏选择对白，战斗中优先飘窗，停下来做决定才用点击框。
+- **重点 POI**。入口展示主体轮廓，接近时揭示细节，交互后改变灯光或主体状态。用 mapKey 和 poiQuery 查授权地图中的 art，get_map 检查组件，换新 ID 后布置。没有匹配就用原创组件示意，明确列出正式资产缺口。交互实体常驻，瞬时反馈必须结束。
+
 Load when designing story beats, quest progression nodes, in-world real-time cutscenes, camera handoffs, planner review checklists, or linear vs. branching narrative stages.
 
 ## 1. Provenance & Evidence Scope

@@ -24,6 +24,7 @@ if (idx >= 0) {
 // Compile the geometry contracts in their lexical scope, shared by editor, tools and offline export.
 for (const [file, name, after] of [
   ['spatial-route', 'findUnifiedMultiLayerNavPath', 'analyzeUnifiedTerrainReachability'],
+  ['dialogue-validation', 'validateDialogues', 'validateTriggerRules'],
   ['flow-audit', 'auditFlowManifest', 'validateDialogues'],
   ['space-intent', 'parseSpaceSemanticsForBrief', 'resolveSpacePlanSegments'],
   ['space-validation', 'validateSpacePlanSemantics', 'collectSpaceSemanticWarnings']
