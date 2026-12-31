@@ -48,7 +48,7 @@
         },
         "/properties/flowSource": {
           "title": "原始文档需求",
-          "description": "建图前由原文独立摘录 {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}。text 只含可随图保存的原文片段。对白逐字保留，指定触发时提供类型和来源。"
+          "description": "text 按源文档顺序逐字摘录所有对白，包含重复句。items 依次登记 {id,kind,verbatimLines,triggerType,sourceId}，未覆盖文字不能通过完整性核验。"
         }
       }
     },
@@ -262,7 +262,7 @@
         },
         "/properties/flowSource": {
           "title": "原始文档需求",
-          "description": "建图前由原文独立摘录 {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}。text 只含可随图保存的原文片段。对白逐字保留，指定触发时提供类型和来源。"
+          "description": "text 按源文档顺序逐字摘录所有对白，包含重复句。items 依次登记 {id,kind,verbatimLines,triggerType,sourceId}，未覆盖文字不能通过完整性核验。"
         }
       }
     },
@@ -356,7 +356,7 @@
         },
         "/properties/flowSource": {
           "title": "原始文档需求",
-          "description": "建图前由原文独立摘录 {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}。text 只含可随图保存的原文片段。对白逐字保留，指定触发时提供类型和来源。"
+          "description": "text 按源文档顺序逐字摘录所有对白，包含重复句。items 依次登记 {id,kind,verbatimLines,triggerType,sourceId}，未覆盖文字不能通过完整性核验。"
         },
         "/properties/flowPlayback": {
           "title": "试玩证据",
@@ -448,7 +448,7 @@
       }
     },
     "export_whitebox": {
-      "description": "收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 导出独立离线 HTML 试玩版（html）或 unity/ue/glb（静态几何与地形网格）/json，支持写入工作区与作品库、系统另存为对话框并强制硬约束门禁。 移动轨迹和主线指引可独立显隐。",
+      "description": "HTML 默认剥离流程原文和内部清单。仅限明确要求保留原件的内部调试版同时开启 includeDebugTools 与 includeFlowAudit。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 导出独立离线 HTML 试玩版（html）或 unity/ue/glb（静态几何与地形网格）/json，支持写入工作区与作品库、系统另存为对话框并强制硬约束门禁。 移动轨迹和主线指引可独立显隐。",
       "parameters": {
         "/properties/key": {
           "title": "地图标识",
@@ -481,6 +481,10 @@
         "/properties/allowUnresolvedHardConstraints": {
           "title": "用户确认强制导出",
           "description": "仅在向用户展示未解决硬约束并获明确同意后传 true。"
+        },
+        "/properties/includeFlowAudit": {
+          "title": "保留内部流程审计",
+          "description": "仅限内部开发版，随 HTML 保留原始流程文档与审查清单，须同时开启 includeDebugTools。对外试玩请关闭。"
         }
       }
     }

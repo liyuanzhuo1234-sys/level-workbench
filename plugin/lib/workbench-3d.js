@@ -7156,7 +7156,7 @@
       const pos=node.position;
       return pos && {id:node.id,nodeId:node.id,x:pos[0],z:pos[1],y:pos[2]||0};
     }
-    function findQuestPath(start,goal,overrides) {
+    function findQuestPath(start,goal,overrides,miss) {
       const S=window.WorkbenchSpatial, data=state.data;
       const options={overrides,fromPlayer:true};
       const obj=data.objects?.find(x=>x.id===goal.id);
@@ -7165,27 +7165,18 @@
       if(!rt?.solid || !rt.present || rt.interactable===false)
         return S.findUnifiedMultiLayerNavPath(data,start,goal,options);
       const reach=Math.max(2.4,Number(data.meta?.player?.interactionRange)||2);
-      const graph=S.buildSpatialNavGraph(data,options);
-      const blockers=S.collectUnifiedBlockers(data,goal.y,{overrides,ignoreCrateId:goal.id,liveCrates:gl.playtest.crates});
-      const angle=Math.atan2(start.z-goal.z,start.x-goal.x);
-      // Search from the player's side first, then around the entire footprint. Use
-      // the same candidate selection as F, including competing interactables.
-      for(const r of [reach-.22,reach*.68,reach-.025,reach*.42]){
-        for(let i=0;i<16;i++){
-          const a=angle+(i%2?-1:1)*Math.ceil(i/2)*Math.PI/8;
-          const x=goal.x+r*Math.cos(a),z=goal.z+r*Math.sin(a);
-          if(S.segmentBlocked(x,z,goal.x,goal.z,blockers,.03))continue;
-          const path=S.findUnifiedMultiLayerNavPath(data,start,{x,z,y:goal.y},{...options,graph});
-          const end=path?.[path.length-1];
-          if(!end || Math.abs(end.y-goal.y)>2.2 || findBestWalkInteraction(end)?.entityId!==goal.id)continue;
-          return path;
-        }
-      }
-      return null;
+      let blockers;
+      options.interactionRegion={radius:reach,miss,accept(end){
+        if(Math.abs(end.y-goal.y)>2.2)return false;
+        blockers??=S.collectUnifiedBlockers(data,goal.y,{overrides,ignoreCrateId:goal.id,liveCrates:gl.playtest.crates});
+        return !S.segmentBlocked(end.x,end.z,goal.x,goal.z,blockers,.03) &&
+          findBestWalkInteraction(end)?.entityId===goal.id;
+      }};
+      return S.findUnifiedMultiLayerNavPath(data,start,goal,options);
     }
     function updateQuestLine(now=performance.now()) {
       if (!ctx.questGuide) return;
-      if (questLine?.parent!==gl.scene) { questCache=null; questLine=null; }
+      if (questLine && questLine.parent!==gl.scene) { questCache=null; questLine=null; }
       const goal=isWalk() && ctx.questGuide() && !gl.cutscene.active && questTarget();
       if (!goal) {
         if (questLine) questLine.visible=false;
@@ -7193,12 +7184,25 @@
         return;
       }
       const T=gl.THREE, p=gl.player, start={x:p.x,z:p.z,y:p.footY};
-      const overrides=ctx.overrides(), key=JSON.stringify([goal.nodeId,goal.id,overrides]);
+      const overrides=ctx.overrides(), key=JSON.stringify([goal.nodeId,goal.id,overrides,gl.playtest.firedRules.size]);
+      const reach=Math.max(2.4,Number(state.data.meta?.player?.interactionRange)||2);
+      if(Math.hypot(start.x-goal.x,start.z-goal.z)<=reach){
+        const candidate=findBestWalkInteraction();
+        if(candidate?.entityId===goal.id && (candidate.kind==='interact'||candidate.kind==='interact_npc')){
+          if(questLine)questLine.visible=false;
+          questCache=null;
+          questInfo={goal,start,stand:start,reachable:true,visible:false,inRange:true};
+          return;
+        }
+      }
       const moved=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z,a.y-b.y);
-      if (!questCache || questCache.key!==key || moved(questCache.start,start)>2 ||
+      if (!questCache || questCache.scene!==gl.scene || questCache.key!==key || moved(questCache.start,start)>2 ||
         (now-questCache.t>=280 && (moved(questCache.goal,goal)>.3 || moved(questCache.start,start)>.35))) {
         const spatial=window.WorkbenchSpatial;
-        const raw=findQuestPath(start,goal,overrides);
+        const miss=questCache?.scene===gl.scene && questCache.key===key && moved(questCache.goal,goal)<.001
+          ?questCache.miss:{searches:0};
+        miss.reused=false;
+        const raw=findQuestPath(start,goal,overrides,miss);
         // Drape long straight paths over uneven terrain instead of drawing through a hill.
         const path=raw?.length ? [start] : null;
         if (path) {
@@ -7214,13 +7218,13 @@
             path.push(b);
           }
         }
-        questCache={key,goal,start,t:now,path,stand:path?.[path.length-1]};
+        questCache={key,goal,start,miss,scene:gl.scene,t:now,path,stand:path?.[path.length-1]};
       }
       const path=questCache.path;
       const stand=questCache.stand;
       const approach=stand && moved(stand,questCache.goal)>.1;
-      questInfo={goal,start,stand,reachable:!!path,visible:false};
-      if (!path?.length || moved(approach?stand:goal,start)<.55) {
+      questInfo={goal,start,stand,reachable:!!path,visible:false,regionSearches:questCache.miss.searches,reusedMiss:questCache.miss.reused};
+      if (!path?.length || (!approach && moved(goal,start)<.55)) {
         if (questLine) questLine.visible=false;
         return;
       }

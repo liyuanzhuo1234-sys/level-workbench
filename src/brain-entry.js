@@ -3661,10 +3661,12 @@
           coreJs: rt.coreJs,
           artVfxJs: rt.artVfxJs,
           view3dJs: rt.view3dJs,
-          includeDebugTools: Boolean(args.includeDebugTools),
-          includeReviewMemos: Boolean(args.includeReviewMemos),
+          includeDebugTools: args.includeDebugTools===true,
+          includeFlowAudit: args.includeFlowAudit===true,
+          includeReviewMemos: args.includeReviewMemos===true,
         });
         summary = {
+          includesFlowAudit: args.includeDebugTools===true && args.includeFlowAudit===true,
           bytes: content.length,
           rooms: (entry.data.rooms || []).length,
           terrainSurfaces: (entry.data.terrain?.surfaces || []).length,
@@ -3681,7 +3683,7 @@
           realTimeCutscenes: true,
           playableRuntimeIncluded: true,
           offlineSelfContained: true,
-          excludedByDefault: ['editorUI', 'knowledgeBase', 'cindyHostApi', args.includeReviewMemos ? null : 'internalReviewMemos'].filter(Boolean),
+          excludedByDefault: ['editorUI', 'knowledgeBase', 'cindyHostApi', ...(summary.includesFlowAudit?[]:['flowSource','flowManifest']), args.includeReviewMemos ? null : 'internalReviewMemos'].filter(Boolean),
           note: 'Single-file offline playable 3D HTML packing Three.js r128 + Level Workbench runtime + map data. Supports First-Person & Isometric ARPG modes, terrain, combat, triggers, procedural art/VFX, cutscenes, and continuous/single-node playtest without Cindy or internet.',
         };
         defaultFile = `${entry.key}-playable.html`;

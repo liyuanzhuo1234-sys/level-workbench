@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.4.2] - 2026-12-31
+
+- Search the reachable interaction area once, reuse exhausted regions behind locked doors and hide guidance when F already selects the target.
+- Check ordered source coverage including skipped and duplicate dialogue lines. Report uncovered offsets in the source.
+- Exclude flow documents and internal checklists from ordinary playable HTML. To retain them for internal use, explicitly set both includeDebugTools and includeFlowAudit.
+
 ## [2.4.1] - 2026-12-31
 
 - Track dialogue requirements, trigger provenance and runtime line completion separately. Missing manifests are unverified.

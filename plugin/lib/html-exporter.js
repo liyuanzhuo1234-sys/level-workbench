@@ -60,11 +60,11 @@
     return out;
   }
 
-  function sanitizeMapForPlaytest(rawMap, { includeReviewMemos = false } = {}) {
+  function sanitizeMapForPlaytest(rawMap, { includeReviewMemos = false, includeDebugTools = false, includeFlowAudit = false } = {}) {
     const src = rawMap && typeof rawMap === 'object' ? rawMap : {};
     const clean = {
       schemaVersion: src.schemaVersion ?? 1,
-      meta: pickKeys(src.meta, ['title', 'subtitle', 'units', 'bounds', 'player', 'camera', 'combat', 'pacing', 'flowManifest', 'flowSource', 'spacePlan','questGuide']) || {},
+      meta: pickKeys(src.meta, ['title', 'subtitle', 'units', 'bounds', 'player', 'camera', 'combat','questGuide']) || {},
       floors: (src.floors || []).map(f => pickKeys(f, ['id', 'name', 'elevation', 'height'])).filter(Boolean),
       rooms: (src.rooms || []).map(r => pickKeys(r, [
         'id', 'name', 'floorId', 'kind', 'spaceType', 'roofCoverage', 'wallHeight', 'ceilingHeight',
@@ -113,7 +113,7 @@
       art: (src.art || []).map(a => {
         const out = pickKeys(a, [
           'id', 'name', 'kind', 'position', 'rotation', 'scale', 'groundSnap', 'visible',
-          'seed', 'count', 'radius', 'avoidRouteDist', 'scatter', 'collision', 'light', 'animation', 'intentCategory', 'visualIntent', 'assetHint',
+          'seed', 'count', 'radius', 'avoidRouteDist', 'scatter', 'collision', 'light', 'animation', 'intentCategory',
         ]) || {};
         if (a.material) out.material = sanitizeMaterial(a.material);
         const comps = sanitizeComponents(a.components);
@@ -122,7 +122,7 @@
       }),
       vfx: (src.vfx || []).map(v => pickKeys(v, [
         'id', 'name', 'kind', 'position', 'radius', 'count', 'color', 'secondaryColor',
-        'size', 'speed', 'opacity', 'loop', 'durationSec', 'active', 'groundSnap', 'intentCategory', 'purpose', 'assetHint',
+        'size', 'speed', 'opacity', 'loop', 'durationSec', 'active', 'groundSnap', 'intentCategory',
       ])).filter(Boolean),
       storyNodes: (src.storyNodes || []).map(n => pickKeys(n, includeReviewMemos
         ? ['id', 'step', 'title', 'kind', 'branch', 'description', 'position', 'surfaceId', 'roomId', 'triggerRadius','guideTargetId','retryTargetId', 'prereqs', 'linearLock', 'onEnterActions', 'onCompleteActions', 'onFailActions', 'failOnNpcFail', 'cutsceneId', 'objectives', 'mechanics', 'tags', 'pacingPressure', 'emotionTag', 'review']
@@ -133,10 +133,24 @@
       ])).filter(Boolean),
     };
     if (!clean.terrain) delete clean.terrain;
+    // Only ship executable dialogue fields, never the author's nested annotations.
+    for(const d of clean.dialogues) if(Array.isArray(d?.lines))
+      d.lines=d.lines.map(l=>pickKeys(l,['speaker','speakerId','text','durationSec']));
+    const auditKeys=['flowSource','flowManifest','flowAudit','flowPlayback','spacePlan','reviewNotes','designNotes','designIntent','verbatimLines','assetHint','internalNotes'];
+    const stripPrivate=value=>{
+      if(!value || typeof value!=='object')return;
+      for(const key of Object.keys(value)){
+        if(auditKeys.includes(key) || (!includeReviewMemos && key==='review'))delete value[key];
+        else stripPrivate(value[key]);
+      }
+    };
+    stripPrivate(clean);
+    if(includeDebugTools===true && includeFlowAudit===true)
+      Object.assign(clean.meta,pickKeys(src.meta,['flowSource','flowManifest']));
     return clean;
   }
 
-  function buildStandaloneHtml({ mapData, threeJs, coreJs, artVfxJs, view3dJs, includeDebugTools = false, includeReviewMemos = false }) {
+  function buildStandaloneHtml({ mapData, threeJs, coreJs, artVfxJs, view3dJs, includeDebugTools = false, includeReviewMemos = false, includeFlowAudit = false }) {
     if (!mapData || typeof mapData !== 'object') throw new Error('mapData is required');
     if (!threeJs || !coreJs || !artVfxJs || !view3dJs) {
       throw new Error('Runtime bundles (threeJs, coreJs, artVfxJs, view3dJs) are required for offline standalone HTML export');
@@ -145,7 +159,7 @@
     const start = coreJs.indexOf('/* === map-validate.js === */');
     const end = coreJs.indexOf('/* === terrain-engine.js === */');
     if (start >= 0 && end > start) coreJs = coreJs.slice(0, start) + coreJs.slice(end);
-    const cleanMap = sanitizeMapForPlaytest(mapData, { includeReviewMemos });
+    const cleanMap = sanitizeMapForPlaytest(mapData, { includeReviewMemos, includeDebugTools, includeFlowAudit });
     const title = cleanMap.meta?.title || 'Level Workbench Playable Prototype';
     const subtitle = cleanMap.meta?.subtitle || '';
     const mapJsonLiteral = JSON.stringify(cleanMap).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');

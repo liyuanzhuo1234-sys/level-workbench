@@ -9,6 +9,47 @@
     const evidence = [], pending = [];
     const sourceProvided = requirements.length>0;
     const error = (itemId,code,msg)=>issues.push({itemId,code,msg});
+    // Cover the original, once, in document order. Searching separately from zero
+    // for every item lets duplicates and omitted lines pass a playback audit.
+    const text=typeof source?.text==='string'?source.text:'';
+    const uncovered=[];
+    let cursor=0,matchedLines=0;
+    function inspectGap(end,speaker) {
+      const fragment=text.slice(cursor,end);
+      let gap=fragment.replace(/^[\s”」』"’'»]+/u,'').replace(/[\s“「『"‘'«]+$/u,'');
+      if(speaker){
+        for(const label of [speaker,'【'+speaker+'】','['+speaker+']']){
+          if(gap===label+'：'||gap===label+':'||gap===label+' ：'||gap===label+' :'||
+            (label!==speaker && gap===label)){gap='';break;}
+        }
+      }
+      if(!gap.trim())return;
+      const offset=cursor+fragment.indexOf(gap);
+      const span={start:offset,end:offset+gap.length,line:text.slice(0,offset).split('\n').length};
+      uncovered.push(span);
+      const id='source@'+offset;
+      const msg='原文第 '+span.line+' 行有未登记内容，位置 '+offset+'–'+span.end+'。请对照原件补录，不能仅核对已登记台词。';
+      missingRequired.push({id,missingReason:msg,...span});
+      error(id,'flow-source-uncovered',msg);
+    }
+    if(text){
+      for(const req of requirements){
+        for(const l of flowArray(req?.verbatimLines)){
+          const line=typeof l==='string'?l:l?.text;
+          if(!hasText(line)){error(req?.id,'flow-source-line-empty','原文登记包含空句');continue;}
+          const at=text.indexOf(line,cursor);
+          if(at<0){
+            error(req.id,'flow-source-text-mismatch','未在原文当前位置之后找到独立的对应台词');
+            continue;
+          }
+          inspectGap(at,l?.speaker);
+          cursor=at+line.length;
+          matchedLines++;
+        }
+      }
+      inspectGap(text.length,null);
+    }
+    const sourceCoverage={matchedLines,uncovered};
     if (source && !sourceProvided) error('flowSource','flow-source-empty','原始需求清单为空');
     for(const req of requirements) {
       if (!req?.id || requirements.filter(x=>x?.id===req.id).length!==1) {
@@ -23,7 +64,7 @@
       }
     }
     if(manifest===undefined) return {ok:false,structurallyValid:!issues.length,complete:false,status:'no_manifest',
-      sourceProvided,total:0,implementedCount,missingRequired,issues,evidence,pending:['缺少流程清单，未验证']};
+      sourceProvided,sourceCoverage,total:0,implementedCount,missingRequired,issues,evidence,pending:['缺少流程清单，未验证']};
     const events = [...flowArray(data.events),...flowArray(data.links)].filter(Boolean);
     const dialogues = dialogueList(data);
     // Derive live entry points from exactly the rules the player can fire. A completion
@@ -59,11 +100,13 @@
     for(let i=0;i<dialogues.length;i++)for(const [parent,id] of chains)if(roots.has(parent))roots.add(id);
     const history=flowArray(playback?.dialogueHistory);
     const fired=new Set(flowArray(playback?.firedRules));
+    const claimed=new Set();
     function played(id,before,via,seen=new Set()){
       if(seen.has(id))return false;
       const d=dialogues.find(x=>x.id===id), lines=flowArray(d?.lines);
       if(!lines.length)return false;
       for(let i=0;i+lines.length<=before;i++){
+        if(!seen.size && claimed.has(i))continue;
         const h=history[i], path=via.find(p=>p.origin===h?.origin);
         if(!path || !h || h.origin==='@preview' || (!path.origin.startsWith('@after/') && !fired.has(path.origin) && !flowArray(playback?.actionOrigins).includes(path.origin)))continue;
         if(!lines.every((l,j)=>{
@@ -71,7 +114,10 @@
           return r && r.origin===h.origin && r.dialogueId===id && r.index===j && r.speaker===l.speaker && r.text===l.text &&
             Number.isFinite(r.startT) && Number.isFinite(r.endT) && r.endT>=r.startT && (!j || r.startT>=history[i+j-1].endT);
         }))continue;
-        if(!path.parent || played(path.parent,i,incoming.get(path.parent)||[],new Set([...seen,id])))return i+lines.length;
+        if(!path.parent || played(path.parent,i,incoming.get(path.parent)||[],new Set([...seen,id]))){
+          if(!seen.size)claimed.add(i);
+          return i+lines.length;
+        }
       }
       return false;
     }
@@ -129,14 +175,7 @@
         if(req && (!expected.length || expected.length!==lines.length || expected.some((l,j)=>str(l)!==lines[j]?.text ||
           (l?.speaker!==undefined && l.speaker!==lines[j]?.speaker))))
           issue('flow-source-mismatch','运行时台词与原始文档清单不符');
-        if(req && typeof source.text==='string'){
-          let pos=0;
-          for(const l of expected){
-            const at=source.text.indexOf(str(l),pos);
-            if(at<0) issue('flow-source-text-mismatch','未在原文中按序找到台词');
-            else pos=at+str(l).length;
-          }
-        }
+
         if(!bound.dialogueIds?.length)issue('flow-dialogue-required','对白必须绑定实际播放序列 dialogueIds');
         let end=0;
         for(const d of bound.dialogueIds||[]){
@@ -168,5 +207,5 @@
     const sourceVerified=sourceProvided && staticOk && requirements.some(r=>r?.required!==false) && (!requirements.some(r=>r?.kind==='dialogue') || hasText(source?.text)) && items.every(i=>i?.required===false || requirements.some(r=>r?.id===i?.id));
     const complete=sourceVerified && !!playback && !pending.length;
     const status=!staticOk?'invalid_or_missing':!sourceVerified?'source_unverified':!playback?'playback_required':pending.length?'playback_incomplete':'verified';
-    return {ok:complete, structurallyValid, staticOk, complete, sourceProvided,sourceVerified,status,total:items.length, implementedCount, missingRequired, issues,evidence,pending};
+    return {ok:complete, structurallyValid, staticOk, complete, sourceProvided,sourceVerified,sourceCoverage,status,total:items.length, implementedCount, missingRequired, issues,evidence,pending};
   }

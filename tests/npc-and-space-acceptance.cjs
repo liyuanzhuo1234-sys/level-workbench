@@ -167,6 +167,39 @@ function yardMap(){
     objectives:[{type:'activate_trigger',targetId:'o_yard_switch'}]}];
   return m;
 }
+async function blockedQuest(v){
+  const frame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+  const sp=window.WorkbenchSpatial,old=sp.findUnifiedMultiLayerNavPath;
+  let time=0,calls=0;
+  sp.findUnifiedMultiLayerNavPath=function(...args){
+    const start=performance.now();
+    const path=old.apply(this,args);
+    if(args[3]?.fromPlayer){calls++;time+=performance.now()-start;}
+    return path;
+  };
+  try{
+    v.resetPlaytest(true);
+    v.teleportWalk(2,6);v.stepPlaytest(1/60);await frame();
+    const before=v.getQuestGuide();
+    calls=time=0;
+    v.tryWalkInteract();await frame();
+    const shut=v.getQuestGuide(), cost=time, first=calls;
+    if(v.playtestState.overrides.d_west_outdoor!=='closed')throw Error('door never closed');
+    calls=time=0;await frame();
+    const idle=calls;
+    for(const [x,z] of [[2,2],[5,-1],[2,-3]]){
+      v.teleportWalk(x,z);v.stepPlaytest(1/60);await frame();
+    }
+    const moved=v.getQuestGuide(),walkingMs=time;
+    v.teleportWalk(2.5,-6);v.stepPlaytest(1/60);v.tryWalkInteract();await frame();
+    const open=v.getQuestGuide();
+    v.teleportWalk(-7.5,-4.1);v.stepPlaytest(1/60);await frame();
+    const ready=v.getQuestGuide();
+    return {cost,first,idle,walkingMs,before:before?.reachable,shut:shut?.reachable,searches:moved?.regionSearches,
+      reused:moved?.reusedMiss,open:open?.reachable,inRange:ready?.inRange,visible:ready?.visible,
+      used:v.tryWalkInteract()&&v.playtestState.firedRules.includes('ev_toggle_yard_gate')};
+  }finally{sp.findUnifiedMultiLayerNavPath=old;}
+}
 async function yardTest(v){
   const results=[];
   for(const [x,z] of [[-12,-5.5],[-3,-5.5],[-7.5,-10],[-7.5,-1]]){
@@ -221,7 +254,7 @@ async function measureBurst(v){
 async function measureGuide(v){
   const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   const sp=window.__standalonePlaytest;
-  v.resetPlaytest(true);v.teleportWalk(0,0);v.stepPlaytest(1/60);
+  v.resetPlaytest(true);v.teleportWalk(-2,0);v.stepPlaytest(1/60);
   await frame();
   const initial=v.getQuestGuide();
   v.teleportWalk(1,0);
@@ -267,7 +300,10 @@ async function extraChecks(ws,standalone,label,results){
   const run=fn=>ws.eval('('+fn.toString()+')(window.'+(standalone?'__standalonePlaytest':'__workbench')+'.view3d)');
   if(label==='Y'){
     const results=await run(yardTest);console.log('Solid yard switch from four sides',results);
-    assert(results.flat().every(Boolean));return;
+    assert(results.flat().every(Boolean));
+    const b=await run(blockedQuest);console.log('Closed door quest',b);
+    assert(b.first===1 && b.idle===0 && b.searches===1 && b.reused && b.cost<200 && b.walkingMs<250,JSON.stringify(b));
+    assert(b.before && !b.shut && b.open && b.inRange && !b.visible && b.used,JSON.stringify(b));return;
   }
   if(label==='D'){
     const a=await run(measureTrailAndProps);
@@ -276,7 +312,7 @@ async function extraChecks(ws,standalone,label,results){
     assert(a.restored.visible && a.restored.count>=a.hidden.count && !a.rebuilt);
     assert.equal(a.guide,'npc_guide');
     assert(a.dormant===1 && a.ready===1 && a.spent===1 && !a.premature && a.used && !a.repeated);
-    const h=checkDialogue(await run(runDialogue));
+    const h=checkDialogue(await run(runDialogue),standalone);
     if(standalone){
       assert.deepEqual(h,results.history);
     } else results.history=h;
@@ -358,6 +394,18 @@ async function checkFlow(brain,handleTool){
   const pf=G.preflightMapData(m);
   assert(pf.ok,JSON.stringify(pf.errors));
   assert(pf.flowAudit.staticOk && !pf.flowAudit.complete && pf.flowAudit.status==='playback_required',JSON.stringify(pf.flowAudit));
+  const sample=clone(m),line=sample.dialogues[0].lines[0],second='这句不应被遗漏。';
+  sample.dialogues[0].lines=[line];
+  sample.meta.flowManifest.items[0].verbatimLines=[line];
+  sample.meta.flowSource.items[0].verbatimLines=[line];
+  const playback={firedRules:['@dialogue/intro'],dialogueHistory:[{...line,index:0,dialogueId:'intro',origin:'@dialogue/intro',startT:0,endT:1}]};
+  sample.meta.flowSource.text='向导：“'+line.text+'”';
+  assert(G.auditFlowManifest(sample,{playback}).complete);
+  for(const text of [line.text+'\n'+second,second+line.text,line.text+line.text,'向导：“'+line.text+'”\n向导：“'+second+'”',line.text+' '+second]){
+    sample.meta.flowSource.text=text;
+    const report=G.auditFlowManifest(sample,{playback});
+    assert(!report.complete && report.missingRequired.length && report.issues.some(i=>i.code==='flow-source-uncovered'));
+  }
   const loose=clone(m);delete loose.meta.flowManifest;
   assert(!G.auditFlowManifest(loose).complete && !G.auditFlowManifest(loose).structurallyValid);
   delete loose.meta.flowSource;
@@ -424,8 +472,10 @@ async function runDialogue(v){
     history:p.dialogueHistory,bridge:p.overrides.bridge_deck,gate:p.overrides.gate_ruins,fired:p.firedRules.includes('finished')};
 }
 
-function checkDialogue(out){
-  assert(out.audit.complete && out.audit.status==='verified' && out.flash.active && !out.expired.visible && !out.expired.active,JSON.stringify(out));
+function checkDialogue(out,standalone){
+  if(standalone)assert(!out.audit.complete && out.audit.status==='no_manifest',JSON.stringify(out.audit));
+  else assert(out.audit.complete && out.audit.status==='verified',JSON.stringify(out.audit));
+  assert(out.flash.active && !out.expired.visible && !out.expired.active,JSON.stringify(out));
   assert(out.delta>.1 && out.first===0 && out.second===1 && !out.early && out.done && out.bridge==='repaired' && out.gate==='open' && out.fired,JSON.stringify(out));
   const lines=dialogueMap().dialogues.flatMap(d=>d.lines);
   assert(out.hud.includes(lines[1].text));
@@ -738,6 +788,22 @@ async function part3StandaloneOfflineHtml(editorResults) {
   try {
     for (const [label, mapData, scenarioFn] of [['A', buildLevelA(), runScenarioA], ['B', buildLevelB(), runScenarioB],['Y',yardMap()],['D',dialogueMap()],['P',burstMap()]]) {
       if(process.env.EXTRAS_ONLY && scenarioFn) continue;
+      if(label==='D'){
+        const privateMap=clone(mapData);
+        privateMap.meta.flowSource.text+='INTERNAL_DOC_241';
+        privateMap.meta.flowManifest.items[0].summary='INTERNAL_LIST_241';
+        privateMap.dialogues[0].lines[0].review='INTERNAL_LINE_241';
+        for(const flags of [{},{includeDebugTools:true},{includeFlowAudit:true},{includeReviewMemos:true}]){
+          const clean=exporter.sanitizeMapForPlaytest(privateMap,flags);
+          assert(!clean.meta.flowSource && !clean.meta.flowManifest && !clean.meta.spacePlan);
+          const html=exporter.buildStandaloneHtml({mapData:privateMap,...rt,...flags});
+          assert(!/INTERNAL_(DOC|LIST|LINE)_241/.test(html));
+          assert(html.includes(privateMap.dialogues[0].lines[0].text));
+        }
+        const debug=exporter.buildStandaloneHtml({mapData:privateMap,...rt,includeDebugTools:true,includeFlowAudit:true});
+        assert(debug.includes('INTERNAL_DOC_241') && debug.includes('INTERNAL_LIST_241'));
+        console.log('  [ok] Public HTML strips original text, audit and line notes. Dual opt-in retains audit data.');
+      }
       const html = exporter.buildStandaloneHtml({ mapData, ...rt });
       const filePath = path.join(tmpDir, `level_${label}_standalone.html`);
       fs.writeFileSync(filePath, html, 'utf8');

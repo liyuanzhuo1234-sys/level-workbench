@@ -4,8 +4,8 @@
   "name": "Level Workbench",
   "description": "Design and playtest 3D levels with NPC guides and escorts, verbatim dialogue, quest navigation, procedural art and VFX. Export to offline HTML, Unity, UE or GLB.",
   "whenToUse": "暗黑式、暗黑破坏神类、Diablo-like、大菠萝、刷宝地牢等短提示可自主检索知识库并设计原创关卡。设计、生成或修改 3D 白盒关卡，NPC 带路、掉队等待、跟随和护送，流程文档逐项还原、原文对白、边走边说，MMO 主线任务指引与动态虚线导航，室内外和自然地形，斜俯视 ARPG 或第一人称试玩，程序化美术、特效、过场演出与节奏分析，导入预检、局部修复及离线 HTML、Unity、UE、GLB 导出。",
-  "version": "2.4.1",
-  "releaseNotes": "v2.4.1：原始需求、触发入口和实播分开审计，实心机关引导至操作位，空间计划优先，瞬时特效到时关闭。v2.4.0：新增短提示自主设计、知识查读与设计复核，编辑器支持主线虚线。v2.3.2：常驻机关可单独切换交互状态。编辑器与离线 HTML 可独立显隐移动轨迹。v2.3.1：修复玩家紧贴门和断桥等障碍时主线虚线消失的问题。v2.3.0：新增逐句对白、流程保真审计、主线动态虚线导航，优化门桥状态刷新和寻路缓存。v2.2.0：新增通用 NPC 引导/带路、跟随、定点等待、护送与分段停留编排（复用 enemies 实体与多层 A* 寻路碰撞，统一待命/移动/跟随/等待/受阻/到达/失败七态运行时状态；友方与中立隔离敌意追击、攻击、波次与热力）；扩展 npc_arrived、进出跟随范围、行为完成、受阻、护送失败/行为失败触发器与 set/start/pause/resume_npc_behavior、damage_npc 动作，任务节点按真实 NPC 状态完成与失败恢复；暗黑式室内外空间语义双向硬校验（户外强制自由地块 terrain.surfaces、室内强制真 Room，meta.spacePlan 绑定真实 spaceId 与接缝可达校验，旧地图兼容不自动重构）；新增程序规则直生的运行时能力目录与导入/建图/补丁预检（字段级正确示例、引用与 state 存在性检查、surgicalPatch 只改出错字段修复、preflightOnly 预检模式）；程序化美术与特效主动编排、视觉需求表（可定位与预览演出/特效）与视觉表现完整度检查。",
+  "version": "2.4.2",
+  "releaseNotes": "v2.4.2：实心目标单次寻路，已能交互时收起虚线。原文按顺序逐句覆盖检查。普通 HTML 排除原文和清单。v2.4.1：原始需求、触发入口和实播分开审计，实心机关引导至操作位，空间计划优先，瞬时特效到时关闭。v2.4.0：新增短提示自主设计、知识查读与设计复核，编辑器支持主线虚线。v2.3.2：常驻机关可单独切换交互状态。编辑器与离线 HTML 可独立显隐移动轨迹。v2.3.1：修复玩家紧贴门和断桥等障碍时主线虚线消失的问题。v2.3.0：新增逐句对白、流程保真审计、主线动态虚线导航，优化门桥状态刷新和寻路缓存。v2.2.0：新增通用 NPC 引导/带路、跟随、定点等待、护送与分段停留编排（复用 enemies 实体与多层 A* 寻路碰撞，统一待命/移动/跟随/等待/受阻/到达/失败七态运行时状态；友方与中立隔离敌意追击、攻击、波次与热力）；扩展 npc_arrived、进出跟随范围、行为完成、受阻、护送失败/行为失败触发器与 set/start/pause/resume_npc_behavior、damage_npc 动作，任务节点按真实 NPC 状态完成与失败恢复；暗黑式室内外空间语义双向硬校验（户外强制自由地块 terrain.surfaces、室内强制真 Room，meta.spacePlan 绑定真实 spaceId 与接缝可达校验，旧地图兼容不自动重构）；新增程序规则直生的运行时能力目录与导入/建图/补丁预检（字段级正确示例、引用与 state 存在性检查、surgicalPatch 只改出错字段修复、preflightOnly 预检模式）；程序化美术与特效主动编排、视觉需求表（可定位与预览演出/特效）与视觉表现完整度检查。",
   "minCindyVersion": "0.1.169",
   "entry": "main.js",
   "launch": "on-demand",
@@ -254,7 +254,7 @@
           "flowSource": {
             "type": "object",
             "title": "原始文档需求",
-            "description": "建图前由原文独立摘录 {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}。text 只含可随图保存的原文片段。对白逐字保留，指定触发时提供类型和来源。"
+            "description": "text 按源文档顺序逐字摘录所有对白，包含重复句。items 依次登记 {id,kind,verbatimLines,triggerType,sourceId}，未覆盖文字不能通过完整性核验。"
           }
         }
       }
@@ -621,7 +621,7 @@
           "flowSource": {
             "type": "object",
             "title": "原始文档需求",
-            "description": "建图前由原文独立摘录 {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}。text 只含可随图保存的原文片段。对白逐字保留，指定触发时提供类型和来源。"
+            "description": "text 按源文档顺序逐字摘录所有对白，包含重复句。items 依次登记 {id,kind,verbatimLines,triggerType,sourceId}，未覆盖文字不能通过完整性核验。"
           }
         },
         "required": [
@@ -780,7 +780,7 @@
           "flowSource": {
             "type": "object",
             "title": "原始文档需求",
-            "description": "建图前由原文独立摘录 {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}。text 只含可随图保存的原文片段。对白逐字保留，指定触发时提供类型和来源。"
+            "description": "text 按源文档顺序逐字摘录所有对白，包含重复句。items 依次登记 {id,kind,verbatimLines,triggerType,sourceId}，未覆盖文字不能通过完整性核验。"
           },
           "flowPlayback": {
             "type": "object",
@@ -934,7 +934,7 @@
     },
     {
       "name": "export_whitebox",
-      "description": "收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 Export a level to standalone offline playable html, unity, ue, glb (static geometry + terrain meshes ONLY), or json with Hard Constraint confirmation gate, checked FS + Cindy Library writes, optional native OS Save As dialog (promptSaveAs), and explicit exportCapabilityBoundary. 移动轨迹和主线指引可独立显隐。",
+      "description": "HTML 默认剥离流程原文和内部清单。仅限明确要求保留原件的内部调试版同时开启 includeDebugTools 与 includeFlowAudit。收到流程或原话先逐项提取 meta.flowManifest.items（verbatimLines 原文、bindings 真实 ID），用 dialogues + play_dialogue、dialogue_complete、complete_dialogue；禁止删改，缺项标 missing 并报告 flowAudit.missingRequired。主线指引默认开，HTML 隐藏路线，按 storyNodes 主线步骤和 guideTargetId 动态虚线寻路。 Export a level to standalone offline playable html, unity, ue, glb (static geometry + terrain meshes ONLY), or json with Hard Constraint confirmation gate, checked FS + Cindy Library writes, optional native OS Save As dialog (promptSaveAs), and explicit exportCapabilityBoundary. 移动轨迹和主线指引可独立显隐。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -984,6 +984,11 @@
             "type": "boolean",
             "title": "User Confirmed Unresolved Export",
             "description": "Pass true ONLY after presenting unresolved Hard Constraints to the user and getting explicit confirmation."
+          },
+          "includeFlowAudit": {
+            "type": "boolean",
+            "title": "保留内部流程审计",
+            "description": "仅限内部开发版，随 HTML 保留原始流程文档与审查清单，须同时开启 includeDebugTools。对外试玩请关闭。"
           }
         },
         "required": [

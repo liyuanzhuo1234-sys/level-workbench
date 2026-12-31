@@ -42,7 +42,7 @@
         },
         "/properties/flowSource": {
           "title": "Original flow requirements",
-          "description": "Before generation extract {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}. Include only original passages needed to verify dialogue."
+          "description": "Use complete ordered original dialogue excerpts in text. Register all occurrences, including duplicates, in items [{id,kind,verbatimLines,triggerType,sourceId}]. Uncovered text prevents verification."
         },
         "/properties/semanticClassification": {
           "title": "Semantic plan",
@@ -260,7 +260,7 @@
         },
         "/properties/flowSource": {
           "title": "Original flow requirements",
-          "description": "Before generation extract {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}. Include only original passages needed to verify dialogue."
+          "description": "Use complete ordered original dialogue excerpts in text. Register all occurrences, including duplicates, in items [{id,kind,verbatimLines,triggerType,sourceId}]. Uncovered text prevents verification."
         }
       }
     },
@@ -354,7 +354,7 @@
         },
         "/properties/flowSource": {
           "title": "Original flow requirements",
-          "description": "Before generation extract {text,items:[{id,kind,required,verbatimLines,triggerType,sourceId}]}. Include only original passages needed to verify dialogue."
+          "description": "Use complete ordered original dialogue excerpts in text. Register all occurrences, including duplicates, in items [{id,kind,verbatimLines,triggerType,sourceId}]. Uncovered text prevents verification."
         },
         "/properties/flowPlayback": {
           "title": "Playtest evidence",
@@ -446,7 +446,7 @@
       }
     },
     "export_whitebox": {
-      "description": "Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Export standalone offline playable HTML, unity, ue, glb, or json with Hard Constraint gate, checked FS + Library writes, optional Save As dialog & capability boundaries. Movement trail and quest guide have independent switches.",
+      "description": "HTML strips original documents and checklists by default. Internal builds only: explicitly enable both includeDebugTools and includeFlowAudit. Extract each flow step into meta.flowManifest.items with verbatimLines and real bindings. Use dialogues, play_dialogue, dialogue_complete and complete_dialogue. Never shorten lines. Mark missing steps and report flowAudit.missingRequired. HTML hides routes and guides players with dynamic dashes via main storyNodes and guideTargetId by default. Export standalone offline playable HTML, unity, ue, glb, or json with Hard Constraint gate, checked FS + Library writes, optional Save As dialog & capability boundaries. Movement trail and quest guide have independent switches.",
       "parameters": {
         "/properties/key": {
           "title": "Map Key",
@@ -479,6 +479,10 @@
         "/properties/allowUnresolvedHardConstraints": {
           "title": "User Confirmed Unresolved Export",
           "description": "Confirm export despite unresolved Hard Constraints."
+        },
+        "/properties/includeFlowAudit": {
+          "title": "Include private flow audit",
+          "description": "Keep original flow excerpts and internal checklist in a local developer build. Requires includeDebugTools=true. Never enable for shared playtests."
         }
       }
     }
